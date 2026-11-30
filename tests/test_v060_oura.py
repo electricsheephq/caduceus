@@ -1,0 +1,530 @@
+"""Offline regression coverage for Oura v2 collection shapes and vault upgrades."""
+import json
+from contextlib import closing
+from datetime import timedelta
+from io import BytesIO
+
+import pytest
+
+from caduceus.core import sources
+from caduceus.core.db import SCHEMA, connect, open_samples, write_txn
+from caduceus.health import oura, trends
+from caduceus.health.apple import _key
+from caduceus.tools import command, make_handler
+
+from test_v050_oura_client import error
+from test_v050_oura_sync import DAY, TODAY, CollectionClient, doc, single_sleep, store_token, sync, values
+
+
+def cursors(samples):
+    return dict(samples.execute("SELECT collection,next_day FROM oura_cursor"))
+
+
+def reply(data):
+    return BytesIO(json.dumps(data).encode())
+
+
+def test_complete_sync_and_query(samples, vault, fake_ctx, data_dir):
+    earlier = "2024-03-09T23:59:00Z"
+    timestamp = "2024-03-10T00:01:00Z"
+    email = "synthetic-oura-email@example.invalid"
+    fixtures = {
+        "heartrate": [{"timestamp": earlier, "bpm": 65, "source": "awake", "producer_timestamp": timestamp},
+                      {"timestamp": timestamp, "bpm": 75, "source": "rest"},
+                      {"timestamp": "2024-03-10T00:02:00Z", "bpm": 55, "source": "sleep"}],
+        "ring_battery_level": [{"timestamp": timestamp, "level": 44, "in_charger": True, "charging": False,
+                                "producer_timestamp": timestamp}],
+        "personal_info": {"id": "person", "email": email, "age": 31, "weight": 70, "height": 1.7,
+                          "biological_sex": "female"},
+        "ring_configuration": [{"id": "ring", "hardware_type": "gen4", "color": "silver",
+                                "firmware_version": "1.0", "size": 8, "set_up_at": "2024-02-01T04:05:06Z"}],
+        "sleep_time": [doc("optimal", recommendation="earlier_bedtime",
+                           optimal_bedtime={"day_tz": 0, "start_offset": 79200, "end_offset": 82800})],
+        "rest_mode_period": [{"id": "rest", "start_day": "2024-03-07", "end_day": DAY}],
+        "enhanced_tag": [{"id": "tag", "tag_type_code": "tea", "custom_name": "Evening", "comment": "Synthetic note",
+                          "start_day": DAY, "start_time": timestamp}],
+        "tag": [doc("legacy", timestamp=timestamp, tags=["tea"], text="Legacy note")],
+        "session": [doc("a", start_datetime=timestamp, end_datetime="2024-03-10T00:21:00Z", type="breathing"),
+                    doc("b", start_datetime=timestamp, end_datetime="2024-03-10T00:31:00Z", type="meditation")],
+        "workout": [doc("w", start_datetime=timestamp, end_datetime="2024-03-10T00:41:00Z", calories=100, distance=800)],
+        "daily_activity": [doc("activity", steps=100, medium_activity_time=180, target_meters=1200)],
+        "sleep": [single_sleep(start="2024-03-10T00:00:00Z", seconds=1200, efficiency=98,
+                               hrv={"interval": 300, "timestamp": timestamp, "items": [24, None, 36]},
+                               heart_rate={"interval": 300, "timestamp": timestamp, "items": [58]})],
+    }
+    calls = []
+
+    def opener(request, **_):
+        from urllib.parse import parse_qs, urlsplit
+
+        url = urlsplit(request.full_url)
+        name = url.path.rsplit("/", 1)[-1]
+        params = parse_qs(url.query)
+        calls.append((name, params))
+        if name == "personal_info":
+            return reply(fixtures[name])
+        if name == "ring_configuration" and "next_token" not in params:
+            return reply({"data": [], "next_token": "second-page"})
+        return reply({"data": fixtures.get(name, [])})
+
+    client = oura.OuraClient(lambda: "synthetic-access", opener=opener)
+    result = sync(client, samples, vault, days=8)
+    assert result.status == "succeeded", result.warnings
+    assert len(oura.COLLECTIONS) == 19 and set(oura.COLLECTIONS) == {name for name, _ in calls}
+    assert [params for name, params in calls if name == "personal_info"] == [{}]
+    assert [params for name, params in calls if name == "ring_configuration"] == [{}, {"next_token": ["second-page"]}]
+    for name in ("heartrate", "ring_battery_level"):
+        windows = [params for c, params in calls if c == name]
+        assert len(windows) == 2
+        assert all(set(w) == {"start_datetime", "end_datetime"} for w in windows)
+        assert windows[0]["end_datetime"] == windows[1]["start_datetime"]
+        assert windows[0]["start_datetime"] == ["2024-03-02T00:00:00Z"]
+        assert windows[1]["end_datetime"] == ["2024-03-11T00:00:00Z"]
+    records = dict(samples.execute("SELECT document_id,record_json FROM oura_document"))
+    assert set(records) == {"person", "ring", "optimal", "rest", "tag", "legacy", "a", "b", "w", "activity", "one"}
+    assert "email" not in json.loads(records["person"])
+    assert email not in json.dumps(result.as_dict())
+    assert all(email.encode() not in path.read_bytes() for path in data_dir.glob("*.db*") if path.is_file())
+    assert set(cursors(samples)) == set(oura.COLLECTIONS) - {"personal_info", "ring_configuration"}
+    assert tuple(samples.execute("SELECT value_text,source_name,unit,dedupe_key FROM sample "
+                                 "WHERE type='oura:heart_rate' AND start_utc=?", (timestamp,)).fetchone()) == (
+        "rest", "Oura", "bpm", _key(["oura", "oura:heart_rate", timestamp]))
+    assert [tuple(row) for row in samples.execute("SELECT start_utc,value FROM sample WHERE type='oura:hrv_rmssd' "
+                                                  "ORDER BY start_utc")] == [
+        (timestamp, 24), ("2024-03-10T00:11:00Z", 36)]
+    expected = {"ring_battery": 44, "hrv_rmssd": 30, "heart_rate_oura": 65, "session_minutes": 50,
+                "session_count": 2, "workout_minutes": 40, "workout_calories": 100, "workout_distance": 800,
+                "activity_medium_activity_time": 3, "activity_target_meters": 1200, "night_efficiency": 98}
+    assert {metric: values(samples)[metric] for metric in expected} == expected
+    assert samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 0
+    trend = make_handler("caduceus_trend", fake_ctx)
+    series = json.loads(trend({"op": "series", "metric": "heart_rate_oura", "bucket": "day"}))
+    assert [(p["min"], p["value"], p["max"]) for p in series["points"]] == [(65, 65, 65), (55, 65, 75)]
+    listing = json.loads(trend({"op": "oura", "collection": "personal_info"}))
+    assert listing["records"] == [{k: v for k, v in fixtures["personal_info"].items() if k != "email"}]
+    battery = json.loads(trend({"op": "oura", "collection": "ring_battery_level", "from": DAY, "to": DAY}))
+    assert battery["records"] == [{"timestamp": timestamp, "level": 44, "in_charger": True, "charging": False}]
+    scores = json.loads(trend({"op": "scores", "from": DAY, "to": DAY}))
+    assert scores["days"][0]["rest_mode"] is True
+    assert scores["days"][0]["sleep_time"]["optimal_bedtime"]["start_offset"] == 79200
+    assert "Synthetic note" not in json.dumps(scores) and "Evening" in json.dumps(scores)
+    status = command(fake_ctx, "oura status")
+    assert "gen4" in status and "silver" in status and "2024-02-01" in status and "Read:" in status
+    assert email not in status and "ring_battery" not in json.dumps(trends.daily_check(samples))
+
+
+def test_unapproved_and_denied_collections_keep_their_own_start(samples, vault):
+    scopes = ["daily", "workout"]
+    first = sync(CollectionClient(), samples, vault, scopes=scopes, days=10)
+    assert first.status == "succeeded"
+    previous = cursors(samples)
+    assert "heartrate" not in previous and previous["workout"] == "2024-03-08"
+    scopes.append("heartrate")
+    client = CollectionClient(workout=oura.OuraForbidden())
+    second = sync(client, samples, vault, today=TODAY + timedelta(days=1), scopes=scopes, days=10)
+    assert second.status == "succeeded"
+    assert [args for name, *args in client.calls if name == "heartrate"][0][0] == "2024-03-01T00:00:00Z"
+    assert cursors(samples)["workout"] == previous["workout"]
+    assert cursors(samples)["heartrate"] == "2024-03-09"
+    assert sum("workout not allowed by Oura; reconnect to approve it" in w for w in second.warnings) == 1
+    assert second.counts["collections_skipped"]["workout"] == "not allowed by Oura"
+    client = CollectionClient(daily_activity=oura.OuraError("synthetic transport issue"))
+    third = sync(client, samples, vault, today=TODAY + timedelta(days=2), scopes=scopes)
+    assert third.status == "failed"
+    assert cursors(samples)["daily_activity"] == "2024-03-09"
+    assert cursors(samples)["daily_sleep"] == "2024-03-10"
+
+
+@pytest.mark.parametrize("eligible", [True, False])
+def test_one_refresh_per_sync_and_all_denied_fail(samples, vault, eligible):
+    auth_calls, requests = [], []
+
+    def access(**kwargs):
+        auth_calls.append(kwargs)
+        return "renewed" if any(auth_calls) else "initial"
+
+    def opener(request, **_):
+        name = request.full_url.split("?")[0].rsplit("/", 1)[-1]
+        requests.append(name)
+        if name == "tag" and eligible:
+            return reply({"data": []})
+        raise error(401)
+
+    result = sync(oura.OuraClient(access, opener=opener), samples, vault, scopes=["tag"])
+    assert [kw for kw in auth_calls if kw] == [{"rejected": "initial"}]
+    assert requests == ["enhanced_tag", "enhanced_tag", "tag"]
+    assert result.status == ("succeeded" if eligible else "failed")
+    assert result.counts["collections_read"] == (["tag"] if eligible else [])
+    if not eligible:
+        assert "Run /caduceus oura connect." in result.warnings[-1]
+    result = sync(CollectionClient(enhanced_tag=oura.OuraForbidden(), tag=oura.OuraForbidden()),
+                  samples, vault, scopes=["tag"])
+    assert result.status == "failed" and "active Oura membership" in result.warnings[-1]
+
+
+def test_upgrade_rederives_stored_docs_and_seeds_old_collections(tmp_path, vault):
+    path = tmp_path / "legacy-samples.db"
+    src = oura.source_for(vault)
+    run = sources.begin_run(vault, src, oura.PARSER, "1")
+    sources.finish_import(vault, run.id, counts={"through": DAY}, status="succeeded")
+    with closing(connect(path)) as old:
+        for name in ("20_samples.sql", "21_oura.sql"):
+            old.executescript((SCHEMA / "samples" / name).read_text())
+        for collection, document in (
+            ("daily_activity", doc("activity", steps=123, equivalent_walking_distance=300)),
+            ("sleep", single_sleep(seconds=1200, efficiency=90,
+                                   hrv={"interval": 300, "timestamp": "2024-03-10T05:10:00Z", "items": [42]})),
+        ):
+            with write_txn(old):
+                old.execute("INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) "
+                            "VALUES (?,?,?,?,?,?)", (src.id, collection, document["id"], DAY, json.dumps(document), DAY))
+    for _ in range(2):
+        with closing(open_samples(path)) as upgraded:
+            assert values(upgraded) == {"activity_equivalent_walking_distance": 300, "night_total_sleep_duration": 20,
+                                        "night_efficiency": 90, "hrv_rmssd": 42}
+            assert upgraded.execute("SELECT count(*) FROM sample").fetchone()[0] == 4
+    with closing(open_samples(path)) as upgraded:
+        client = CollectionClient()
+        result = sync(client, upgraded, vault, days=30, scopes=["daily", "tag"])
+        assert result.status == "succeeded"
+        starts = {name: first for name, first, _ in client.calls}
+        assert starts["daily_activity"] == "2024-03-08" and starts["sleep"] == "2024-03-07"
+        assert starts["tag"] == "2024-02-09"
+        assert "workout" not in cursors(upgraded)
+        assert {"heartrate", "ring_battery_level", "daily_stress", "daily_resilience"}.isdisjoint(cursors(upgraded))
+
+
+def _legacy_events(path, vault, entries):
+    source = oura.source_for(vault)
+    run = sources.begin_run(vault, source, oura.PARSER, "1")
+    sources.finish_import(vault, run.id, counts={"through": DAY}, status="succeeded")
+    with closing(connect(path)) as old:
+        for name in ("20_samples.sql", "21_oura.sql"):
+            old.executescript((SCHEMA / "samples" / name).read_text())
+        with write_txn(old):
+            old.executemany(
+                "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?)",
+                ((source.id, collection, document["id"], document["day"], json.dumps(document), DAY)
+                 for collection, document in entries))
+
+
+def test_upgrade_rederives_year_of_event_totals(tmp_path, vault):
+    path = tmp_path / "legacy-events.db"
+    days = [(TODAY - timedelta(days=i)).isoformat() for i in range(365)]
+    entries = [
+        ("workout", doc(f"{day}-{hour}", day=day, start_datetime=f"{day}T{hour:02d}:00:00Z",
+                        end_datetime=f"{day}T{hour:02d}:30:00Z", calories=50, distance=300))
+        for day in days for hour in (7, 18)
+    ]
+    entries.append(("session", doc("session", start_datetime=f"{DAY}T11:00:00Z", end_datetime=f"{DAY}T11:20:00Z")))
+    _legacy_events(path, vault, entries)
+    with closing(open_samples(path)) as upgraded:
+        for day in days:
+            assert {k: v for k, v in values(upgraded, day).items() if k.startswith("workout_")} == {
+                "workout_minutes": 60, "workout_calories": 100, "workout_distance": 600}
+        assert values(upgraded)["session_minutes"] == 20
+        assert values(upgraded)["session_count"] == 1
+        assert upgraded.execute("SELECT count(*) FROM sample").fetchone()[0] == 365 * 3 + 2
+    with closing(open_samples(path)) as upgraded:
+        assert upgraded.execute("SELECT count(*) FROM sample").fetchone()[0] == 365 * 3 + 2
+
+
+def test_upgrade_backfills_previously_declined_stress(tmp_path, vault):
+    path = tmp_path / "legacy-stress.db"
+    _legacy_events(path, vault, [("daily_activity", doc("activity", steps=123))])
+    with closing(open_samples(path)) as upgraded:
+        assert sync(CollectionClient(), upgraded, vault, days=180, scopes=["daily"]).status == "succeeded"
+        client = CollectionClient()
+        assert sync(client, upgraded, vault, days=180, scopes=["daily", "stress"]).status == "succeeded"
+    expected = [
+        ((TODAY - timedelta(days=180)).isoformat(), (TODAY - timedelta(days=90)).isoformat()),
+        ((TODAY - timedelta(days=90)).isoformat(), DAY),
+        (DAY, (TODAY + timedelta(days=1)).isoformat()),
+    ]
+    for collection in ("daily_stress", "daily_resilience"):
+        assert [(start, end) for name, start, end in client.calls if name == collection] == expected
+
+
+def test_hidden_tag_withholds_whole_record_before_matching(samples, vault, fake_ctx):
+    yesterday = "2024-03-09"
+    hidden = {"id": "hidden", "start_day": yesterday, "start_time": f"{yesterday}T06:00:00Z",
+              "tag_type_code": "custom", "custom_name": "depression"}
+    visible = {"id": "visible", "start_day": DAY, "tag_type_code": "tea"}
+    assert sync(CollectionClient(enhanced_tag=[hidden, visible],
+                                 daily_activity=[doc("a", day=yesterday, steps=20), doc("b", steps=50)]),
+                samples, vault).status == "succeeded"
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    trend = make_handler("caduceus_trend", fake_ctx)
+    query = {"from": yesterday, "to": DAY}
+    tags = json.loads(trend({"op": "tags", "metric": "steps", **query}))
+    assert [tag["tag_type_code"] for tag in tags["tags"]] == ["tea"]
+    assert tags["withheld"] == 1
+    assert tags["comparison"]["tagged"] == {"mean": 50, "n": 1}
+    assert tags["comparison"]["untagged"] == {"mean": 20, "n": 1}
+    exact = json.loads(trend({"op": "tags", "tag": "custom", "metric": "steps", **query}))
+    assert exact["tags"] == [] and exact["withheld"] == 1
+    assert exact["comparison"]["tagged"]["n"] == 0
+    scores = json.loads(trend({"op": "scores", **query}))
+    assert scores["withheld"] == 1
+    assert all(not day.get("tags") for day in scores["days"] if day["day"] == yesterday)
+    records = json.loads(trend({"op": "oura", "collection": "enhanced_tag", **query}))
+    assert records["records"] == [visible] and records["withheld"] == 1
+
+
+def test_tag_word_checks_and_comparison(samples, vault, fake_ctx):
+    yesterday = "2024-03-09"
+    docs = [
+        {"id": "visible", "start_day": DAY, "start_time": f"{DAY}T06:00:00Z",
+         "tag_type_code": "tea", "custom_name": "evening"},
+        {"id": "comment", "start_day": yesterday, "tag_type_code": "custom", "comment": "depression"},
+        {"id": "hidden", "start_day": yesterday, "start_time": f"{yesterday}T06:00:00Z",
+         "tag_type_code": "tag_generic_panic_disorder", "custom_name": "depression"},
+    ]
+    assert sync(CollectionClient(enhanced_tag=docs,
+                                 tag=[doc("old", day=yesterday, timestamp=f"{yesterday}T06:00:00Z",
+                                          tags=["depression"], text="depression")],
+                                 session=[doc("session", type="depression", mood="depression")],
+                                 workout=[doc("workout", activity="depression", label="depression")],
+                                 daily_activity=[doc("a", day=yesterday, steps=20), doc("b", steps=50)]),
+                samples, vault).status == "succeeded"
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    trend = make_handler("caduceus_trend", fake_ctx)
+    query = {"from": yesterday, "to": DAY}
+    result = json.loads(trend({"op": "tags", "metric": "steps", **query}))
+    assert all(text not in json.dumps(result) for text in ("depression", "panic_disorder"))
+    assert result["withheld"] == 3
+    assert [event["tag_type_code"] for event in result["tags"]] == ["tea"]
+    assert result["comparison"]["tagged"] == {"mean": 50, "n": 1}
+    assert result["comparison"]["untagged"] == {"mean": 20, "n": 1}
+    assert result["comparison"]["difference"] == 30
+    scores = json.loads(trend({"op": "scores", **query}))
+    assert all(text not in json.dumps(scores) for text in ("depression", "panic_disorder"))
+    assert scores["withheld"] == 3
+    for collection in ("session", "workout"):
+        result = json.loads(trend({"op": "oura", "collection": collection, **query}))
+        assert result["records"] == [] and result["withheld"] == 1
+
+
+@pytest.mark.parametrize(("collection", "record", "removed", "series_fields", "metric"), [
+    ("daily_activity", doc("activity", met={"items": [1, 2]}, class_5_min="123"), {"met", "class_5_min"},
+     (), "activity_average_met_minutes"),
+    ("sleep", single_sleep(sleep_phase_5_min="11", sleep_phase_30_sec="111", app_sleep_phase_5_min="11",
+                           movement_30_sec="000", heart_rate={"interval": 300, "items": [60]},
+                           hrv={"interval": 300, "items": [42]}),
+     {"sleep_phase_5_min", "sleep_phase_30_sec", "app_sleep_phase_5_min", "movement_30_sec"},
+     ("heart_rate", "hrv"), "hrv_rmssd"),
+    ("session", doc("session", heart_rate={"interval": 5, "items": [60]},
+                    heart_rate_variability={"interval": 5, "items": [42]},
+                    motion_count={"interval": 5, "items": [3]}), set(),
+     ("heart_rate", "heart_rate_variability", "motion_count"), "session_minutes"),
+])
+def test_oura_omits_intervals_from_records(samples, vault, fake_ctx, collection, record, removed, series_fields, metric):
+    assert sync(CollectionClient(**{collection: [record]}), samples, vault).status == "succeeded"
+    trend = make_handler("caduceus_trend", fake_ctx)
+    result = json.loads(trend({"op": "oura", "collection": collection}))
+    returned, = result["records"]
+    assert not removed.intersection(returned)
+    assert all(returned[field] == {"interval": record[field]["interval"]} for field in series_fields)
+    assert "op=series" in result["intervals_note"] and metric in result["intervals_note"]
+    stored = samples.execute("SELECT record_json FROM oura_document WHERE collection=?", (collection,)).fetchone()[0]
+    assert json.loads(stored) == record
+
+
+def test_oura_pages_cap_utf8_json_and_resume_at_next_record(samples, vault, fake_ctx):
+    docs = [doc("first", day="2024-03-09", detail="雪" * 8000), doc("second", detail="é" * 8000)]
+    assert sync(CollectionClient(daily_activity=docs), samples, vault).status == "succeeded"
+    trend = make_handler("caduceus_trend", fake_ctx)
+    query = {"op": "oura", "collection": "daily_activity"}
+    raw = trend(query)
+    assert len(raw.encode("utf-8")) <= 32 * 1024
+    first = json.loads(raw)
+    assert first["records"] == docs[:1] and first["next_offset"] == 1
+    raw = trend({**query, "offset": first["next_offset"]})
+    assert len(raw.encode("utf-8")) <= 32 * 1024
+    second = json.loads(raw)
+    assert second["records"] == docs[1:] and second["next_offset"] is None
+
+
+def test_oura_oversized_record_does_not_stall_pagination(samples, vault, fake_ctx):
+    docs = [doc("oversized", day="2024-03-09", detail="a" * 32768), doc("small", steps=17)]
+    assert sync(CollectionClient(daily_activity=docs), samples, vault).status == "succeeded"
+    raw = make_handler("caduceus_trend", fake_ctx)({"op": "oura", "collection": "daily_activity"})
+    assert len(raw.encode("utf-8")) <= 32 * 1024
+    page = json.loads(raw)
+    assert page["records"] == docs[1:] and page["oversized_records"] == 1 and page["next_offset"] is None
+
+
+def test_oura_series_rows_use_only_sample_columns(samples, vault, fake_ctx):
+    times = [f"{DAY}T00:0{i}:00Z" for i in range(3)]
+    client = CollectionClient(
+        heartrate=[{"timestamp": times[0], "bpm": 65, "source": "awake", "producer_timestamp": times[1]}],
+        ring_battery_level=[{"timestamp": times[0], "level": 44, "charging": True, "in_charger": True},
+                            {"timestamp": times[1], "level": 48, "in_charger": True},
+                            {"timestamp": times[2], "level": 50, "producer_timestamp": times[1]}],
+    )
+    assert sync(client, samples, vault).status == "succeeded"
+    assert samples.execute("SELECT 1 FROM sqlite_master WHERE name='oura_sample_detail'").fetchone() is None
+    assert [row[0] for row in samples.execute("SELECT value_text FROM sample WHERE type='oura:ring_battery' "
+                                              "ORDER BY start_utc")] == ["charging", "in_charger", ""]
+    trend = make_handler("caduceus_trend", fake_ctx)
+    heart = json.loads(trend({"op": "oura", "collection": "heartrate"}))
+    assert heart["records"] == [{"timestamp": times[0], "bpm": 65, "source": "awake"}]
+    battery = json.loads(trend({"op": "oura", "collection": "ring_battery_level"}))
+    assert battery["records"] == [
+        {"timestamp": times[0], "level": 44, "charging": True, "in_charger": False},
+        {"timestamp": times[1], "level": 48, "charging": False, "in_charger": True},
+        {"timestamp": times[2], "level": 50, "charging": False, "in_charger": False},
+    ]
+
+
+def test_disconnect_keeps_and_erase_removes_oura_rows(fake_ctx, vault, samples):
+    store_token()
+    client = CollectionClient(daily_activity=[doc("activity", steps=10)],
+                              heartrate=[{"timestamp": f"{DAY}T00:00:00Z", "source": "awake", "bpm": 67}],
+                              ring_battery_level=[{"timestamp": f"{DAY}T00:00:00Z", "level": 80}])
+    sync(client, samples, vault)
+    assert "disconnected" in command(fake_ctx, "oura disconnect")
+    assert "Skipped:" not in command(fake_ctx, "oura status")
+    tables = ("oura_cursor", "oura_document", "sample", "oura_heart_rate_range")
+    for table in tables:
+        assert samples.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+    samples.close()
+    vault.close()
+    assert "Erased" in command(fake_ctx, "erase confirm")
+    with closing(open_samples()) as fresh:
+        for table in tables:
+            assert fresh.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_day_metric_table_derives_every_field_and_matches_docs(samples, vault):
+    import re
+    from pathlib import Path
+
+    from caduceus.health.oura_metrics import DAY_METRICS, NEW_METRICS, OTHER_METRICS
+
+    table = Path(__file__).resolve().parents[1] / "docs" / "oura-fields.md"
+    documented = {}
+    for line in table.read_text().splitlines():
+        if line.startswith("| `"):
+            _, collection, _, metrics, _, _ = line.split("|")
+            documented[collection.strip(" `")] = dict(re.findall(r"`([^\x60]+)` \(([^)]+)\)", metrics))
+    assert set(documented) == set(oura.COLLECTIONS)
+    legacy = {key: set(fields) for key, fields in oura._DAY_FIELDS.items()}
+    legacy["sleep"].add("sleep_hours")
+    fixtures, expected = {}, {}
+    for collection in oura.COLLECTIONS:
+        entries = DAY_METRICS.get(collection, ())
+        names = {name for name, *_ in (*entries, *OTHER_METRICS.get(collection, ()))}
+        assert set(documented[collection]) == names | legacy.get(collection, set())
+        assert all(trends.METRICS[name][1] == unit for name, unit in documented[collection].items())
+        if not entries:
+            continue
+        document = single_sleep(seconds=120) if collection == "sleep" else doc(collection)
+        for name, unit, field in entries:
+            expected[name] = (2 if unit == "min" else 120, unit, f"oura:{name}")
+            key, dot, subkey = field.partition(".")
+            if dot:
+                document.setdefault(key, {})[subkey] = 120
+            else:
+                document[key] = 120
+        fixtures[collection] = [document]
+    assert set(expected) == {name for name in NEW_METRICS if name not in
+                             {item[0] for entries in OTHER_METRICS.values() for item in entries}}
+    assert sync(CollectionClient(**fixtures), samples, vault).status == "succeeded"
+    for name, (value, unit, kind) in expected.items():
+        assert values(samples)[name] == value
+        assert samples.execute("SELECT unit FROM sample WHERE type=?", (kind,)).fetchone()[0] == unit
+
+
+def test_battery_is_excluded_from_brief_and_session_plan(samples, vault, fake_ctx, tmp_path):
+    from caduceus.brief import write_brief
+    from caduceus.ops import capture_tool, policy_for
+
+    client = CollectionClient(
+        ring_battery_level=[{"timestamp": f"{DAY}T00:00:00Z", "level": 44}],
+        daily_activity=[doc("activity", steps=1234)],
+    )
+    assert sync(client, samples, vault).status == "succeeded"
+    assert values(samples)["ring_battery"] == 44
+    assert "ring_battery" not in json.dumps(trends.daily_check(samples, today=TODAY))
+    brief = write_brief(vault, samples, tmp_path, policy=policy_for(fake_ctx), today=TODAY).read_text()
+    assert "Steps" in brief and "battery" not in brief.lower()
+    plan = capture_tool(fake_ctx, {"op": "session_plan"})
+    assert "own_numbers" in json.dumps(plan) and "battery" not in json.dumps(plan).lower()
+
+
+def test_session_plan_counts_only_legacy_metrics(samples, vault, fake_ctx):
+    client = CollectionClient(
+        daily_activity=[doc("activity", steps=1234, total_calories=1800)],
+        daily_sleep=[doc("score", score=80, contributors={"efficiency": 99})],
+        heartrate=[{"timestamp": f"{DAY}T00:00:00Z", "bpm": 60}],
+        ring_battery_level=[{"timestamp": f"{DAY}T00:00:00Z", "level": 44}],
+    )
+    assert sync(client, samples, vault).status == "succeeded"
+    assert set(values(samples)) == {"steps", "activity_total_calories", "sleep_score", "sleep_efficiency",
+                                    "heart_rate_oura", "ring_battery"}
+    capture = make_handler("caduceus_capture", fake_ctx)
+    own_numbers = json.loads(capture({"op": "session_plan", "max_items": 25}))["areas"][0]
+    assert [row["metric"] for row in own_numbers["items"]] == ["sleep_score", "steps"]
+    assert own_numbers["more"] == 0
+    own_numbers = json.loads(capture({"op": "session_plan", "max_items": 1}))["areas"][0]
+    assert len(own_numbers["items"]) == 1 and own_numbers["more"] == 1
+
+
+def test_empty_recorded_scopes_try_all_collections(fake_ctx, monkeypatch):
+    from caduceus.health import oura_auth
+
+    store_token(scope="")
+    fake_ctx.config.update(oura_backfill_days=1, oura_client_id="app-1")
+    requests, refreshes = [], []
+
+    def token_reply(request, **_):
+        refreshes.append(request.full_url)
+        return reply({"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600,
+                      "scope": "extapi:daily"})
+
+    def opener(request, **_):
+        name = request.full_url.split("?")[0].rsplit("/", 1)[-1]
+        requests.append(name)
+        if oura._COLLECTION_SCOPES[name] == "daily":
+            return reply({"data": []})
+        raise error(401)
+
+    monkeypatch.setenv("OURA_CLIENT_SECRET", "synthetic-client-secret")
+    access_token = oura_auth.access_token
+    client_class = oura.OuraClient
+    monkeypatch.setattr(oura_auth, "access_token", lambda ctx, **kw: access_token(ctx, opener=token_reply, **kw))
+    monkeypatch.setattr(oura, "OuraClient", lambda provider: client_class(provider, opener=opener))
+    result = json.loads(make_handler("caduceus_capture", fake_ctx)({"op": "sync", "source": "oura"}))
+    assert result["status"] == "succeeded"
+    assert set(requests) == set(oura.COLLECTIONS)
+    assert set(result["counts"]["collections_read"]) == {name for name in oura.COLLECTIONS
+                                                          if oura._COLLECTION_SCOPES[name] == "daily"}
+    assert set(result["counts"]["collections_skipped"].values()) == {"not allowed by Oura"}
+    assert len(refreshes) == 1 and oura_auth.status()["scopes"] == ["daily"]
+
+
+def test_late_window_failure_does_not_consume_cursor(samples, vault):
+    class FailSecondWindow(CollectionClient):
+        def list(self, collection, first, last):
+            docs = super().list(collection, first, last)
+            if collection == "daily_activity" and first == "2024-03-08":
+                raise oura.OuraError("synthetic transport issue")
+            return docs
+
+    starts = {"daily_activity": "2023-12-09", "daily_sleep": "2023-12-09"}
+    with write_txn(samples):
+        samples.executemany("INSERT INTO oura_cursor VALUES (?,?,'synthetic')", starts.items())
+    client = FailSecondWindow(daily_activity=[doc("old", day="2023-12-28", steps=42)])
+    result = sync(client, samples, vault, scopes=["daily"])
+    assert result.status == "failed" and result.counts["windows_failed"] == 1
+    assert cursors(samples)["daily_activity"] == starts["daily_activity"]
+    assert cursors(samples)["daily_sleep"] == "2024-03-08"
+    assert values(samples, "2023-12-28")["steps"] == 42
+
+
+def test_email_scope_is_filtered_even_if_configured():
+    from caduceus.health import oura_auth
+
+    assert oura_auth._scopes("daily email personal") == ["daily", "personal"]
+    assert oura_auth._scopes("extapi:email extapi:session", granted=True) == ["session"]

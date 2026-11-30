@@ -10,6 +10,7 @@ from html import escape
 from statistics import mean, median
 
 from ..core.db import write_txn
+from .oura_metrics import NEW_METRICS
 
 # 3 chooses a provider per metric and day before merging sources.
 CALC_VERSION = "trend/3"
@@ -45,6 +46,7 @@ METRICS = {
     "resilience_level": ("oura:resilience_level", "level", "mean"),
     "cardiovascular_age": ("oura:cardiovascular_age", "years", "mean"),
     "vo2max_oura": ("oura:vo2max", "mL/min·kg", "mean"),
+    **NEW_METRICS,
 }
 
 DEFAULT_PREFERENCE = {metric: ("apple", "conduit", "hae", "oura") for metric in METRICS}
@@ -218,6 +220,11 @@ def _replace_rollups(samples, rows) -> None:
     samples.execute("DELETE FROM daily_rollup")
     samples.executemany("INSERT INTO daily_rollup(metric,day,value,n,source_name,calc_version) VALUES (?,?,?,?,?,?)",
                         rows)
+    samples.execute("DELETE FROM oura_heart_rate_range")
+    samples.execute(
+        "INSERT INTO oura_heart_rate_range(day,minimum,maximum) "
+        "SELECT local_day,min(value),max(value) FROM sample "
+        "WHERE provider='oura' AND type='oura:heart_rate' AND unit='bpm' AND value IS NOT NULL GROUP BY local_day")
     samples.execute(f"PRAGMA user_version = {ROLLUP_MARK}")  # in the same transaction as the rows
 
 
@@ -307,7 +314,10 @@ def _metadata(metric, points, start=None, end=None):
 def _points(samples, metric, start=None, end=None):
     if metric not in METRICS:
         raise ValueError("unknown metric: " + str(metric))
-    sql, args = "SELECT * FROM daily_rollup WHERE metric=?", [metric]
+    sql, args = "SELECT r.* FROM daily_rollup r WHERE metric=?", [metric]
+    if metric == "heart_rate_oura":
+        sql = ("SELECT r.*, h.minimum, h.maximum FROM daily_rollup r "
+               "LEFT JOIN oura_heart_rate_range h USING(day) WHERE metric=?")
     if start:
         sql += " AND day>=?"
         if _bound(start) is None:
@@ -320,7 +330,9 @@ def _points(samples, metric, start=None, end=None):
         args.append(_bound(end, end=True).isoformat())
     rows = samples.execute(sql + " ORDER BY day", args)
     return [{"day": r["day"], "value": r["value"], "n": r["n"],
-             "sources": json.loads(r["source_name"])} for r in rows]
+             "sources": json.loads(r["source_name"]),
+             **({"min": r["minimum"], "max": r["maximum"]} if metric == "heart_rate_oura" else {})}
+            for r in rows]
 
 
 def metrics(samples) -> list[dict]:
@@ -344,6 +356,10 @@ def trend(samples, metric, *, start=None, end=None, bucket="week") -> dict:
         groups.setdefault(key.isoformat(), []).append(point)
     buckets = [{"day": key, "value": mean(p["value"] for p in group), "n_days": len(group),
                 "sources": sorted({s for p in group for s in p["sources"]})} for key, group in groups.items()]
+    if metric == "heart_rate_oura":
+        for point, group in zip(buckets, groups.values()):
+            point["min"] = min((p["min"] for p in group if p["min"] is not None), default=None)
+            point["max"] = max((p["max"] for p in group if p["max"] is not None), default=None)
     return {**_metadata(metric, points, start, end), "bucket": bucket, "points": buckets}
 
 
@@ -364,6 +380,18 @@ def _window(points):
             "n_days": len(values), "first": points[0] if points else None, "last": points[-1] if points else None,
             "first_value": values[0] if values else None, "last_value": values[-1] if values else None,
             "weekly_slope": _slope(points)}
+
+
+def compare_tagged_days(samples, metric, *, start, end, tagged_days):
+    points = _points(samples, metric, start, end)
+    tagged = _window([p for p in points if p["day"] in tagged_days])
+    untagged = _window([p for p in points if p["day"] not in tagged_days])
+    left, right = tagged["mean"], untagged["mean"]
+    return {**_metadata(metric, points, start, end),
+            "tagged": {"mean": left, "n": tagged["n_days"]},
+            "untagged": {"mean": right, "n": untagged["n_days"]},
+            "difference": left - right if left is not None and right is not None else None,
+            "limits": "Descriptive association only."}
 
 
 def compare_windows(samples, metric, *, pivot, before_days=28, after_days=28) -> dict:
