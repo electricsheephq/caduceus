@@ -70,6 +70,7 @@ For each file:
 If `caduceus_capture op=settings` shows `health_sources.conduit.available`, offer a sync. Ask the user to turn on
 Health sharing in Conduit's iPhone app and let it sync to this Hermes profile. Then call
 `caduceus_capture op=sync source=conduit` in the main conversation and report the counts.
+The default sync uses Conduit when it has shared health data and Health Auto Export otherwise.
 
 ## 2. Their medications
 

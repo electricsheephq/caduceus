@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from collections import deque
+from collections import Counter, deque
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -75,23 +75,33 @@ def dispatch_conduit(args: dict, *, session_id=None) -> dict | None:
     return reply if isinstance(reply, dict) else None
 
 
-def _device(overview):
+def devices_for(overview):
     devices = overview.get("devices") if isinstance(overview, dict) and overview.get("ok") is True else None
-    if isinstance(devices, list) and devices and isinstance(devices[0], dict):
-        device = devices[0]
-        if isinstance(device.get("id"), str) and device["id"]:
-            return device
-    return None
+    if not isinstance(devices, list):
+        return []
+    by_id = {device["id"]: device for device in devices if isinstance(device, dict)
+             and isinstance(device.get("id"), str) and device["id"]}
+    names = [device.get("name") for device in by_id.values()]
+    counts = Counter(name for name in names if isinstance(name, str) and name.strip())
+    labels = {}
+    for device, name in zip(by_id.values(), names):
+        key = device["id"]
+        labels[key] = name if isinstance(name, str) and counts[name] == 1 else key[:8]
+    # A short ID may itself be a device name or collide with another short ID.
+    collisions = Counter(labels.values())
+    taken = {name for name, count in collisions.items() if count == 1}
+    for key, name in labels.items():
+        if collisions[name] > 1:
+            label = key
+            while label in taken:
+                label += f" ({key})"
+            labels[key] = label
+            taken.add(label)
+    return [(device, f"Conduit ({labels[key]})") for key, device in by_id.items()]
 
 
-def source_for(vault, overview):
-    device = _device(overview)
-    if device is None:
-        # Keep failed overview receipts even when Conduit supplies no device identity.
-        return sources.virtual_source(vault, PARSER, "", "Conduit"), ""
-    name = device.get("name")
-    label = f"Conduit ({name})" if isinstance(name, str) and name else "Conduit"
-    return sources.virtual_source(vault, PARSER, device["id"], label), device["id"]
+def source_for(vault, device_id, label):
+    return sources.virtual_source(vault, PARSER, device_id, label), device_id
 
 
 def _first_retry_start(vault, device_id):
@@ -127,12 +137,12 @@ def _day(text):
     return day
 
 
-def _sample(source_id, kind, unit, start, end, offset, day, key, *, value=None, text=None):
-    return (source_id, kind, "Conduit", unit, _utc(start), _utc(end), int(offset.total_seconds() // 60),
+def _sample(source_id, label, kind, unit, start, end, offset, day, key, *, value=None, text=None):
+    return (source_id, kind, label, unit, _utc(start), _utc(end), int(offset.total_seconds() // 60),
             day, value, text, _key(key))
 
 
-def _day_rows(entry, names, zone, device, source_id, counts):
+def _day_rows(entry, names, zone, device, source_id, label, counts):
     day = _day(entry["date"])
     start = datetime.combine(day, time.min, zone)
     end = datetime.combine(day + timedelta(days=1), time.min, zone)
@@ -151,21 +161,32 @@ def _day_rows(entry, names, zone, device, source_id, counts):
         if name == "body_fat_percentage" and value > 1:
             value /= 100
         kind = "HKQuantityTypeIdentifier" + suffix
-        yield _sample(source_id, kind, unit, start, end, start.utcoffset(), entry["date"],
+        yield _sample(source_id, label, kind, unit, start, end, start.utcoffset(), entry["date"],
                       ["conduit", device, kind, entry["date"]], value=value)
 
 
-def _sleep_row(entry, zone, device, source_id):
+def _sleep_row(entry, zone, device, source_id, label):
     day = _day(entry["night_ending"])
     minutes = _number(entry["asleep"])
     if minutes == 0:
         return None  # an in-bed-only night (iPhone without a watch or ring) is valid but holds no sleep
     if not 0 < minutes <= 24 * 60:
         raise _EntryError("interval")
-    wake = _date(entry["wake_time"]) if entry.get("wake_time") else datetime.combine(day, time(12), zone)
+    raw_wake = entry.get("wake_time")
+    if not raw_wake:
+        wake = datetime.combine(day, time(12), zone)
+    else:
+        try:
+            wake = datetime.fromisoformat(raw_wake)
+        except ValueError:
+            wake = _date(raw_wake)
+        if wake.tzinfo is None:
+            if len(raw_wake) <= 10:
+                raise _EntryError("time")
+            wake = wake.replace(tzinfo=zone)
     # Subtract elapsed time in UTC so a DST transition cannot shorten or lengthen the interval.
     start = wake.astimezone(timezone.utc) - timedelta(minutes=minutes)
-    return _sample(source_id, type_id("sleep_hours"), "h", start, wake, wake.utcoffset(), entry["night_ending"],
+    return _sample(source_id, label, type_id("sleep_hours"), "h", start, wake, wake.utcoffset(), entry["night_ending"],
                    ["conduit", device, "sleep", entry["night_ending"]],
                    text="HKCategoryValueSleepAnalysisAsleepUnspecified")
 
@@ -183,7 +204,7 @@ def _workout_row(entry, device, source_id):
             json.dumps(stats, sort_keys=True), _key(["conduit", "workout", device, name, first, last]))
 
 
-def _ingest(samples, entries, action, names, zone, device, source_id, seen, counts, cancel):
+def _ingest(samples, entries, action, names, zone, device, source_id, label, seen, counts, cancel):
     kind = _KINDS[action]
     tally = counts["entries_by_kind"][kind]
     rows = []
@@ -193,11 +214,11 @@ def _ingest(samples, entries, action, names, zone, device, source_id, seen, coun
             entry = {}
         try:
             if action == "daily":
-                day_rows = list(_day_rows(entry, names, zone, device, source_id, counts))
+                day_rows = list(_day_rows(entry, names, zone, device, source_id, label, counts))
                 rows.extend(day_rows)
                 tally["parsed"] += len(day_rows)
                 continue
-            row = (_sleep_row(entry, zone, device, source_id) if action == "sleep"
+            row = (_sleep_row(entry, zone, device, source_id, label) if action == "sleep"
                    else _workout_row(entry, device, source_id))
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
             _skip_entry(counts, kind, exc.code if isinstance(exc, _EntryError) else "other")
@@ -226,7 +247,7 @@ def _ingest(samples, entries, action, names, zone, device, source_id, seen, coun
                 "value,value_text,dedupe_key,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?,'conduit') "
                 "ON CONFLICT(dedupe_key) DO UPDATE SET value=excluded.value, value_text=excluded.value_text, "
                 "start_utc=excluded.start_utc, end_utc=excluded.end_utc, tz_offset_min=excluded.tz_offset_min, "
-                "unit=excluded.unit, source_id=excluded.source_id", rows)
+                "unit=excluded.unit, source_id=excluded.source_id, source_name=excluded.source_name", rows)
             seen.update(keys)
             counts["samples"] = len(seen)
 
@@ -249,18 +270,21 @@ def _requests(since, through, names):
     return requests
 
 
-def _read_windows(call, samples, vault, run, device, names, zone, since, today, counts, warnings, cancel):
+def _read_windows(call, samples, vault, run, device, label, names, zone, since, today, counts, warnings, cancel):
     requests = _requests(since, today, names)
-    total, readable, unreadable, seen = len(requests), set(), set(), set()
+    total, readable, unreadable, seen = len(requests), 0, set(), set()
     while requests:
         _check_cancel(cancel)
         start, end, action, batch = requests.popleft()
-        args = {"action": action, "from": start.isoformat(), "to": end.isoformat()}
+        args = {"action": action, "device": device, "from": start.isoformat(), "to": end.isoformat()}
         if action == "daily":
             args["metrics"] = batch
         reply = call(args)
         counts["windows"] += 1
-        _check_reply(reply)
+        try:
+            _check_reply(reply)
+        except _ConduitError as exc:
+            raise _ConduitError(f"{action} {start} to {end}: {exc}") from exc
         ok = isinstance(reply, dict) and reply.get("ok") is True
         entries = reply.get(_REPLY_KEYS[action]) if ok else None
         truncated = ok and reply.get("truncated") is True
@@ -271,16 +295,17 @@ def _read_windows(call, samples, vault, run, device, names, zone, since, today, 
             total += 2
         elif truncated:
             counts["windows_skipped"] += 1
+            unreadable.add(action)
             warnings.append(f"{action}: skipped request window {start} to {end}")
         elif not isinstance(entries, list):
             counts["windows_empty"] += 1
             unreadable.add(action)
             warnings.append(f"{action} {start} to {end}: no data in the reply")
         else:
-            readable.add(action)
-            _ingest(samples, entries, action, batch, zone, device, run.source_id, seen, counts, cancel)
+            readable += 1
+            _ingest(samples, entries, action, batch, zone, device, run.source_id, label, seen, counts, cancel)
         sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
-    bad_kinds = {_KINDS[action] for action in unreadable - readable}
+    bad_kinds = {_KINDS[action] for action in unreadable}
     bad_kinds.update(kind for kind, tally in counts["entries_by_kind"].items() if tally["skipped"] and not tally["parsed"])
     if bad_kinds:
         counts["unreadable_kinds"] = sorted(bad_kinds)
@@ -288,40 +313,59 @@ def _read_windows(call, samples, vault, run, device, names, zone, since, today, 
                         ". The next sync reads these days again.")
     if not readable and unreadable:
         warnings.append("None of Conduit's replies could be read. The next sync reads these days again.")
-    return "failed" if bad_kinds or counts["windows_skipped"] else "succeeded"
+    return "failed" if bad_kinds else "succeeded"
 
 
-def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None, cancel=None) -> ImportResult:
+def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None, cancel=None,
+                 device_id=None) -> ImportResult:
     overview = None if cancel is not None and cancel.is_set() else call({"action": "overview"})
-    src, device_id = source_for(vault, overview)
+    target = next(((device, label) for device, label in devices_for(overview)
+                   if device_id is None or device["id"] == device_id), None)
+    device, label = target if target is not None else ({}, "Conduit")
+    device_id = device.get("id", "")
+    src, _ = source_for(vault, device_id, label)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
     counts = {**_counts(), "windows": 0, "windows_skipped": 0, "windows_empty": 0,
               "entries_by_kind": {kind: {"parsed": 0, "skipped": 0} for kind in _KINDS.values()}}
     warnings = []
     try:
         with _run_lock(samples, vault, run.id, cancel, waiting_for="another health import or sync"):
-            since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts,
-                                first_retry_since=_first_retry_start(vault, device_id))
-            _check_reply(overview)
-            device = _device(overview)
-            if device is None:
-                raise _ConduitError("Conduit's overview could not be read. The next sync reads these days again.")
+            previous = vault.execute(
+                "SELECT status,json_extract(counts_json,'$.since') FROM import_run "
+                "WHERE source_id=? AND parser=? AND id<? "
+                "ORDER BY id DESC LIMIT 1", (src.id, PARSER, run.id)).fetchone()
+            recovering = previous is not None and previous[0] == "interrupted" and previous[1] is not None
             try:
-                zone = ZoneInfo(device.get("time_zone"))
-            except (ValueError, TypeError, ZoneInfoNotFoundError):
-                zone = timezone.utc
-                warnings.append("Conduit's device time zone is unknown. Used UTC for local day boundaries.")
-            metrics = device.get("metrics")
-            names = [name for name in _METRICS if isinstance(metrics, dict) and name in metrics]
-            status = _read_windows(call, samples, vault, run, device_id, names, zone, since, today, counts, warnings,
-                                   cancel)
+                since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts,
+                                    first_retry_since=_first_retry_start(vault, device_id))
+                _check_reply(overview)
+                if not device:
+                    raise _ConduitError("Conduit's overview could not be read. The next sync reads these days again.")
+                try:
+                    zone = ZoneInfo(device.get("time_zone"))
+                except (ValueError, TypeError, ZoneInfoNotFoundError):
+                    zone = timezone.utc
+                    warnings.append("Conduit's device time zone is unknown. Used UTC for local day boundaries.")
+                metrics = device.get("metrics")
+                names = [name for name in _METRICS if isinstance(metrics, dict) and name in metrics]
+                status = _read_windows(call, samples, vault, run, device_id, label, names, zone, since, today,
+                                       counts, warnings, cancel)
+            except _Cancelled:
+                raise
+            except _ConduitError as exc:
+                status = "failed"
+                warnings.append(str(exc))
+            except (InterruptedError, KeyboardInterrupt):
+                status = "interrupted"
+                warnings.append("Conduit sync was interrupted. The next sync reads these days again.")
+            except Exception as exc:
+                status = "failed"
+                warnings.append(f"{type(exc).__name__}: Conduit sync failed")
             _check_cancel(cancel)
-            warnings.extend(recompute_rollups(samples, preference))
+            if status == "succeeded" or counts["samples"] or counts["workouts"] or recovering:
+                warnings.extend(recompute_rollups(samples, preference))
     except _Cancelled:
         status = "cancelled"
-    except _ConduitError as exc:
-        status = "failed"
-        warnings.append(str(exc))
     except Exception as exc:
         status = "failed"
         warnings.append(f"{type(exc).__name__}: Conduit sync failed")

@@ -237,7 +237,7 @@ def test_demo_help_and_hint():
 
 
 def test_demo_errors_are_wrapped(monkeypatch):
-    def fail():
+    def fail(_ctx):
         raise ValueError("invented file contents must not be in the reply")
 
     monkeypatch.setattr(ops, "_demo", fail, raising=False)

@@ -164,10 +164,10 @@ Caduceus reads the data already in Hermes, so the phone can be offline during th
 Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
 settings govern who can read the data. Conduit's subagent restriction applies to the sync call itself.
 
-The Health sync blueprint keeps its `caduceus:hae-sync` key. By default it uses Conduit when available and Health Auto
-Export otherwise. Set `sync_sources: [conduit, hae]` to use both. For each trend metric and day, Caduceus prefers Apple
-Health export data, then Conduit, then Health Auto Export. To change a metric's order, add a `source_preference` entry
-such as `steps:conduit,apple,hae`.
+The Health sync blueprint keeps its `caduceus:hae-sync` key. By default it uses Conduit when it has shared health
+data and Health Auto Export otherwise. Set `sync_sources: [conduit, hae]` to use both. For each trend metric and day,
+Caduceus prefers Apple Health export data, then Conduit, then Health Auto Export. To change a metric's order, add a
+`source_preference` entry such as `steps:conduit,apple,hae`.
 
 ## Tools
 

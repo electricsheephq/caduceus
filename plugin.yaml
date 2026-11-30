@@ -42,7 +42,7 @@ config_schema:
     type: list
     default: ["auto"]
     label: "Health sync sources"
-    description: "Which sources op=sync reads. Auto uses Conduit when available, otherwise Health Auto Export. List conduit and hae to read both."
+    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export. List conduit and hae to read both."
   source_preference:
     type: list
     default: []

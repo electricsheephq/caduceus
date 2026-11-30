@@ -1011,25 +1011,45 @@ def _sync_hae(ctx, preference, _session_id):
     return _sync_job("hae_sync", prepare, run, "Health Auto Export")
 
 
-def _sync_conduit(ctx, preference, session_id):
+_OVERVIEW_UNSET = object()
+
+
+def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     from .health import conduit
 
     if not conduit.conduit_available():
         raise ToolError(conduit.MISSING)
     backfill = _backfill_days(ctx, "conduit")
-    # Resolve the device before job admission and give the worker the same overview.
-    overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+    today = date.today()
+    if overview is _OVERVIEW_UNSET:
+        overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+    devices = conduit.devices_for(overview)
 
     def call(args):
         if args["action"] == "overview":
             return overview
         return conduit.dispatch_conduit(args, session_id=session_id)
 
-    def run(samples, vault):
-        return conduit.sync_conduit(call, samples, vault, backfill_days=backfill, today=date.today(),
-                                    preference=preference)
+    def sync_device(device_id, label):
+        def run(samples, vault):
+            return conduit.sync_conduit(call, samples, vault, backfill_days=backfill, today=today,
+                                        preference=preference, device_id=device_id)
 
-    return _sync_job(conduit.PARSER, lambda vault: conduit.source_for(vault, overview), run, "Conduit")
+        return _sync_job(conduit.PARSER, lambda vault: conduit.source_for(vault, device_id, label), run, "Conduit")
+
+    if not devices:
+        # Explicit Conduit still records the tool's error without a device-specific watermark.
+        return {"conduit": sync_device("", "Conduit")}
+    results = {}
+    for device, label in devices:
+        key = "conduit" if len(devices) == 1 else "conduit" + label.removeprefix("Conduit")
+        try:
+            results[key] = sync_device(device["id"], label)
+        except ToolError as exc:
+            if len(devices) == 1:
+                raise
+            results[key] = {"status": "failed", "error": str(exc)}
+    return results
 
 
 def _sync_sources(ctx) -> list:
@@ -1038,24 +1058,38 @@ def _sync_sources(ctx) -> list:
 
 
 def _sync(ctx, args, session_id=None) -> dict:
-    from .health.conduit import conduit_available
+    from .health import conduit
 
     syncers = {"hae": _sync_hae, "conduit": _sync_conduit}
     source = args.get("source", "all")
     explicit = source != "all"
     if explicit and source not in tuple(syncers):
         raise ToolError("source must be one of hae, conduit or all")
+    preference, warnings = _preference(ctx)
     names = []
+    overview = _OVERVIEW_UNSET
     for name in ([source] if explicit else _sync_sources(ctx)):
         if name == "auto":
-            name = "conduit" if conduit_available() else "hae"
-        if name in tuple(syncers) and name not in names:
+            if overview is _OVERVIEW_UNSET:
+                overview = (conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+                            if conduit.conduit_available() else None)
+            name = "conduit" if conduit.devices_for(overview) else "hae"
+        if name == "oura":
+            warnings.append("Oura is not available in this version")
+        elif name not in tuple(syncers):
+            warnings.append("Unknown health source in sync_sources: unknown")
+        elif name not in names:
             names.append(name)
-    preference, warnings = _preference(ctx)
+    if not names:
+        return {"status": "failed", "error": "No health source to sync. Check sync_sources in the Caduceus config.",
+                "warnings": warnings}
     results = {}
     for name in names:
         try:
-            results[name] = syncers[name](ctx, preference, session_id)
+            if name == "conduit":
+                results.update(_sync_conduit(ctx, preference, session_id, overview))
+            else:
+                results[name] = syncers[name](ctx, preference, session_id)
         except ToolError as exc:
             if explicit:
                 raise
@@ -1065,7 +1099,7 @@ def _sync(ctx, args, session_id=None) -> dict:
     else:
         statuses = {"failed": 2, "running": 1, "busy": 1, "succeeded": 0}
         states = [r["status"] if r["status"] in statuses else "failed" for r in results.values()]
-        result = {"status": max(states, key=statuses.get, default="succeeded"), "sources": results}
+        result = {"status": max(states, key=statuses.get), "sources": results}
         previous = next((r["previous_sync"] for r in results.values() if "previous_sync" in r), None)
         if previous is not None:
             result["previous_sync"] = previous
@@ -1451,12 +1485,12 @@ DEMO_MARKERS = 600_000
 _DEMO_LOCK = threading.Lock()
 
 
-def _demo() -> str:
+def _demo(ctx) -> str:
     with jobs.preparing():  # /caduceus erase refuses until the demo files are written and the import has started
-        return _start_demo()
+        return _start_demo(ctx)
 
 
-def _start_demo() -> str:
+def _start_demo(ctx) -> str:
     from .demo.persona import write_persona
 
     names = ("persona-23andme-v5.zip", "persona-variant-report.zip", "persona-apple-health.zip")
@@ -1495,13 +1529,15 @@ def _start_demo() -> str:
                              for path in files.values()]
             artifacts.sort(key=lambda src: names.index(src.original_name))
 
+    preference = _preference(ctx)[0]
+
     def run():
         with _Store() as store:
             results = []
             for src in artifacts:
                 module, name, dbs = _IMPORTERS[src.kind]
                 importer = _need(module, name)
-                result = (importer(store.samples, store.vault, src) if dbs == "both"
+                result = (importer(store.samples, store.vault, src, preference=preference) if dbs == "both"
                           else importer(store.vault, src))
                 results.append(result.as_dict())
             return results
@@ -1625,7 +1661,7 @@ def command(ctx, raw: str) -> str:
     if sub == "demo":
         if len(parts) != 1:
             return "Usage: /caduceus demo"
-        return _demo()
+        return _demo(ctx)
     if sub == "privacy":
         if len(parts) > 2:
             return "Usage: /caduceus privacy [open|standard]"
