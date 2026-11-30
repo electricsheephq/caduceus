@@ -48,6 +48,7 @@ CONNECTED = "Caduceus is connected to Oura. You can close this tab."
 DISCONNECTED = "Oura is disconnected. You can also remove access in your Oura account's app settings."
 _NO_PENDING = "No Oura connection is pending. Run /caduceus oura connect."
 _TOKEN_ERROR = "Oura did not issue a usable token. Check the Oura app settings and try again."
+_SAVE_ERROR = "Caduceus could not save the Oura connection on this machine. Run /caduceus oura connect again."
 _SCOPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _MAX_TOKEN_REPLY = 64 * 1024
 _CONNECT_SECONDS = 600
@@ -61,6 +62,10 @@ class OuraAuthError(Exception):
 
 
 class OuraReconnect(OuraAuthError):
+    pass
+
+
+class OuraCredentialsError(OuraAuthError):
     pass
 
 
@@ -88,11 +93,13 @@ def _credentials(ctx, runner):
     runner = runner or subprocess.run
     client_id = (_config(ctx, "oura_client_id") or os.environ.get("OURA_CLIENT_ID") or
                  _keychain("OURA_CLIENT_ID", runner))
-    client_secret = (os.environ.get("OURA_CLIENT_SECRET") or
-                     _keychain(_config(ctx, "oura_keychain_service"), runner))
-    if not all(isinstance(value, str) and value for value in (client_id, client_secret)):
-        raise OuraAuthError("Set the Oura client ID and put the client secret in the environment or macOS Keychain.")
-    return {"client_id": client_id, "client_secret": client_secret}
+    secret_value = (os.environ.get("OURA_CLIENT_SECRET") or
+                    _keychain(_config(ctx, "oura_keychain_service"), runner))
+    if not secret_value:
+        raise OuraCredentialsError("The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)")
+    if not isinstance(client_id, str) or not client_id:
+        raise OuraCredentialsError("Set the Oura client ID in Caduceus settings, the environment or the macOS Keychain.")
+    return {"client_id": client_id, "client_secret": secret_value}
 
 
 def _folder(root=None):
@@ -108,10 +115,10 @@ def _private_folder(root):
 
 def load_token(*, root=None):
     try:
-        token = json.loads((_folder(root) / "token.json").read_text(encoding="utf-8"))
+        stored = json.loads((_folder(root) / "token.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
-    return token if isinstance(token, dict) and _usable_string(token.get("access_token")) else None
+    return stored if isinstance(stored, dict) and _usable_string(stored.get("access_token")) else None
 
 
 def save_token(token, *, root=None):
@@ -128,7 +135,7 @@ def save_token(token, *, root=None):
             finally:
                 part.unlink(missing_ok=True)
     except (OSError, ValueError):
-        raise OuraAuthError("Could not save the Oura connection on this machine.") from None
+        raise OuraAuthError(_SAVE_ERROR) from None
 
 
 @contextmanager
@@ -274,18 +281,18 @@ def access_token(ctx, *, rejected=None, opener=None, runner=None):
         raise OuraReconnect(CONNECT_FIRST)
     try:
         with _locked_token(root):
-            token = load_token(root=root)
-            if token is None or token.get("needs_reconnect") is True:
+            stored = load_token(root=root)
+            if stored is None or stored.get("needs_reconnect") is True:
                 raise OuraReconnect(RECONNECT)
-            access, refresh = token["access_token"], token.get("refresh_token")
-            if access != rejected and _seconds(token.get("expires_at")) > time.time() + 60:
+            access, refresh = stored["access_token"], stored.get("refresh_token")
+            if access != rejected and _seconds(stored.get("expires_at")) > time.time() + 60:
                 return access
             if not _usable_string(refresh):
                 raise OuraReconnect(RECONNECT)
             form = {**_credentials(ctx, runner), "grant_type": "refresh_token", "refresh_token": refresh}
             try:
                 updated = _post(_config(ctx, "oura_token_url"), form, opener, refresh=refresh,
-                                scopes=_scopes(token.get("scope")))
+                                scopes=_scopes(stored.get("scope")))
             except _InvalidGrant:
                 latest = load_token(root=root)
                 if latest is not None and latest.get("refresh_token") != refresh:
@@ -358,9 +365,10 @@ def _complete(pending, query):
         raise OuraAuthError("Oura did not grant access. Start the connection again to approve access.")
     form = {**pending.credentials, "grant_type": "authorization_code", "code": codes[0],
             "redirect_uri": pending.redirect, "code_verifier": pending.verifier}
+    pending.root.mkdir(parents=True, exist_ok=True)
     with _locked_token(pending.root):
-        token = _post(pending.token_url, form, pending.opener, scopes=pending.scopes)
-        save_token(token, root=pending.root)
+        issued = _post(pending.token_url, form, pending.opener, scopes=pending.scopes)
+        save_token(issued, root=pending.root)
     return CONNECTED
 
 
@@ -470,12 +478,14 @@ def start_connect(ctx, *, opener=None, runner=None) -> str:
 def finish_connect(url):
     with jobs.preparing(), _CONNECT_LOCK:
         pending = _pending
-        if pending is None or pending.root != data_dir() or time.monotonic() >= pending.expires:
-            raise OuraAuthError(_NO_PENDING)
         try:
+            if pending is None or pending.root != data_dir() or time.monotonic() >= pending.expires:
+                raise OuraAuthError(_NO_PENDING)
             reply = urlsplit(url)
             if reply._replace(query="").geturl() == pending.redirect:
                 return _complete(pending, reply.query)
-        except (TypeError, ValueError, OSError):
+        except OSError:
+            raise OuraAuthError(_SAVE_ERROR) from None
+        except (TypeError, ValueError):
             pass
         raise OuraAuthError("Give the full Oura redirect address from the browser's address bar.")

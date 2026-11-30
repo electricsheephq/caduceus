@@ -1074,7 +1074,8 @@ def _sync_oura(ctx, preference, _session_id):
 
     def run(samples, vault):
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
-        return oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(), preference=preference)
+        return oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
+                              preference=preference, scopes=status["scopes"])
 
     return _sync_job(oura.PARSER, lambda vault: (oura.source_for(vault), None), run, "Oura")
 

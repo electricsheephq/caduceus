@@ -25,15 +25,18 @@ def doc(ident, day=DAY, **fields):
 
 
 class CollectionClient:
-    def __init__(self, **collections):
+    def __init__(self, *, sleep_date_field=None, **collections):
         self.calls = []
         self.collections = collections
+        self.sleep_date_field = sleep_date_field
 
     def list(self, collection, start, end):
         self.calls.append((collection, start, end))
         reply = self.collections.get(collection, [])
         if isinstance(reply, Exception):
             raise reply
+        if collection == "sleep" and self.sleep_date_field:
+            return [period for period in reply if start <= period[self.sleep_date_field][:10] <= end]
         return reply
 
 
@@ -145,14 +148,38 @@ def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(sa
     assert samples.execute("SELECT count(*) FROM sample WHERE provider='apple'").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("sleep_date_field", ["day", "bedtime_start"])
+def test_afternoon_nap_survives_sleep_window_overlap(samples, vault, sleep_date_field):
+    nap = doc("nap", day="2024-03-07", type="sleep", bedtime_start="2024-03-07T14:00:00-07:00",
+              total_sleep_duration=1800)
+    client = CollectionClient(sleep=[nap], sleep_date_field=sleep_date_field)
+    night = "2024-03-08"
+    expected = [("2024-03-07T21:00:00Z", "2024-03-07T21:30:00Z", night)]
+    for attempt in range(3):
+        result = sync(client, samples, vault, days=4)
+        assert result.status == "succeeded"
+        assert result.counts["since"] == ("2024-03-07" if attempt == 0 else night)
+        rows = samples.execute("SELECT start_utc,end_utc,local_day FROM sample WHERE provider='oura'")
+        assert [tuple(row) for row in rows] == expected
+        assert values(samples, night)["sleep_hours"] == 0.5
+
+
 def test_window_order_watermark_and_first_failed_start(samples, vault):
     failed = CollectionClient(**{name: oura.OuraError("private reply") for name in oura.COLLECTIONS})
     failure = sync(failed, samples, vault, days=93)
     assert failure.status == "failed" and failure.counts["windows_failed"] == 20
     assert "private reply" not in " ".join(failure.warnings)
     since = TODAY - timedelta(days=92)
-    assert failed.calls[0][1:] == (since.isoformat(), (since + timedelta(days=90)).isoformat())
-    assert failed.calls[10][1:] == ((since + timedelta(days=90)).isoformat(), (TODAY + timedelta(days=1)).isoformat())
+    middle = since + timedelta(days=90)
+    through = (TODAY + timedelta(days=1)).isoformat()
+    assert [call for call in failed.calls if call[0] == "sleep"] == [
+        ("sleep", (since - timedelta(days=1)).isoformat(), middle.isoformat()),
+        ("sleep", (middle - timedelta(days=1)).isoformat(), through),
+    ]
+    assert [call for call in failed.calls if call[0] == "daily_sleep"] == [
+        ("daily_sleep", since.isoformat(), middle.isoformat()),
+        ("daily_sleep", middle.isoformat(), through),
+    ]
     client = CollectionClient()
     first = sync(client, samples, vault, today=TODAY + timedelta(days=1))
     assert first.status == "succeeded" and first.counts["since"] == since.isoformat()
@@ -223,6 +250,45 @@ def test_oura_schema_is_additive_on_new_and_v044_samples_db(samples, tmp_path):
 def store_token(**kwargs):
     oura_auth.save_token({"access_token": "at-1", "refresh_token": "rt-1", "scope": "daily",
                           "expires_at": int(time.time()) + 3600, **kwargs})
+
+
+def test_sync_skips_collections_without_granted_scope(fake_ctx, monkeypatch):
+    store_token(scope="daily heartrate workout spo2 heart_health")
+    fake_ctx.config["oura_backfill_days"] = 93
+    restricted = ("daily_stress", "daily_resilience")
+    client = CollectionClient(**{name: oura.OuraForbidden() for name in restricted})
+    monkeypatch.setattr(oura, "OuraClient", lambda provider: client)
+    handler = make_handler("caduceus_capture", fake_ctx)
+    result = json.loads(handler({"op": "sync", "source": "oura"}))
+    assert result["status"] == "succeeded"
+    expected = [name for name in oura.COLLECTIONS if name not in restricted] * 2
+    assert [collection for collection, _, _ in client.calls] == expected
+    assert result["counts"]["windows"] == len(expected)
+    assert result["warnings"] == [
+        "Oura collections daily_stress, daily_resilience were not approved on Oura's consent page; "
+        "run /caduceus oura connect again to approve it."
+    ]
+
+
+def test_scheduled_sync_reports_unreadable_client_secret(fake_ctx, monkeypatch):
+    fake_ctx.config.update(oura_client_id="app-1", sync_sources=["oura"])
+    store_token(expires_at=0, scope=" ".join(oura_auth.DEFAULTS["oura_scopes"]))
+    monkeypatch.setattr(oura_auth.sys, "platform", "darwin")
+    calls = []
+
+    def locked_keychain(argv, **kwargs):
+        calls.append(argv[3])
+        raise OSError("synthetic Keychain failure")
+
+    access = oura_auth.access_token
+    monkeypatch.setattr(oura_auth, "access_token", lambda ctx, **kw: access(ctx, runner=locked_keychain, **kw))
+    handler = make_handler("caduceus_capture", fake_ctx)
+    result = json.loads(handler({"op": "sync"}))
+    assert result["status"] == "failed"
+    assert calls == ["OURA_CLIENT_SECRET"]
+    assert result["warnings"] == [
+        "The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)"
+    ]
 
 
 def test_ops_auto_adds_oura_and_keeps_shapes_and_distinct_job_key(fake_ctx, monkeypatch, vault):

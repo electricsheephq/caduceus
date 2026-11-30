@@ -17,7 +17,7 @@ from ..core.contracts import ImportResult
 from ..core.db import write_txn
 from .apple import _key
 from .hae import _Cancelled, _EntryError, _check_cancel, _date, _number, _run_lock, _sync_start, _utc
-from .oura_auth import OuraReconnect, open_request
+from .oura_auth import OuraCredentialsError, OuraReconnect, open_request
 from .trends import METRICS, recompute_rollups, sleep_morning, type_id
 
 PARSER = "oura_sync"
@@ -27,10 +27,19 @@ USER_AGENT = f"Caduceus/{__version__} (+https://github.com/electricsheephq/caduc
 MAX_DOCUMENT = 256 * 1024
 MAX_PAGE = 32 * 1024 * 1024
 MAX_PAGES = 50
-COLLECTIONS = (
-    "sleep", "daily_sleep", "daily_readiness", "daily_activity", "daily_stress", "daily_resilience",
-    "daily_spo2", "daily_cardiovascular_age", "vO2_max", "workout",
-)
+_COLLECTION_SCOPES = {
+    "sleep": "daily",
+    "daily_sleep": "daily",
+    "daily_readiness": "daily",
+    "daily_activity": "daily",
+    "daily_stress": "stress",
+    "daily_resilience": "stress",
+    "daily_spo2": "spo2",
+    "daily_cardiovascular_age": "heart_health",
+    "vO2_max": "heart_health",
+    "workout": "workout",
+}
+COLLECTIONS = tuple(_COLLECTION_SCOPES)
 _SCORE_FIELDS = {
     "daily_readiness": "score", "daily_sleep": "score", "daily_activity": "score",
     "daily_resilience": "level", "daily_stress": "day_summary",
@@ -328,15 +337,17 @@ def source_for(vault):
     return sources.virtual_source(vault, PARSER, "oura", "Oura Ring (Oura API)")
 
 
-def _sync_windows(client, samples, vault, run, src, since, today, counts, warnings, cancel):
-    total = ((today - since).days // 90 + 1) * len(COLLECTIONS) if since <= today else 0
+def _sync_windows(client, collections, samples, vault, run, src, since, today, counts, warnings, cancel):
+    total = ((today - since).days // 90 + 1) * len(collections) if since <= today else 0
     while since <= today:
         end = min(today, since + timedelta(days=89))
-        for collection in COLLECTIONS:
+        for collection in collections:
             _check_cancel(cancel)
             skipped = getattr(client, "skipped_documents", 0)
             try:
-                docs = client.list(collection, since.isoformat(), (end + timedelta(days=1)).isoformat())
+                # A period starting after noon can belong to the following night's rollup.
+                start = since - timedelta(days=1) if collection == "sleep" else since
+                docs = client.list(collection, start.isoformat(), (end + timedelta(days=1)).isoformat())
             except OuraForbidden:
                 raise
             except OuraError:
@@ -352,27 +363,32 @@ def _sync_windows(client, samples, vault, run, src, since, today, counts, warnin
         since = end + timedelta(days=1)
 
 
-def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None) -> ImportResult:
+def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None, scopes=()) -> ImportResult:
     src = source_for(vault)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
     counts = {"documents": dict.fromkeys(COLLECTIONS, 0), "documents_skipped": 0, "samples": 0,
               "samples_replaced": 0, "windows": 0, "windows_failed": 0}
     warnings, status = [], "succeeded"
+    unapproved = [name for name, scope in _COLLECTION_SCOPES.items() if scopes and scope not in scopes]
+    collections = [name for name in COLLECTIONS if name not in unapproved]
+    if unapproved:
+        warnings.append(f"Oura collections {', '.join(unapproved)} were not approved on Oura's consent page; "
+                        "run /caduceus oura connect again to approve it.")
     try:
         with _run_lock(samples, vault, run.id, cancel, waiting_for="another health import or sync"):
             since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts)
             try:
-                _sync_windows(client, samples, vault, run, src, since, today, counts, warnings, cancel)
+                _sync_windows(client, collections, samples, vault, run, src, since, today, counts, warnings, cancel)
             finally:
                 _check_cancel(cancel)
                 warnings.extend(recompute_rollups(samples, preference))
             if counts["windows_failed"] or not counts["windows"]:
                 status = "failed"  # keep the start so no failed window is skipped on the next run
-                if counts["windows_failed"] == counts["windows"]:
+                if collections and counts["windows_failed"] == counts["windows"]:
                     warnings.append("None of Oura's requests could be read. The next sync reads these days again.")
     except _Cancelled:
         status = "cancelled"
-    except (OuraReconnect, OuraForbidden) as exc:
+    except (OuraCredentialsError, OuraReconnect, OuraForbidden) as exc:
         status = "failed"
         warnings.append(str(exc))
     except Exception:

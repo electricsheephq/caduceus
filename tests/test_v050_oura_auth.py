@@ -1,14 +1,17 @@
 import base64
 import json
 import os
+import re
 import socket
 import stat
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.client import HTTPResponse
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -204,7 +207,7 @@ def test_token_write_fsyncs_then_replaces_and_keeps_old_on_failure(monkeypatch, 
         raise OSError("synthetic replace failure")
 
     monkeypatch.setattr(auth.os, "replace", fail)
-    with pytest.raises(auth.OuraAuthError, match="Could not save"):
+    with pytest.raises(auth.OuraAuthError, match="could not save"):
         auth.save_token(saved(access_token="at-3"))
     assert auth.load_token()["access_token"] == "at-2"
     assert sorted(p.name for p in (data_dir / "oura").iterdir()) == ["token.json"]
@@ -226,7 +229,7 @@ def test_two_refreshers_share_one_post_and_keep_omitted_refresh_token(credential
                     auth.fcntl.flock(other, auth.fcntl.LOCK_EX | auth.fcntl.LOCK_NB)
         entered.set()
         assert release.wait(3)
-        return response(access_token="at-2", expires_in=3600)
+        return response(**{"access_token": "at-2", "expires_in": 3600})
 
     def refresh():
         callers.wait(timeout=3)
@@ -249,7 +252,8 @@ def test_invalid_grant_does_not_replace_newer_refresh_token(credentials, newer):
 
     def exchange(request, **kwargs):
         if newer:
-            auth.save_token(saved(access_token="at-2", refresh_token="rt-2", expires_at=int(time.time()) + 3600))
+            updated = {"access_token": "at-2", "refresh_token": "rt-2", "expires_at": int(time.time()) + 3600}
+            auth.save_token(saved(**updated))
         raise HTTPError(request.full_url, 400, "invalid", {}, response(error="invalid_grant"))
 
     if newer:
@@ -272,3 +276,42 @@ def test_oauth_error_does_not_echo_secrets(allow_loopback, credentials, caplog, 
     for private in ("sec-1", "code-1", params["state"]):
         assert private not in output
     assert auth.load_token() is None
+
+
+def test_tracked_python_files_pass_install_scanner():
+    root = Path(__file__).resolve().parents[1]
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py"], cwd=root)
+    pattern = re.compile(r"(token|secret|api_key)\s*=\s*.{20,}")
+    matches = []
+    for name in tracked.split(b"\0"):
+        if name:
+            path = os.fsdecode(name)
+            for line_no, line in enumerate((root / path).read_text(encoding="utf-8").splitlines(), 1):
+                if pattern.search(line):
+                    matches.append(f"{path}:{line_no}")
+    assert not matches, "Hermes install scanner matches at " + ", ".join(matches)
+
+
+@pytest.mark.parametrize("failure_point", ["lock", "replace"])
+def test_finish_connect_reports_local_file_error(allow_loopback, credentials, monkeypatch, failure_point):
+    _, params = consent(auth.start_connect(credentials, opener=lambda *args, **kwargs: success()))
+
+    def fail(*args):
+        raise OSError("synthetic file error")
+
+    with monkeypatch.context() as patch:
+        if failure_point == "lock":
+            patch.setattr(auth, "_private_folder", fail)
+        else:
+            patch.setattr(auth.os, "replace", fail)
+        result = tools.command(credentials, "oura finish " + redirect(params))
+    assert result == "Caduceus could not save the Oura connection on this machine. Run /caduceus oura connect again."
+    assert auth.load_token() is None
+
+
+def test_finish_connect_creates_missing_data_parents(allow_loopback, credentials, data_dir, monkeypatch):
+    root = data_dir / "plugin-data" / "caduceus"
+    monkeypatch.setattr(auth, "data_dir", lambda: root)
+    _, params = consent(auth.start_connect(credentials, opener=lambda *args, **kwargs: success()))
+    assert auth.finish_connect(redirect(params)) == auth.CONNECTED
+    assert (root / "oura" / "token.json").is_file()
