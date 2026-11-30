@@ -29,7 +29,8 @@ def register(ctx):
     ctx.register_command(
         name="caduceus", handler=lambda raw: tools.command(ctx, raw),
         description="Caduceus health and DNA vault: status, privacy settings, imports, erase",
-        args_hint="[status|privacy [open|standard]|hide|show|unlock|lock <category>|imports|demo|erase [confirm]|help]",
+        args_hint=("[status|privacy [open|standard]|hide|show|unlock|lock <category>|imports|demo|erase [confirm]|"
+                   "oura connect|finish <url>|status|disconnect|help]"),
     )
     skill = getattr(ctx, "register_skill", None)
     if callable(skill):

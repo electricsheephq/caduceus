@@ -15,6 +15,8 @@ class SourceKind(StrEnum):
     FHIR = "fhir"                  # a FHIR R4 Bundle or resource as JSON
     HAE = "hae"                  # Health Auto Export JSON
     HAE_SYNC = "hae_sync"        # virtual MCP source, with no stored file
+    CONDUIT_SYNC = "conduit_sync"  # virtual local source, with no stored file
+    OURA_SYNC = "oura_sync"      # virtual Oura API source, with no stored file
     OTHER = "other"
 
 

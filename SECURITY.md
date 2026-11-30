@@ -26,7 +26,10 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. Includes a report-a-problem skill: the agent drafts a bug report, asks you to
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
+(api.ouraring.com) and stores the replies in your vault on this machine. It sends your client credentials only to Oura's token endpoint.
+Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
 
@@ -37,10 +40,17 @@ The same disclosure appears in the README and the manifest.
 **Storage**
 - Everything lives in the profile's `plugin-data/caduceus/` directory:
   - `vault.db`: genome, records, research and the search index;
-  - `samples.db`: Apple Health samples, from an export or Health Auto Export;
+  - `samples.db`: health samples from Apple Health export, Conduit, Health Auto Export and Oura, plus the Oura documents;
   - `sources/`: one copy of each imported file, by SHA-256, never overwritten;
   - `reports/`: rebuilt variant reports and health briefs;
-  - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`.
+  - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`;
+  - `oura/token.json`: the per-profile Oura tokens (mode `0600` in a `0700` folder), written with an atomic replace.
+- Oura refresh tokens are single-use. Caduceus locks `oura/token.lock`, re-reads the token before refreshing and
+  saves the reply before releasing the lock. The client secret comes from `OURA_CLIENT_SECRET` in the Hermes
+  environment or from macOS Keychain. Keep it out of plugin config and chat.
+- `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
+  `/caduceus erase confirm` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
+  the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
 - `/caduceus erase` lists what would be deleted. `/caduceus erase confirm` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. Only the user can run it: no tool can erase. Plugin settings stay.
 - Nothing is encrypted at rest. Encrypted levels are not built yet, and no release is scheduled for them. Protect the profile directory as you would the original files.
 

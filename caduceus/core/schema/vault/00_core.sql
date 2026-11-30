@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS import_run (
 );
 CREATE INDEX IF NOT EXISTS import_run_source ON import_run(source_id, parser, status);
 CREATE UNIQUE INDEX IF NOT EXISTS import_run_once
-    ON import_run(source_id, parser, parser_version) WHERE status = 'succeeded';
+    ON import_run(source_id, parser, parser_version)
+    WHERE status = 'succeeded' AND parser NOT IN ('hae_sync', 'conduit_sync', 'oura_sync');
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,

@@ -54,17 +54,19 @@ BLUEPRINTS = (
         "tags": ["health", "daily"],
     }),
     ("hae-sync", {
-        "title": "Health Auto Export sync",
+        "title": "Health sync",
         "description": (
-            "Once a day, reads new Apple Health data from the Health Auto Export app into your vault. "
+            "Once a day, reads new data from your health sources (Conduit, Oura, Health Auto Export) into your vault. "
             "Stays silent unless the sync fails. Costs one model call a day."
         ),
         "category": "health",
         "schedule_template": "{minute} {hour} * * *",
         "prompt_template": (
             "Call caduceus_capture with op=sync. If the result's status is succeeded, running or busy and the "
-            "result has no previous_sync, reply exactly [SILENT]. Otherwise reply with one plain sentence giving "
-            "the error as the tool gave it; for previous_sync, say that an earlier sync failed and give its error."
+            "result has no previous_sync, reply exactly [SILENT]. Otherwise give one plain sentence per failing source. "
+            "If the result has a sources map, use the status, error or warnings, and previous_sync of each entry. "
+            "For a single-source result, use those fields directly. For previous_sync, say that an earlier sync "
+            "failed and give its error as the tool gave it."
         ),
         "slots": [_TIME("06:30"), _DELIVER],
         "skills": ["caduceus:caduceus-guide"],

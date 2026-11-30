@@ -68,20 +68,27 @@ TOOLS = (
     {
         "name": "caduceus_trend",
         "description": (
-            "Deterministic numbers from the user's Apple Health samples and lab results. op=metrics (what exists), "
+            "Deterministic numbers from the user's health sources and lab results. op=metrics (what exists), "
             "series (values bucketed by day, week or month), compare (before vs after a date or a medication's "
-            "start), labs (a lab result over time, e.g. HbA1c), check (today's out-of-range signals). Every result "
-            "has units, source, coverage gaps and the calculation version; quote numbers exactly. "
+            "start), labs (a lab result over time, e.g. HbA1c), check (today's out-of-range signals). Trend series "
+            "include units, source, coverage gaps and the calculation version. Quote numbers exactly. "
+            "op=scores gives Oura's daily scores and what drove them (from and to, up to 31 days). Oura trend metrics: "
+            "readiness_score, sleep_score, activity_score, temperature_deviation, hrv_rmssd_sleep, "
+            "lowest_heart_rate_sleep, average_heart_rate_sleep, breath_rate_sleep, spo2_sleep, "
+            "breathing_disturbance_index, stress_high_minutes, recovery_high_minutes, resilience_level, "
+            "cardiovascular_age, vo2max_oura. "
             "For a question about how a medication is working, also call caduceus_genome op=pgx for that drug. "
             "Leave out after_days to cover the data after the start, up to a year; before_days defaults to 28 days. "
             + MEDICATION_RULE
         ),
         "parameters": _obj({
-            "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check"]},
+            "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores"]},
             "metric": {"type": "string", "description": "e.g. weight, lean_mass, protein, waist, steps, resting_heart_rate, sleep_hours."},
             "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'."},
             "start": {"type": "string", "description": "ISO date."},
             "end": {"type": "string", "description": "ISO date."},
+            "from": {"type": "string", "description": "First ISO date for op=scores, inclusive."},
+            "to": {"type": "string", "description": "Last ISO date for op=scores, inclusive."},
             "bucket": {"type": "string", "enum": ["day", "week", "month"]},
             "pivot": {"type": "string", "description": "ISO date to compare around."},
             "drug": {"type": "string", "description": "Compare around this medication's start date instead."},
@@ -95,8 +102,9 @@ TOOLS = (
             "Add to or manage the user's Caduceus vault. op=import copies a file into the vault and imports it in "
             "the background: 23andMe or AncestryDNA raw data (.zip or .txt), a Promethease report (.zip), an "
             "Apple Health export.zip (including its clinical records), FHIR JSON, or a Health Auto Export JSON export; pass its absolute path. "
-            "op=sync reads new data from the Health Auto Export app's MCP server once the operator has allowed it "
-            "in Hermes config, and returns counts only. op=status shows import progress. op=medication records a medication start, dose change or stop: show "
+            "op=sync reads new data from Conduit, Oura (when connected) or Health Auto Export (when its MCP server is allowed), and returns "
+            "counts only. Use source to choose one or sync all configured sources. op=status shows import progress. "
+            "op=medication records a medication start, dose change or stop: show "
             "the user the details and set confirm=true only after they agree. op=journal stores a note. "
             "op=consent records only an answer the user gave in this conversation; never infer one. "
             "It never changes visibility; omit answer to read remembered answers. op=phenotype records the user's "
@@ -111,6 +119,8 @@ TOOLS = (
                 "consent", "phenotype", "session_plan", "replay"]},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
             "path": {"type": "string", "description": "Absolute path of the file to import."},
+            "source": {"type": "string", "enum": ["hae", "conduit", "oura", "all"],
+                       "description": "For op=sync. Omit or use all to use your configured health sources."},
             "run_id": {"type": "integer"},
             "drug": STR,
             "brand": STR,
@@ -137,11 +147,11 @@ class ToolError(Exception):
 
 
 def make_handler(name: str, ctx):
-    def handle(args, **_kw) -> str:
+    def handle(args, session_id=None, **_kw) -> str:
         try:
             from . import ops
 
-            payload = ops.dispatch(ctx, name, args if isinstance(args, dict) else {})
+            payload = ops.dispatch(ctx, name, args if isinstance(args, dict) else {}, session_id=session_id)
         except ToolError as exc:
             payload = {"error": str(exc)}
         except Exception as exc:  # never crash the agent loop

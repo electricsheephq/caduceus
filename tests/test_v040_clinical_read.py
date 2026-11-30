@@ -95,7 +95,7 @@ def test_category_counts_status_and_erase_preview(vault, tmp_path, fake_ctx):
 
 def test_discovery_truncation_and_rebuilding_note(vault, tmp_path, fake_ctx, monkeypatch):
     _import(vault, tmp_path, *[_obs(f"Synthetic {i:03}", f"C{i:03}", LOCAL) for i in range(302)])
-    monkeypatch.setattr(ops, "_refresh_rollups", lambda store: "Synthetic rebuilding note")
+    monkeypatch.setattr(ops, "_refresh_rollups", lambda store, ctx: "Synthetic rebuilding note")
     reply = ops.trend_tool(fake_ctx, {"op": "metrics"})
     assert len(reply["clinical_series"]) == 300 and reply["clinical_series_truncated"] == 2
     assert reply["clinical_series"][-1]["name"] == "Synthetic 299"

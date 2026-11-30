@@ -53,7 +53,7 @@ def test_real_loader_registers_everything_and_resolves_storage(tmp_path, monkeyp
     plugin = home / "plugins" / "caduceus"
     shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"))
     (home / "config.yaml").write_text("plugins:\n  entries:\n    caduceus:\n      enabled: true\n")
-    token = set_hermes_home_override(home)
+    home_override = set_hermes_home_override(home)
     manager = PluginManager(scope_key=str(home))
     try:
         manifest = parse_manifest_file(plugin / "plugin.yaml", plugin, "user", "")
@@ -79,4 +79,4 @@ def test_real_loader_registers_everything_and_resolves_storage(tmp_path, monkeyp
         with pytest.raises(ValueError):
             paths.check_user_path(str(home / ".env"))   # Hermes' own read guard refuses its secrets file
     finally:
-        reset_hermes_home_override(token)
+        reset_hermes_home_override(home_override)

@@ -75,8 +75,8 @@ def _check_cancel(cancel):
 
 
 @contextmanager
-def _run_lock(samples, vault, run_id, cancel):
-    """Serialize a whole HAE run per samples file, including rollup recomputation."""
+def _run_lock(samples, vault, run_id, cancel, *, waiting_for="another Health Auto Export run"):
+    """Serialize a whole health sync per samples file, including rollup recomputation."""
     path = next(row[2] for row in samples.execute("PRAGMA database_list") if row[1] == "main")
     with _RUN_LOCKS_GUARD:
         lock = _RUN_LOCKS.setdefault(path or id(samples), threading.Lock())
@@ -86,7 +86,7 @@ def _run_lock(samples, vault, run_id, cancel):
         nonlocal waiting
         _check_cancel(cancel)
         if not waiting:
-            sources.update_progress(vault, run_id, {"waiting": "another Health Auto Export run"})
+            sources.update_progress(vault, run_id, {"waiting": waiting_for})
             waiting = True
         if cancel is not None:
             cancel.wait(0.25)
@@ -444,7 +444,7 @@ def _sleep_state(segments, summaries, warnings):
             "sleep_summaries": summaries}
 
 
-def import_hae(samples, vault, src, *, cancel=None) -> ImportResult:
+def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportResult:
     run = sources.begin_import(vault, src, "hae_json", PARSER_VERSION)
     if run is None:
         return ImportResult("skipped", source_id=src.id)
@@ -481,7 +481,7 @@ def import_hae(samples, vault, src, *, cancel=None) -> ImportResult:
                 state.update(_sleep_state(segments, summaries, warnings))
                 ingest_payload(samples, data, src.id, run_state=state, counts=counts, warnings=warnings, cancel=cancel)
             _check_cancel(cancel)
-            warnings.extend(recompute_rollups(samples))
+            warnings.extend(recompute_rollups(samples, preference))
     except _Cancelled:
         status = "cancelled"
     except Exception as exc:
@@ -524,7 +524,41 @@ def _unwrap(envelope):
     return unwrap(envelope)
 
 
-def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None, local_offset=None) -> ImportResult:
+def _sync_start(vault, run, parser, version, backfill_days, through, counts, *, first_retry_since=None):
+    """Record a retryable start before fetching any data windows."""
+    previous = vault.execute(
+        "SELECT counts_json,parser_version FROM import_run WHERE source_id=? AND parser=? AND status='succeeded' "
+        "ORDER BY id DESC LIMIT 1", (run.source_id, parser)).fetchone()
+    since = through - timedelta(days=backfill_days - 1)
+    if previous:
+        since = date.fromisoformat(json.loads(previous[0])["through"]) - timedelta(days=2)
+        if previous[1] != version:
+            earliest = vault.execute(
+                "SELECT min(json_extract(counts_json,'$.since')) FROM import_run WHERE source_id=? AND parser=?",
+                (run.source_id, parser)).fetchone()[0]
+            if earliest is not None:
+                since = min(since, date.fromisoformat(earliest))
+            counts["reread"] = True
+        since = max(since, through - timedelta(days=3650))
+    else:
+        earlier = vault.execute(
+            "SELECT counts_json FROM import_run WHERE source_id=? AND parser=? AND id<? "
+            "AND json_extract(counts_json,'$.since') IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (run.source_id, parser, run.id)).fetchone()
+        if earlier:
+            since = max(min(since, date.fromisoformat(json.loads(earlier[0])["since"])),
+                        through - timedelta(days=3650))
+        if first_retry_since is not None:
+            since = max(min(since, first_retry_since), through - timedelta(days=3650))
+    dates = {"since": since.isoformat(), "through": through.isoformat()}
+    counts.update(dates)
+    with write_txn(vault):
+        vault.execute("UPDATE import_run SET counts_json=? WHERE id=?", (json.dumps(dates, sort_keys=True), run.id))
+    return since
+
+
+def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=None, cancel=None,
+             local_offset=None) -> ImportResult:
     """Sync phone-local day buckets; local_offset is retained but unused by requests."""
     src = sources.virtual_source(vault, "hae_sync", server, f"Health Auto Export (MCP server {server})")
     run = sources.begin_run(vault, src, "hae_sync", PARSER_VERSION)
@@ -534,34 +568,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
     readable_replies = 0
     try:
         with _run_lock(samples, vault, run.id, cancel):
-            previous = vault.execute(
-                "SELECT counts_json,parser_version FROM import_run WHERE source_id=? AND parser='hae_sync' AND status='succeeded' "
-                "ORDER BY id DESC LIMIT 1", (src.id,)).fetchone()
             through = today
-            since = through - timedelta(days=backfill_days - 1)
-            if previous:
-                since = date.fromisoformat(json.loads(previous[0])["through"]) - timedelta(days=2)
-                if previous[1] != PARSER_VERSION:
-                    earliest = vault.execute(
-                        "SELECT min(json_extract(counts_json,'$.since')) FROM import_run "
-                        "WHERE source_id=? AND parser='hae_sync'", (src.id,)).fetchone()[0]
-                    if earliest is not None:
-                        since = min(since, date.fromisoformat(earliest))
-                    counts["reread"] = True
-                since = max(since, through - timedelta(days=3650))
-            else:
-                earlier = vault.execute(
-                    "SELECT counts_json FROM import_run WHERE source_id=? AND parser='hae_sync' AND id<? "
-                    "AND json_extract(counts_json,'$.since') IS NOT NULL ORDER BY id DESC LIMIT 1",
-                    (src.id, run.id)).fetchone()
-                if earlier:
-                    since = max(min(since, date.fromisoformat(json.loads(earlier[0])["since"])),
-                                through - timedelta(days=3650))
-            counts.update(since=since.isoformat(), through=through.isoformat())
-            with write_txn(vault):
-                vault.execute("UPDATE import_run SET counts_json=? WHERE id=?",
-                              (json.dumps({"since": counts["since"], "through": counts["through"]},
-                                          sort_keys=True), run.id))
+            since = _sync_start(vault, run, "hae_sync", PARSER_VERSION, backfill_days, through, counts)
             state = {"sleep_clear_from": since, "sync_entries": counts["entries_by_kind"]}
             quantities = ",".join(n for n in MAPPING if n not in ("body_mass", "sleep_analysis"))
             windows = []
@@ -609,7 +617,7 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
                 done += 1
                 sources.update_progress(vault, run.id, {"windows_done": done, "windows_total": total})
             _check_cancel(cancel)
-            warnings.extend(recompute_rollups(samples))
+            warnings.extend(recompute_rollups(samples, preference))
             unreadable = [kind for kind, tally in counts["entries_by_kind"].items()
                           if tally["skipped"] > 0 and tally["parsed"] == 0]
             if unreadable:
