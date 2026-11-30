@@ -566,7 +566,7 @@ def _condition(vault, resource, source_id, when, precision, counts, full_url=Non
     inherited_category = False
     if identity:
         same = [row for row in vault.execute(
-            "SELECT id,onset,name,raw_json,category FROM condition WHERE source='fhir' AND code_system IS ? AND code IS ? "
+            "SELECT id,onset,name,raw_json,category,dedupe_key FROM condition WHERE source='fhir' AND code_system IS ? AND code IS ? "
             "AND EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?) ORDER BY id",
             (system, code, identity)).fetchall()
             if system is not None or code is not None or _normalized_name(row["name"]) == _normalized_name(name)]
@@ -581,6 +581,12 @@ def _condition(vault, resource, source_id, when, precision, counts, full_url=Non
                            counts, full_url, row_id=row["id"])
             return
         if when is not None:
+            if row_id is None and not any(row["dedupe_key"] == key for row in known):
+                # #39: after a category conflict kept a row's first text, its key was built from the other copy's
+                # text. A later copy with that kept text (same identity, code and onset) must find it by id. An exact
+                # key match always wins, and a renamed copy still gets its own row.
+                row_id = next((row["id"] for row in known if row["onset"] == when
+                               and _normalized_name(row["name"]) == _normalized_name(name)), None)
             unknown = [row for row in same if row["onset"] is None]
             stored = next((row for row in unknown if row["category"] in {c.value for c in SENSITIVE}), None)
             if stored is not None:
