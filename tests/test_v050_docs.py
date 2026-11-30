@@ -21,14 +21,21 @@ def test_conduit_disclosure_and_setup_match_the_manifest(fake_ctx):
     assert "conduit_push" in readme and "source=conduit" in readme
     for skill in ("caduceus-setup", "caduceus-guide"):
         assert "source=conduit" in (ROOT / "skills" / skill / "SKILL.md").read_text()
-    assert "## 0.5.0 (unreleased)" in (ROOT / "CHANGELOG.md").read_text()
-
+    assert "## 0.5.0" in (ROOT / "CHANGELOG.md").read_text().splitlines()
     load_plugin_package().register(fake_ctx)
     schema = fake_ctx.tools["caduceus_capture"]["schema"]["parameters"]["properties"]
-    assert schema["source"]["enum"] == ["hae", "conduit", "all"]
+    assert schema["source"]["enum"] == ["hae", "conduit", "oura", "all"]
     blueprint = fake_ctx.blueprints["hae-sync"]
     assert blueprint["title"] == "Health sync"
     assert all(term in blueprint["prompt_template"] for term in ("[SILENT]", "previous_sync", "sources map"))
+
+
+def test_oura_disclosure_matches_manifest_and_security():
+    disclosure = ("Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges "
+                  "to Oura's API (api.ouraring.com) and stores the replies in your vault on this machine. "
+                  "It sends your client credentials only to Oura's token endpoint.")
+    for path in ("plugin.yaml", "README.md", "SECURITY.md"):
+        assert disclosure in " ".join((ROOT / path).read_text().split())
 
 
 def test_keychain_guard_blocks_all_subprocess_entry_points():

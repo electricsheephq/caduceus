@@ -313,7 +313,7 @@ def test_settings_include_configured_health_sources(fake_ctx, fake_registry):
     fake_registry(server())
     fake_ctx.config.update(hae_mcp_server="synthetic", source_preference=["steps:conduit,apple,hae"])
     health = json.loads(make_handler("caduceus_capture", fake_ctx)({"op": "settings"}))["health_sources"]
-    assert set(health) == {"conduit", "hae", "source_preference", "sync_sources"}
+    assert set(health) == {"conduit", "oura", "hae", "source_preference", "sync_sources"}
     assert health["conduit"] == {"available": True} and health["hae"] == {"server": "synthetic"}
     assert health["sync_sources"] == ["auto"]
     assert health["source_preference"]["steps"] == ["conduit", "apple", "hae"]

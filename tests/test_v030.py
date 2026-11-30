@@ -305,7 +305,8 @@ def test_every_metric_file_to_trends_and_local_offsets(plugin, tmp_path, samples
     for name, value in (("weight", 220 * .45359237), ("steps", 8123), ("resting_heart_rate", 59),
                         ("systolic", 119), ("sleep_hours", 7.25), ("heart_rate", 64), ("vo2max", 42)):
         assert series(call, name)[0]["value"] == pytest.approx(value)
-    assert len(call("caduceus_trend", op="metrics")["metrics"]) == len(trends.METRICS)
+    expected = {name for name in trends.METRICS if trends.type_id(name).startswith("HK")}
+    assert {metric["metric"] for metric in call("caduceus_trend", op="metrics")["metrics"]} == expected
     assert samples.execute("SELECT value FROM sample WHERE type LIKE '%BodyFatPercentage'").fetchone()[0] == .225
     assert samples.execute("SELECT local_day FROM sample WHERE type LIKE '%ActiveEnergyBurned'").fetchone()[0] == "2026-11-12"
     assert samples.execute("SELECT count(*) FROM sample WHERE value=123456").fetchone()[0] == 0

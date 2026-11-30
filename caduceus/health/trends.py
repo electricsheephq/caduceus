@@ -14,7 +14,7 @@ from ..core.db import write_txn
 # 3 chooses a provider per metric and day before merging sources.
 CALC_VERSION = "trend/3"
 ROLLUP_MARK = int(CALC_VERSION.rsplit("/", 1)[1])  # stored as samples.db's user_version by every rollup write
-# Friendly name: HealthKit suffix, canonical unit, aggregation policy.
+# Friendly name: HealthKit suffix or Oura type, canonical unit, aggregation policy.
 METRICS = {
     "weight": ("BodyMass", "kg", "mean"), "bmi": ("BodyMassIndex", "count", "mean"),
     "body_fat": ("BodyFatPercentage", "%", "mean"),
@@ -30,9 +30,24 @@ METRICS = {
     "steps": ("StepCount", "count", "max_source_sum"),
     "active_energy": ("ActiveEnergyBurned", "kcal", "max_source_sum"),
     "sleep_hours": ("SleepAnalysis", "h", "max_source_sum"),
+    "readiness_score": ("oura:readiness_score", "score", "mean"),
+    "sleep_score": ("oura:sleep_score", "score", "mean"),
+    "activity_score": ("oura:activity_score", "score", "mean"),
+    "temperature_deviation": ("oura:temperature_deviation", "degC", "mean"),
+    "hrv_rmssd_sleep": ("oura:hrv_rmssd_sleep", "ms", "mean"),
+    "lowest_heart_rate_sleep": ("oura:lowest_heart_rate_sleep", "count/min", "mean"),
+    "average_heart_rate_sleep": ("oura:average_heart_rate_sleep", "count/min", "mean"),
+    "breath_rate_sleep": ("oura:breath_rate_sleep", "count/min", "mean"),
+    "spo2_sleep": ("oura:spo2_sleep", "%", "mean"),
+    "breathing_disturbance_index": ("oura:breathing_disturbance_index", "count", "mean"),
+    "stress_high_minutes": ("oura:stress_high_minutes", "min", "mean"),
+    "recovery_high_minutes": ("oura:recovery_high_minutes", "min", "mean"),
+    "resilience_level": ("oura:resilience_level", "level", "mean"),
+    "cardiovascular_age": ("oura:cardiovascular_age", "years", "mean"),
+    "vo2max_oura": ("oura:vo2max", "mL/min·kg", "mean"),
 }
 
-DEFAULT_PREFERENCE = {metric: ("apple", "conduit", "hae") for metric in METRICS}
+DEFAULT_PREFERENCE = {metric: ("apple", "conduit", "hae", "oura") for metric in METRICS}
 DEFAULT_PREFERENCE["sleep_hours"] = ("oura", "apple", "conduit", "hae")
 _PROVIDERS = frozenset(DEFAULT_PREFERENCE["sleep_hours"])
 PREFERENCE_WARNING = "Ignored unknown metrics or providers in source_preference."
@@ -64,8 +79,11 @@ def _version(preference=None) -> str:
 
 
 def type_id(metric) -> str:
+    kind = METRICS[metric][0]
+    if kind.startswith("oura:"):
+        return kind
     prefix = "HKCategoryTypeIdentifier" if metric == "sleep_hours" else "HKQuantityTypeIdentifier"
-    return prefix + METRICS[metric][0]
+    return prefix + kind
 
 
 def _known_types() -> tuple[str, ...]:
@@ -123,7 +141,8 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         "mapped AS (SELECT *, CASE type " + cases + " END AS metric FROM sample), "
         "normalized AS (SELECT metric,local_day AS day,source_name,provider,CASE metric " + normal + " END AS v FROM mapped WHERE metric IS NOT NULL), "
         "source_totals AS (SELECT metric,day,source_name,provider,SUM(v) AS total,COUNT(v) AS n FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider), "
-        "priorities AS (SELECT s.*, COALESCE(p.priority,a.priority,json_array_length(json_extract(?, '$.' || s.metric))) "
+        "priorities AS (SELECT s.*, COALESCE(p.priority,CASE WHEN s.provider<>'oura' THEN a.priority END, "
+        "json_array_length(json_extract(?, '$.' || s.metric))) "
         "AS priority FROM source_totals AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
         "LEFT JOIN prefs AS a ON a.metric=s.metric AND a.provider='apple'), "
         "preferred AS (SELECT *, MIN(priority) OVER (PARTITION BY metric,day) AS best FROM priorities), "
@@ -146,7 +165,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     fallback = sleep_ranks.get("apple", len(sleep_ranks))
 
     def add_interval(night, source, provider, start, end):
-        rank = sleep_ranks.get(provider, fallback)
+        rank = sleep_ranks.get(provider, len(sleep_ranks) if provider == "oura" else fallback)
         best_ranks[night] = min(rank, best_ranks.get(night, rank))
         grouped.setdefault((night, source, rank), []).append((start, end))
 

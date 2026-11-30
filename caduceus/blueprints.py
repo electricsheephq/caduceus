@@ -56,7 +56,7 @@ BLUEPRINTS = (
     ("hae-sync", {
         "title": "Health sync",
         "description": (
-            "Once a day, reads new data from your health sources (Conduit, Health Auto Export) into your vault. "
+            "Once a day, reads new data from your health sources (Conduit, Oura, Health Auto Export) into your vault. "
             "Stays silent unless the sync fails. Costs one model call a day."
         ),
         "category": "health",

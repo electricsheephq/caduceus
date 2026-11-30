@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+_SOCKET_CONNECT = socket.socket.connect
+_SOCKET_BIND = socket.socket.bind
 sys.path.insert(0, str(PLUGIN_ROOT))
 # The repo root has its own __init__.py (the Hermes loader entry). Import the inner package now, so pytest never
 # imports the root under the name "caduceus" when a single test file runs.
@@ -86,6 +88,21 @@ def no_network(monkeypatch, request):
         monkeypatch.setattr(socket.socket, attr, refused)
     monkeypatch.setattr(socket, "create_connection", refused)
     monkeypatch.setattr(socket, "getaddrinfo", refused)
+
+
+@pytest.fixture
+def allow_loopback(monkeypatch, no_network):
+    def loopback_only(operation):
+        def invoke(sock, address):
+            permitted = {socket.AF_INET: "127.0.0.1", socket.AF_INET6: "::1"}
+            if not isinstance(address, tuple) or not address or address[0] != permitted.get(sock.family):
+                raise AssertionError("listener tests may use only loopback sockets")
+            return operation(sock, address)
+
+        return invoke
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only(_SOCKET_CONNECT))
+    monkeypatch.setattr(socket.socket, "bind", loopback_only(_SOCKET_BIND))
 
 
 @pytest.fixture(autouse=True)

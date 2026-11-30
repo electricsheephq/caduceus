@@ -71,6 +71,13 @@ If `caduceus_capture op=settings` shows `health_sources.conduit.available`, offe
 Health sharing in Conduit's iPhone app and let it sync to this Hermes profile. Then call
 `caduceus_capture op=sync source=conduit` in the main conversation and report the counts.
 
+### Oura Ring
+
+Offer `/caduceus oura connect` if the user wants to link a ring. They need an Oura developer app with the redirect
+`http://localhost:8765/callback`, a client ID in the plugin settings, and a client secret in the Hermes environment
+or macOS Keychain. After they approve access in their browser, use `caduceus_capture op=sync source=oura` and report
+the counts. Check `health_sources.oura` in settings for connection and sync status.
+
 ## 2. Their medications
 
 Ask which medications they take and roughly when each started. These dates let Caduceus compare trends before and after.
