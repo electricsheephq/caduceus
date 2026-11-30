@@ -64,7 +64,7 @@ def test_opt_in_loopback_still_blocks_other_addresses(allow_loopback):
         with pytest.raises(AssertionError, match="only loopback"):
             client.connect(("192.0.2.1", 80))
         with pytest.raises(AssertionError, match="only loopback"):
-            client.bind(("0.0.0.0", 0))
+            client.bind(("192.0.2.1", 0))
 
 
 def test_consent_listener_state_pkce_and_token_permissions(allow_loopback, credentials, data_dir, capsys):
@@ -119,8 +119,10 @@ def test_busy_port_and_pending_replacement(allow_loopback, credentials):
             auth.start_connect(credentials)
     credentials.config["oura_redirect_uri"] = "http://localhost:0/callback"
     _, old = consent(auth.start_connect(credentials))
+    old_listener = auth._listener
     credentials.config["oura_redirect_uri"] = old["redirect_uri"]
     _, new = consent(auth.start_connect(credentials, opener=lambda *args, **kw: success()))
+    assert not old_listener.is_alive()
     assert old["state"] != new["state"]
     assert old["redirect_uri"] == new["redirect_uri"]
     with pytest.raises(auth.OuraAuthError, match="state does not match"):
@@ -150,7 +152,8 @@ def test_listener_expires(allow_loopback, credentials, monkeypatch):
         idle.connect(("127.0.0.1", port))
         assert accepted.wait(1)
         assert pending.stopped.wait(1)  # the accepted socket's read timeout is longer
-        assert auth._pending is None
+        with auth._CONNECT_LOCK:
+            assert auth._pending is None
         with pytest.raises(OSError):
             local_get(port, "/callback")
 

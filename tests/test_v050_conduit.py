@@ -184,6 +184,20 @@ def test_in_bed_only_nights_do_not_fail_the_sync(samples, vault):
                            (trends.type_id("sleep_hours"),)).fetchone()[0] == 0
 
 
+def test_zero_sleep_correction_removes_sample_and_rollup(samples, vault):
+    first = _sync(server(nights=[{"night_ending": DAY, "asleep": 480}]), samples, vault)
+    assert first.status == "succeeded", first.warnings
+    points = trends.trend(samples, "sleep_hours", bucket="day")["points"]
+    assert [(point["day"], point["value"]) for point in points] == [(DAY, 8)]
+
+    corrected = _sync(server(nights=[{"night_ending": DAY, "asleep": 0}]), samples, vault)
+    assert corrected.status == "succeeded", corrected.warnings
+    assert corrected.counts["entries_skipped"] == 0
+    assert samples.execute("SELECT 1 FROM sample WHERE type=? AND local_day=?",
+                           (trends.type_id("sleep_hours"), DAY)).fetchone() is None
+    assert not trends.trend(samples, "sleep_hours", bucket="day")["points"]
+
+
 def test_unknown_time_zone_falls_back_once(samples, vault):
     respond = server(device=overview(zone="Not/A/Zone"), days=[{"date": DAY, "steps": 42}])
     result = _sync(respond, samples, vault)

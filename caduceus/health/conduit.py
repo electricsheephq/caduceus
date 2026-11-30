@@ -168,8 +168,9 @@ def _day_rows(entry, names, zone, device, source_id, label, counts):
 def _sleep_row(entry, zone, device, source_id, label):
     day = _day(entry["night_ending"])
     minutes = _number(entry["asleep"])
+    key = ["conduit", device, "sleep", entry["night_ending"]]
     if minutes == 0:
-        return None  # an in-bed-only night (iPhone without a watch or ring) is valid but holds no sleep
+        return None, _key(key)  # a valid in-bed-only night can correct an earlier sleep sample
     if not 0 < minutes <= 24 * 60:
         raise _EntryError("interval")
     raw_wake = entry.get("wake_time")
@@ -186,9 +187,9 @@ def _sleep_row(entry, zone, device, source_id, label):
             wake = wake.replace(tzinfo=zone)
     # Subtract elapsed time in UTC so a DST transition cannot shorten or lengthen the interval.
     start = wake.astimezone(timezone.utc) - timedelta(minutes=minutes)
-    return _sample(source_id, label, type_id("sleep_hours"), "h", start, wake, wake.utcoffset(), entry["night_ending"],
-                   ["conduit", device, "sleep", entry["night_ending"]],
-                   text="HKCategoryValueSleepAnalysisAsleepUnspecified")
+    row = _sample(source_id, label, type_id("sleep_hours"), "h", start, wake, wake.utcoffset(), entry["night_ending"],
+                  key, text="HKCategoryValueSleepAnalysisAsleepUnspecified")
+    return row, None
 
 
 def _workout_row(entry, device, source_id):
@@ -208,6 +209,7 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
     kind = _KINDS[action]
     tally = counts["entries_by_kind"][kind]
     rows = []
+    delete_keys = set()
     for entry in entries:
         _check_cancel(cancel)
         if not isinstance(entry, dict):
@@ -218,16 +220,19 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
                 rows.extend(day_rows)
                 tally["parsed"] += len(day_rows)
                 continue
-            row = (_sleep_row(entry, zone, device, source_id, label) if action == "sleep"
-                   else _workout_row(entry, device, source_id))
+            if action == "sleep":
+                row, delete_key = _sleep_row(entry, zone, device, source_id, label)
+                if delete_key is not None:
+                    delete_keys.add(delete_key)
+                    continue
+            else:
+                row = _workout_row(entry, device, source_id)
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
             _skip_entry(counts, kind, exc.code if isinstance(exc, _EntryError) else "other")
             continue
-        if row is None:
-            continue
         rows.append(row)
         tally["parsed"] += 1
-    if not rows:
+    if not rows and not delete_keys:
         return
     _check_cancel(cancel)
     with write_txn(samples):
@@ -250,6 +255,10 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
                 "unit=excluded.unit, source_id=excluded.source_id, source_name=excluded.source_name", rows)
             seen.update(keys)
             counts["samples"] = len(seen)
+            if delete_keys:
+                deleted = samples.executemany(
+                    "DELETE FROM sample WHERE provider='conduit' AND dedupe_key=?", ((key,) for key in delete_keys))
+                counts["samples_deleted"] += deleted.rowcount
 
 
 def _skip_entry(counts, kind, code):
@@ -325,7 +334,7 @@ def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None,
     device_id = device.get("id", "")
     src, _ = source_for(vault, device_id, label)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
-    counts = {**_counts(), "windows": 0, "windows_skipped": 0, "windows_empty": 0,
+    counts = {**_counts(), "samples_deleted": 0, "windows": 0, "windows_skipped": 0, "windows_empty": 0,
               "entries_by_kind": {kind: {"parsed": 0, "skipped": 0} for kind in _KINDS.values()}}
     warnings = []
     try:
@@ -362,7 +371,7 @@ def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None,
                 status = "failed"
                 warnings.append(f"{type(exc).__name__}: Conduit sync failed")
             _check_cancel(cancel)
-            if status == "succeeded" or counts["samples"] or counts["workouts"] or recovering:
+            if status == "succeeded" or counts["samples"] or counts["samples_deleted"] or counts["workouts"] or recovering:
                 warnings.extend(recompute_rollups(samples, preference))
     except _Cancelled:
         status = "cancelled"

@@ -54,7 +54,9 @@ _MAX_TOKEN_REPLY = 64 * 1024
 _CONNECT_SECONDS = 600
 _TOKEN_LOCK = threading.Lock()
 _CONNECT_LOCK = threading.Lock()
+_CONNECT_START_LOCK = threading.Lock()
 _pending = None
+_listener = None
 
 
 class OuraAuthError(Exception):
@@ -347,11 +349,25 @@ def _clear_pending():
     global _pending
     old, _pending = _pending, None
     if old is not None:
+        old.stopped.set()
         if old.timer is not None:
             old.timer.cancel()
         for server in old.servers:
             server.server_close()
-        old.stopped.set()
+
+
+@contextmanager
+def _replacing_listener():
+    with jobs.preparing(), _CONNECT_START_LOCK:
+        with _CONNECT_LOCK:
+            _clear_pending()
+        # A callback or the listener's cleanup can need _CONNECT_LOCK while it exits.
+        if _listener is not None:
+            _listener.join(timeout=2)
+            if _listener.is_alive():
+                raise OuraAuthError("The previous Oura callback is still closing. Run /caduceus oura connect again.")
+        with _CONNECT_LOCK:
+            yield
 
 
 def _complete(pending, query):
@@ -435,17 +451,16 @@ def _redirect(url):
 
 
 def start_connect(ctx, *, opener=None, runner=None) -> str:
-    global _pending
-    with jobs.preparing(), _CONNECT_LOCK:
-        credentials = _credentials(ctx, runner)
-        redirect = _redirect(_config(ctx, "oura_redirect_uri"))
-        authorize = _endpoint(_config(ctx, "oura_authorize_url"))
-        token_url = _config(ctx, "oura_token_url")
-        _endpoint(token_url)
-        scopes = _scopes(_config(ctx, "oura_scopes"))
-        if not scopes:
-            raise OuraAuthError("Set oura_scopes to a list of Oura permission names.")
-        _clear_pending()
+    global _pending, _listener
+    credentials = _credentials(ctx, runner)
+    redirect = _redirect(_config(ctx, "oura_redirect_uri"))
+    authorize = _endpoint(_config(ctx, "oura_authorize_url"))
+    token_url = _config(ctx, "oura_token_url")
+    _endpoint(token_url)
+    scopes = _scopes(_config(ctx, "oura_scopes"))
+    if not scopes:
+        raise OuraAuthError("Set oura_scopes to a list of Oura permission names.")
+    with _replacing_listener():
         try:
             primary = _Loopback(("127.0.0.1", 80 if redirect.port is None else redirect.port), _Callback)
         except OSError:
@@ -467,7 +482,9 @@ def start_connect(ctx, *, opener=None, runner=None) -> str:
         pending.timer = threading.Timer(max(0, pending.expires - time.monotonic()), _expire, args=(pending,))
         pending.timer.daemon = True
         pending.timer.start()
-        threading.Thread(target=_listen, args=(pending,), daemon=True, name="caduceus-oura-callback").start()
+        listener = threading.Thread(target=_listen, args=(pending,), daemon=True, name="caduceus-oura-callback")
+        listener.start()
+        _listener = listener
         challenge = base64.urlsafe_b64encode(hashlib.sha256(pending.verifier.encode()).digest()).decode().rstrip("=")
         query = urlencode({"response_type": "code", "client_id": credentials["client_id"],
                            "redirect_uri": pending.redirect, "scope": " ".join(scopes), "state": pending.state,
