@@ -2,6 +2,25 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.6.0 — 2026-12-01
+
+- **Every Oura collection.** Caduceus now reads all of Oura's API data collections. New ones:
+  - heart rate through the day;
+  - tags, including the older tag format;
+  - meditation and breathing sessions;
+  - rest-mode periods;
+  - bedtime guidance;
+  - ring battery and ring configuration;
+  - your age, height, weight and sex.
+
+  Caduceus never stores your Oura email.
+- **Every documented field is a data point.** Sleep stages and durations, readiness, sleep and activity contributors, activity time and MET minutes, resilience contributors, night HRV in five-minute steps, and more. `caduceus_trend op=metrics` lists them all with units. Days you already synced get the new data points once, from the stored Oura documents, with no new download.
+- **Tags.** `caduceus_trend op=tags` lists your Oura tags. With `metric=` it compares that metric on tagged days and untagged days. `op=scores` also shows bedtime guidance, rest mode and the day's tags.
+- **Permissions approved later are filled in (#70).** Each Oura collection keeps its own sync start, so a permission you approve later reads its own back-fill window.
+- **A permission you did not approve no longer fails the sync.** Caduceus skips that collection with one warning and reads the rest.
+- To get the new collections, run `/caduceus oura connect` once more and approve the added permissions (tags, sessions, personal info, ring configuration).
+- No webhooks: Oura's push updates need a public web address. Caduceus runs on your machine, so it checks Oura when you or a schedule ask.
+
 ## 0.5.1 — 2026-12-01
 
 - **Oura permissions are read correctly (#72).** Oura returns the permissions you approved as `extapi:<name>`, and 0.5.0 dropped them. So `/caduceus oura status` said "none recorded", and a sync could not skip a collection you had not approved. 0.5.1 reads them. A connection made with 0.5.0 needs no reconnect. Its next token refresh records the permissions, and syncs use them from the one after that.

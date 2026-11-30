@@ -72,23 +72,25 @@ TOOLS = (
             "series (values bucketed by day, week or month), compare (before vs after a date or a medication's "
             "start), labs (a lab result over time, e.g. HbA1c), check (today's out-of-range signals). Trend series "
             "include units, source, coverage gaps and the calculation version. Quote numbers exactly. "
-            "op=scores gives Oura's daily scores and what drove them (from and to, up to 31 days). Oura trend metrics: "
-            "readiness_score, sleep_score, activity_score, temperature_deviation, hrv_rmssd_sleep, "
-            "lowest_heart_rate_sleep, average_heart_rate_sleep, breath_rate_sleep, spo2_sleep, "
-            "breathing_disturbance_index, stress_high_minutes, recovery_high_minutes, resilience_level, "
-            "cardiovascular_age, vo2max_oura. "
+            "Oura: op=scores shows daily scores, bedtime guidance, rest mode and tags. op=tags lists tags or "
+            "compares a metric on tagged and untagged days. op=oura reads collection fields. See op=metrics for every metric. "
             "For a question about how a medication is working, also call caduceus_genome op=pgx for that drug. "
             "Leave out after_days to cover the data after the start, up to a year; before_days defaults to 28 days. "
             + MEDICATION_RULE
         ),
         "parameters": _obj({
-            "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores"]},
+            "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores", "tags", "oura"]},
             "metric": {"type": "string", "description": "e.g. weight, lean_mass, protein, waist, steps, resting_heart_rate, sleep_hours."},
             "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'."},
             "start": {"type": "string", "description": "ISO date."},
             "end": {"type": "string", "description": "ISO date."},
-            "from": {"type": "string", "description": "First ISO date for op=scores, inclusive."},
-            "to": {"type": "string", "description": "Last ISO date for op=scores, inclusive."},
+            "from": {"type": "string", "description": "First ISO date for Oura scores, tags or records, inclusive."},
+            "to": {"type": "string", "description": "Last ISO date for Oura scores, tags or records, inclusive."},
+            "collection": {"type": "string", "description": "Oura collection for op=oura. Omit to list collections."},
+            "tag": {"type": "string", "description": "Filter op=tags by type code or custom name."},
+            "show_comments": {"type": "boolean", "description": "Include visible Oura tag comments and legacy text."},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Records per page for op=oura."},
+            "offset": {"type": "integer", "minimum": 0, "description": "Use the next_offset returned by op=oura."},
             "bucket": {"type": "string", "enum": ["day", "week", "month"]},
             "pivot": {"type": "string", "description": "ISO date to compare around."},
             "drug": {"type": "string", "description": "Compare around this medication's start date instead."},

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import ops
 from .core.policy import Category, SENSITIVE, allowed, categorize
+from .health.oura_metrics import NEW_METRICS
 
 
 _AREAS = (
@@ -80,6 +81,8 @@ def session_plan(ctx, args):
                 latest = max(points, key=lambda p: (p["date"], p["observation_id"]))
                 clinical.append({**series, **_point(latest)})
         metrics = ops._need("health.trends", "metrics")(samples) if samples is not None else []
+        metrics = [metric for metric in metrics
+                   if metric["metric"] != "ring_battery" and metric["metric"] not in NEW_METRICS]
         if allowed(policy, Category.WELLNESS):
             signals = ops._need("health.trends", "daily_check")(samples)["signals"] if samples is not None else []
             metrics = [{**m, "daily_check": [s for s in signals if s["metric"] == m["metric"]]} for m in metrics]

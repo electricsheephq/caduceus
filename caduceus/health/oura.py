@@ -6,7 +6,7 @@ import time
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
-from itertools import groupby
+from itertools import groupby, islice
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
@@ -16,18 +16,19 @@ from ..core import sources
 from ..core.contracts import ImportResult
 from ..core.db import write_txn
 from .apple import _key
-from .hae import _Cancelled, _EntryError, _check_cancel, _date, _number, _run_lock, _sync_start, _utc
+from .hae import _Cancelled, _EntryError, _check_cancel, _date, _number, _run_lock, _utc
 from .oura_auth import OuraCredentialsError, OuraReconnect, open_request
-from .trends import METRICS, recompute_rollups, sleep_morning, type_id
+from .oura_metrics import DAY_METRICS, NEW_METRICS, OTHER_METRICS
+from .trends import METRICS, _rollup_rows, recompute_rollups, sleep_morning, type_id
 
 PARSER = "oura_sync"
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"
 BASE_URL = "https://api.ouraring.com/v2/usercollection/"
 USER_AGENT = f"Caduceus/{__version__} (+https://github.com/electricsheephq/caduceus)"
 MAX_DOCUMENT = 256 * 1024
 MAX_PAGE = 32 * 1024 * 1024
 MAX_PAGES = 50
-_COLLECTION_SCOPES = {
+_LEGACY_SCOPES = {
     "sleep": "daily",
     "daily_sleep": "daily",
     "daily_readiness": "daily",
@@ -39,7 +40,32 @@ _COLLECTION_SCOPES = {
     "vO2_max": "heart_health",
     "workout": "workout",
 }
+_COLLECTION_SCOPES = {
+    **_LEGACY_SCOPES,
+    "heartrate": "heartrate",
+    "enhanced_tag": "tag",
+    "tag": "tag",
+    "session": "session",
+    "rest_mode_period": "daily",
+    "ring_battery_level": "ring_configuration",
+    "ring_configuration": "ring_configuration",
+    "sleep_time": "daily",
+    "personal_info": "personal",
+}
 COLLECTIONS = tuple(_COLLECTION_SCOPES)
+_UNDATED = frozenset(("personal_info", "ring_configuration"))
+_EVENT_COLLECTIONS = frozenset(("enhanced_tag", "tag", "session", "workout"))
+_SERIES = {"heartrate": ("heart_rate_oura", "bpm"), "ring_battery_level": ("ring_battery", "level")}
+_OVERLAP = timedelta(days=2)
+_REDERIVED = "migration:oura_day_metrics_v060"
+_CURSORS_SEEDED = "migration:oura_cursors_v060"
+_UPSERT_SAMPLE = (
+    "INSERT INTO sample(source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,"
+    "value,value_text,dedupe_key,provider) VALUES (?,?,'Oura',?,?,?,?,?,?,?,?,'oura') "
+    "ON CONFLICT(dedupe_key) DO UPDATE SET source_id=excluded.source_id, unit=excluded.unit, "
+    "start_utc=excluded.start_utc, end_utc=excluded.end_utc, tz_offset_min=excluded.tz_offset_min, local_day=excluded.local_day, "
+    "value=excluded.value, value_text=excluded.value_text"
+)
 _SCORE_FIELDS = {
     "daily_readiness": "score", "daily_sleep": "score", "daily_activity": "score",
     "daily_resilience": "level", "daily_stress": "day_summary",
@@ -70,57 +96,66 @@ class OuraForbidden(OuraError):
         super().__init__("Oura refused access. The Oura API needs an active Oura membership, and the scopes you approved.")
 
 
-def _retry_after(value):
+class OuraUnauthorized(OuraReconnect):
+    def __init__(self):
+        super().__init__("Oura did not accept the refreshed connection. Run /caduceus oura connect.")
+
+
+def _retry_after(value, fallback):
     try:
         seconds = int(value)
     except (TypeError, ValueError):
         try:
             seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
         except (TypeError, ValueError, OverflowError):
-            seconds = 1
+            seconds = fallback
     return min(60, max(0, seconds))
 
 
 class OuraClient:
-    """The token provider is called again with rejected=<access> after a 401."""
+    """Reuse the active token and allow one 401-triggered refresh per sync."""
 
     def __init__(self, token_provider, *, opener=None, sleep=time.sleep):
         self.token_provider = token_provider
         self.opener = opener or open_request
         self.sleep = sleep
         self.skipped_documents = 0
+        self.begin_sync()
 
-    def _page(self, url, access):
-        refreshed = False
+    def begin_sync(self):
+        self._access = None
+        self._refreshed = False
+
+    def _page(self, url, *, singleton):
         throttled, retries = 0, 0
         while True:
             try:
-                request = Request(url, headers={"Authorization": "Bearer " + access, "Accept": "application/json",
+                request = Request(url, headers={"Authorization": "Bearer " + self._access, "Accept": "application/json",
                                                 "User-Agent": USER_AGENT})
                 with self.opener(request, timeout=30) as response:
                     body = response.read(MAX_PAGE + 1)
                 if len(body) > MAX_PAGE:
                     raise OuraError("Oura returned a page that was too large to read.")
                 page = json.loads(body)
-                if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+                if not isinstance(page, dict) or (not singleton and not isinstance(page.get("data"), list)):
                     raise OuraError("Oura returned an unreadable collection page.")
-                return page, access
+                return page
             except HTTPError as exc:
                 with exc:
                     status = exc.code
-                    delay = _retry_after(exc.headers.get("Retry-After")) if exc.headers and status == 429 else 1
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 if status == 401:
-                    if refreshed:
-                        raise OuraReconnect("Oura did not accept the refreshed connection. Run /caduceus oura connect.") from None
-                    access = self.token_provider(rejected=access)
-                    refreshed = True
+                    if self._refreshed:
+                        raise OuraUnauthorized() from None
+                    self._access = self.token_provider(rejected=self._access)
+                    self._refreshed = True
                 elif status == 403:
                     raise OuraForbidden() from None
                 elif status == 429 and throttled < 2:
                     throttled += 1
-                    self.sleep(delay)
+                    self.sleep(_retry_after(retry_after, 1))
                 elif 500 <= status < 600 and retries < 2:
-                    self.sleep((2, 6)[retries])
+                    self.sleep(_retry_after(retry_after, (2, 6)[retries]))
                     retries += 1
                 else:
                     raise OuraError(f"The Oura API request failed (HTTP {status}).") from None
@@ -128,30 +163,46 @@ class OuraClient:
                 raise OuraError("The Oura API request could not be read.") from None
 
     def list(self, collection, start_date, end_date):
+        self._skipped_event_ids = set()
         if collection not in COLLECTIONS:
             raise OuraError("Unsupported Oura collection.")
-        access = self.token_provider()
-        query = {"start_date": str(start_date), "end_date": str(end_date)}
+        if self._access is None:
+            self._access = self.token_provider()
+        if collection in _UNDATED:
+            query = {}
+        else:
+            suffix = "datetime" if collection in _SERIES else "date"
+            query = {f"start_{suffix}": str(start_date), f"end_{suffix}": str(end_date)}
+        singleton = collection == "personal_info"
         documents = []
         for _ in range(MAX_PAGES):
-            page, access = self._page(BASE_URL + collection + "?" + urlencode(query), access)
-            for doc in page["data"]:
+            url = BASE_URL + collection + ("?" + urlencode(query) if query else "")
+            page = self._page(url, singleton=singleton)
+            records = [_without_email(page)] if singleton else page["data"]
+            for doc in records:
                 try:
                     size = len(_json(doc).encode())
                 except (ValueError, RecursionError):
+                    size = None
+                if size is None or size > MAX_DOCUMENT:
                     self.skipped_documents += 1
-                    continue
-                if size > MAX_DOCUMENT:
-                    self.skipped_documents += 1
+                    if collection in _EVENT_COLLECTIONS and isinstance(doc, dict):
+                        ident = doc.get("id")
+                        if isinstance(ident, str) and ident:
+                            self._skipped_event_ids.add(ident)
                 else:
                     documents.append(doc)
-            cursor = page.get("next_token")
+            cursor = None if singleton else page.get("next_token")
             if cursor is None or cursor == "":
                 return documents
             if not isinstance(cursor, str):
                 raise OuraError("Oura returned an unreadable page cursor.")
             query["next_token"] = cursor
         raise OuraError("Oura returned more than 50 pages for a collection request.")
+
+
+def _without_email(doc):
+    return {key: value for key, value in doc.items() if key != "email"}
 
 
 def _json(value):
@@ -209,20 +260,62 @@ def _numeric(raw):
         return None
 
 
-def _day_samples(collection, doc, day, source_id, fallback):
+def _daily_sample(source_id, metric, day, offset, value):
+    start = datetime.combine(day, clock_time.min, timezone(offset))
+    return _sample(source_id, metric, day.isoformat(), start, start + timedelta(days=1), offset, value=value)
+
+
+def _point_sample(source_id, metric, moment, offset, day, value, *, key_time, text=None):
+    kind, unit, _ = METRICS[metric]
+    utc = _utc(moment)
+    return (source_id, kind, unit, utc, utc, int(offset.total_seconds() // 60), day.isoformat(),
+            value, text, _key(["oura", kind, key_time]))
+
+
+def _hrv_samples(doc, day, source_id):
+    series = doc.get("hrv")
+    if not isinstance(series, dict) or not isinstance(series.get("items"), list):
+        return
+    start = _localized(series, ("timestamp",))
+    interval = _numeric(series.get("interval"))
+    if start is None or interval is None or interval <= 0:
+        return
+    for i, raw in enumerate(series["items"]):
+        value = _numeric(raw)
+        if value is not None:
+            try:
+                moment = start + timedelta(seconds=i * interval)
+                yield _point_sample(source_id, "hrv_rmssd", moment, start.utcoffset(), day, value,
+                                    key_time=_utc(moment))
+            except OverflowError:
+                return
+
+
+def _day_samples(collection, doc, day, source_id, fallback, *, new_only=False):
     moment = _localized(doc)
     offset = moment.utcoffset() if moment is not None else fallback
-    start = datetime.combine(day, clock_time.min, timezone(offset))
-    for metric, field in _DAY_FIELDS.get(collection, {}).items():
-        raw = doc.get(field)
-        if metric == "spo2_sleep":
-            raw = raw.get("average") if isinstance(raw, dict) else None
-        elif metric == "resilience_level":
-            raw = _LEVELS.get(raw) if isinstance(raw, str) else None
+    if not new_only:
+        for metric, field in _DAY_FIELDS.get(collection, {}).items():
+            raw = doc.get(field)
+            if metric == "spo2_sleep":
+                raw = raw.get("average") if isinstance(raw, dict) else None
+            elif metric == "resilience_level":
+                raw = _LEVELS.get(raw) if isinstance(raw, str) else None
+            value = _numeric(raw)
+            if value is not None and metric in ("stress_high_minutes", "recovery_high_minutes"):
+                value /= 60
+            yield _daily_sample(source_id, metric, day, offset, value)
+    for metric, unit, path in DAY_METRICS.get(collection, ()):
+        parent, dot, field = path.partition(".")
+        raw = doc.get(parent)
+        if dot:
+            raw = raw.get(field) if isinstance(raw, dict) else None
         value = _numeric(raw)
-        if value is not None and metric in ("stress_high_minutes", "recovery_high_minutes"):
+        if value is not None and unit == "min":
             value /= 60
-        yield _sample(source_id, metric, day.isoformat(), start, start + timedelta(days=1), offset, value=value)
+        yield _daily_sample(source_id, metric, day, offset, value)
+    if collection == "sleep":
+        yield from _hrv_samples(doc, day, source_id)
 
 
 def _period_type(doc):
@@ -270,8 +363,53 @@ def _sleep_samples(doc, source_id, first, last):
             start = stop
 
 
-def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel):
-    documents, periods, derived = {}, [], {}
+def _main_day_documents(collection, entries):
+    chosen = {}
+    for day, doc, source_id in entries:
+        if collection == "sleep":
+            if _period_type(doc) is None:
+                continue
+            if day in chosen and _period_rank(doc) <= _period_rank(chosen[day][0]):
+                continue
+        chosen[day] = (doc, source_id)
+    return chosen
+
+
+def _event_totals(collection, events, day, source_id, fallback):
+    totals, offset = {}, fallback
+
+    def add(metric, value):
+        if value is not None:
+            totals[metric] = totals.get(metric, 0) + value
+
+    for doc in events:
+        start = _localized(doc, ("start_datetime",))
+        end = _localized(doc, ("end_datetime",))
+        if start is not None:
+            offset = start.utcoffset()
+        if start is not None and end is not None and end >= start:
+            add(collection + "_minutes", (end - start).total_seconds() / 60)
+        if collection == "session":
+            add("session_count", 1)
+        else:
+            add("workout_calories", _numeric(doc.get("calories")))
+            add("workout_distance", _numeric(doc.get("distance")))
+    for metric, _, _ in OTHER_METRICS[collection]:
+        yield _daily_sample(source_id, metric, day, offset, totals.get(metric))
+
+
+def _clear_window(samples, kinds, first, last, counts):
+    counts["samples_replaced"] += samples.execute(
+        f"DELETE FROM sample WHERE provider='oura' AND type IN ({','.join('?' for _ in kinds)}) "
+        "AND local_day BETWEEN ? AND ?", (*kinds, first.isoformat(), last.isoformat())).rowcount
+
+
+def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *, skipped_event_ids):
+    if collection in _SERIES:
+        _store_series(samples, collection, docs, src.id, first, last, offset, counts, cancel)
+        return
+    documents = {}
+    skipped_ids = set(skipped_event_ids)
     for doc in docs:
         _check_cancel(cancel)
         ident = doc.get("id") if isinstance(doc, dict) else None
@@ -280,110 +418,276 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             continue
         day = _day(doc)
         if day is not None and day > today:
+            skipped_ids.add(ident)
             continue
-        documents[ident] = (day, doc)
-    for day, doc in documents.values():
-        if collection == "sleep" and _period_type(doc) is not None:
-            periods.append(doc)
-            if day is not None and first <= day <= last:
-                if day not in derived or _period_rank(doc) > _period_rank(derived[day]):
-                    derived[day] = doc
-        elif collection != "sleep" and day is not None and first <= day <= last:
-            derived[day] = doc
+        documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
+    in_window = [(day, doc, src.id) for day, doc in documents.values()
+                 if day is not None and first is not None and first <= day <= last]
+    with write_txn(samples):
+        fetched = datetime.now(timezone.utc).isoformat()
+        samples.executemany(
+            "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(collection,document_id) DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
+            "record_json=excluded.record_json, fetched_at=excluded.fetched_at",
+            ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched)
+             for ident, (day, doc) in documents.items()))
+        _check_cancel(cancel)
+        if collection in _EVENT_COLLECTIONS:
+            # A fully paged reply defines which event IDs still exist in this window.
+            stored = samples.execute(
+                "SELECT id,document_id FROM oura_document WHERE collection=? AND day BETWEEN ? AND ?",
+                (collection, first.isoformat(), last.isoformat())).fetchall()
+            samples.executemany("DELETE FROM oura_document WHERE id=?",
+                                ((row_id,) for row_id, ident in stored if ident not in documents and ident not in skipped_ids))
+        if collection == "sleep":
+            # Fully paged sleep replies replace their intervals and HRV series atomically.
+            _clear_window(samples, (type_id("sleep_hours"), type_id("hrv_rmssd")), first, last, counts)
+            for _, doc in documents.values():
+                _check_cancel(cancel)
+                if _period_type(doc) is not None:
+                    _store_samples(samples, _sleep_samples(doc, src.id, first, last), counts)
+        if collection in ("session", "workout"):
+            kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
+            _clear_window(samples, kinds, first, last, counts)
+            events = {}
+            for day, doc, _ in in_window:
+                events.setdefault(day, []).append(doc)
+            for day, day_docs in events.items():
+                _store_samples(samples, _event_totals(collection, day_docs, day, src.id, offset), counts)
+        elif collection in _DAY_FIELDS:
+            offset = _recent_sleep_offset(samples) if collection == "sleep" else offset
+            for day, (doc, source_id) in _main_day_documents(collection, in_window).items():
+                _check_cancel(cancel)
+                _store_samples(samples, _day_samples(collection, doc, day, source_id, offset), counts)
+    counts["documents"][collection] += len(documents)
+
+
+def _store_series(samples, collection, docs, source_id, first, last, offset, counts, cancel):
+    metric, field = _SERIES[collection]
+    zone = timezone(offset)
+
+    def entries():
+        for doc in docs:
+            if not isinstance(doc, dict):
+                counts["documents_skipped"] += 1
+                continue
+            moment = _localized(doc, ("timestamp",))
+            value = _numeric(doc.get(field))
+            if moment is None or value is None:
+                counts["documents_skipped"] += 1
+                continue
+            local = moment.astimezone(zone)
+            if first <= local.date() <= last:
+                if collection == "heartrate":
+                    source = doc.get("source")
+                    text = source if isinstance(source, str) else None
+                elif doc.get("charging") is True:
+                    text = "charging"
+                elif doc.get("in_charger") is True:
+                    text = "in_charger"
+                else:
+                    text = ""
+                yield _point_sample(source_id, metric, moment, offset, local.date(), value,
+                                    key_time=doc["timestamp"], text=text)
 
     with write_txn(samples):
-        for ident, (day, doc) in documents.items():
+        pending = iter(entries())
+        while batch := list(islice(pending, 250)):
             _check_cancel(cancel)
-            samples.execute(
-                "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?) "
-                "ON CONFLICT(collection,document_id) DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
-                "record_json=excluded.record_json, fetched_at=excluded.fetched_at",
-                (src.id, collection, ident, day.isoformat() if day else None, _json(doc),
-                 datetime.now(timezone.utc).isoformat()))
-        if collection == "sleep":
-            # Fully paged sleep replies replace their night window as one atomic write.
-            counts["samples_replaced"] += samples.execute(
-                "DELETE FROM sample WHERE provider='oura' AND type=? AND local_day BETWEEN ? AND ?",
-                (type_id("sleep_hours"), first.isoformat(), last.isoformat())).rowcount
-            for doc in periods:
-                _check_cancel(cancel)
-                _store_samples(samples, _sleep_samples(doc, src.id, first, last), counts)
-        if derived:
-            fallback = _recent_sleep_offset(samples)
-            for day, doc in derived.items():
-                _check_cancel(cancel)
-                _store_samples(samples, _day_samples(collection, doc, day, src.id, fallback), counts)
-    counts["documents"][collection] += len(documents)
+            keys = {row[-1] for row in batch}
+            exists = samples.execute(
+                f"SELECT count(*) FROM sample WHERE dedupe_key IN ({','.join('?' for _ in keys)})", tuple(keys))
+            counts["samples_replaced"] += exists.fetchone()[0] + len(batch) - len(keys)
+            samples.executemany(_UPSERT_SAMPLE, batch)
+            counts["samples"] += len(batch)
 
 
 def _store_samples(samples, rows, counts):
     for row in rows:
-        *_, value, stage, key = row
-        if value is None and stage is None:
+        *_, value, text, key = row
+        if value is None and text is None:
             counts["samples_replaced"] += samples.execute("DELETE FROM sample WHERE dedupe_key=?", (key,)).rowcount
             continue
         if samples.execute("SELECT 1 FROM sample WHERE dedupe_key=?", (key,)).fetchone():
             counts["samples_replaced"] += 1
-        samples.execute(
-            "INSERT INTO sample(source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,"
-            "value,value_text,dedupe_key,provider) VALUES (?,?,'Oura',?,?,?,?,?,?,?,?,'oura') "
-            "ON CONFLICT(dedupe_key) DO UPDATE SET source_id=excluded.source_id, start_utc=excluded.start_utc, "
-            "end_utc=excluded.end_utc, tz_offset_min=excluded.tz_offset_min, local_day=excluded.local_day, "
-            "value=excluded.value", row)
+        samples.execute(_UPSERT_SAMPLE, row)
         counts["samples"] += 1
+
+
+def _marked(samples, key):
+    return samples.execute("SELECT 1 FROM settings WHERE key=?", (key,)).fetchone() is not None
+
+
+def _mark(samples, key):
+    samples.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,'true',?)",
+                    (key, datetime.now(timezone.utc).isoformat()))
+
+
+def rederive(samples):
+    """Project new metrics from 0.5.x documents once, without changing the existing rollups."""
+    if _marked(samples, _REDERIVED):
+        return
+    with write_txn(samples):
+        if _marked(samples, _REDERIVED):
+            return
+        fallback = _recent_sleep_offset(samples)
+        counts = {"samples": 0, "samples_replaced": 0}
+        for collection in (*DAY_METRICS, "workout", "session"):
+            rows = samples.execute(
+                "SELECT day,record_json,source_id FROM oura_document WHERE collection=? AND day IS NOT NULL "
+                "ORDER BY day, fetched_at, id", (collection,))
+            for day, group in groupby(rows, key=lambda row: row[0]):
+                when = date.fromisoformat(day)
+                entries = [(when, json.loads(raw), src) for _, raw, src in group]
+                if collection in ("workout", "session"):
+                    events = (doc for _, doc, _ in entries)
+                    _store_samples(samples, _event_totals(collection, events, when, entries[-1][2], fallback), counts)
+                    continue
+                chosen = _main_day_documents(collection, entries)
+                for doc, src in chosen.values():
+                    _store_samples(samples, _day_samples(collection, doc, when, src, fallback, new_only=True), counts)
+        rows = _rollup_rows(samples)[0] if counts["samples"] else ()
+        samples.executemany(
+            "INSERT INTO daily_rollup(metric,day,value,n,source_name,calc_version) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(metric,day) DO UPDATE SET value=excluded.value,n=excluded.n,"
+            "source_name=excluded.source_name,calc_version=excluded.calc_version",
+            (row for row in rows if row[0] in NEW_METRICS))
+        _mark(samples, _REDERIVED)
 
 
 def source_for(vault):
     return sources.virtual_source(vault, PARSER, "oura", "Oura Ring (Oura API)")
 
 
-def _sync_windows(client, collections, samples, vault, run, src, since, today, counts, warnings, cancel):
-    total = ((today - since).days // 90 + 1) * len(collections) if since <= today else 0
+def _set_cursor(samples, collection, day):
+    samples.execute(
+        "INSERT INTO oura_cursor(collection,next_day,updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(collection) DO UPDATE SET next_day=excluded.next_day, updated_at=excluded.updated_at",
+        (collection, day.isoformat(), datetime.now(timezone.utc).isoformat()))
+
+
+def _seed_cursors(samples, vault, source_id):
+    if _marked(samples, _CURSORS_SEEDED):
+        return
+    legacy = vault.execute(
+        "SELECT json_extract(counts_json,'$.through') FROM import_run WHERE source_id=? AND parser=? "
+        "AND parser_version='1' AND status='succeeded' ORDER BY id DESC LIMIT 1", (source_id, PARSER)).fetchone()
+    with write_txn(samples):
+        if _marked(samples, _CURSORS_SEEDED):
+            return
+        if legacy and legacy[0]:
+            start = date.fromisoformat(legacy[0]) - _OVERLAP
+            for (collection,) in samples.execute("SELECT DISTINCT collection FROM oura_document"):
+                if collection in _LEGACY_SCOPES:
+                    _set_cursor(samples, collection, start)
+        _mark(samples, _CURSORS_SEEDED)
+
+
+def _windows(collection, since, today):
+    if collection in _UNDATED:
+        yield None, None
+        return
+    days = 7 if collection in _SERIES else 90
     while since <= today:
-        end = min(today, since + timedelta(days=89))
-        for collection in collections:
-            _check_cancel(cancel)
-            skipped = getattr(client, "skipped_documents", 0)
-            try:
-                # A period starting after noon can belong to the following night's rollup.
-                start = since - timedelta(days=1) if collection == "sleep" else since
-                docs = client.list(collection, start.isoformat(), (end + timedelta(days=1)).isoformat())
-            except OuraForbidden:
-                raise
-            except OuraError:
-                counts["windows_failed"] += 1
-                warnings.append(f"Oura {collection} {since} to {end}: the request could not be read.")
-            else:
-                _check_cancel(cancel)
-                _store_collection(samples, collection, docs, src, since, end, today, counts, cancel)
-            finally:
-                counts["documents_skipped"] += getattr(client, "skipped_documents", 0) - skipped
-            counts["windows"] += 1
-            sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
+        end = min(today, since + timedelta(days=days - 1))
+        yield since, end
         since = end + timedelta(days=1)
 
 
-def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None, scopes=()) -> ImportResult:
+def _request_bounds(collection, first, last, offset):
+    if collection in _UNDATED:
+        return None, None
+    stop = last + timedelta(days=1)
+    if collection in _SERIES:
+        zone = timezone(offset)
+        return tuple(_utc(datetime.combine(day, clock_time.min, zone)) for day in (first, stop))
+    if collection in _EVENT_COLLECTIONS:
+        # One spare day on each side: Oura's date filter for events may use another date than the stored day, and
+        # a complete read deletes absent events inside first..last.
+        return (first - timedelta(days=1)).isoformat(), (stop + timedelta(days=1)).isoformat()
+    start = first - timedelta(days=1) if collection == "sleep" else first
+    return start.isoformat(), stop.isoformat()
+
+
+def _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings, cancel):
+    _seed_cursors(samples, vault, src.id)
+    floor = today - timedelta(days=3650)
+    cursors = dict(samples.execute("SELECT collection,next_day FROM oura_cursor"))
+    starts = {name: max(floor, date.fromisoformat(cursors[name])) if name in cursors
+              else today - timedelta(days=backfill_days) for name in collections if name not in _UNDATED}
+    counts.update(since=min(starts.values(), default=today).isoformat(), through=today.isoformat())
+    windows = {name: list(_windows(name, starts.get(name), today)) for name in collections}
+    total = sum(map(len, windows.values()))
+    denied = []
+    offset = _recent_sleep_offset(samples)
+    for collection, ranges in windows.items():
+        failed = False
+        for first, last in ranges:
+            _check_cancel(cancel)
+            skipped = getattr(client, "skipped_documents", 0)
+            try:
+                docs = client.list(collection, *_request_bounds(collection, first, last, offset))
+            except (OuraUnauthorized, OuraForbidden) as exc:
+                denied.append(exc)
+                counts["collections_skipped"][collection] = "not allowed by Oura"
+                warnings.append(f"Oura {collection} not allowed by Oura; reconnect to approve it.")
+                break
+            except OuraError:
+                failed = True
+                counts["windows_failed"] += 1
+                window = f" {first} to {last}" if first is not None else ""
+                warnings.append(f"Oura {collection}{window}: the request could not be read.")
+            else:
+                _check_cancel(cancel)
+                _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
+                                  skipped_event_ids=getattr(client, "_skipped_event_ids", ()))
+            finally:
+                counts["documents_skipped"] += getattr(client, "skipped_documents", 0) - skipped
+                counts["windows"] += 1
+                sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
+        else:
+            if not ranges:
+                counts["collections_skipped"][collection] = "cursor is after today"
+            elif failed:
+                counts["collections_skipped"][collection] = "one or more requests could not be read"
+            else:
+                _check_cancel(cancel)
+                if collection not in _UNDATED:
+                    with write_txn(samples):
+                        _set_cursor(samples, collection, today - _OVERLAP)
+                counts["collections_read"].append(collection)
+        if collection == "sleep":
+            offset = _recent_sleep_offset(samples)
+    if denied and len(denied) == sum(bool(ranges) for ranges in windows.values()):
+        # A run without any readable collection still gives the actionable account error.
+        raise next((exc for exc in denied if isinstance(exc, OuraUnauthorized)), denied[0])
+
+
+def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None, scopes=None) -> ImportResult:
     src = source_for(vault)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
     counts = {"documents": dict.fromkeys(COLLECTIONS, 0), "documents_skipped": 0, "samples": 0,
-              "samples_replaced": 0, "windows": 0, "windows_failed": 0}
+              "samples_replaced": 0, "windows": 0, "windows_failed": 0,
+              "collections_read": [], "collections_skipped": {}}
     warnings, status = [], "succeeded"
     unapproved = [name for name, scope in _COLLECTION_SCOPES.items() if scopes and scope not in scopes]
     collections = [name for name in COLLECTIONS if name not in unapproved]
     if unapproved:
+        counts["collections_skipped"].update(dict.fromkeys(unapproved, "scope not approved"))
         warnings.append(f"Oura collections {', '.join(unapproved)} were not approved on Oura's consent page; "
                         "run /caduceus oura connect again to approve it.")
     try:
         with _run_lock(samples, vault, run.id, cancel, waiting_for="another health import or sync"):
-            since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts)
+            begin_sync = getattr(client, "begin_sync", None)
+            if begin_sync is not None:
+                begin_sync()
             try:
-                _sync_windows(client, collections, samples, vault, run, src, since, today, counts, warnings, cancel)
+                _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings, cancel)
             finally:
                 _check_cancel(cancel)
                 warnings.extend(recompute_rollups(samples, preference))
             if counts["windows_failed"] or not counts["windows"]:
-                status = "failed"  # keep the start so no failed window is skipped on the next run
+                status = "failed"
                 if collections and counts["windows_failed"] == counts["windows"]:
                     warnings.append("None of Oura's requests could be read. The next sync reads these days again.")
     except _Cancelled:
@@ -394,24 +698,10 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
     except Exception:
         status = "failed"
         warnings.append("Oura sync failed. The next sync reads these days again.")
+    if status != "succeeded":
+        for name in collections:
+            if name not in counts["collections_read"]:
+                reason = "sync cancelled" if status == "cancelled" else "sync ended before completion"
+                counts["collections_skipped"].setdefault(name, reason)
     sources.finish_import(vault, run.id, counts=counts, status=status, errors=warnings)
     return ImportResult(status, run.id, src.id, counts, warnings)
-
-
-def scores(samples, start, end):
-    """One score record per collection/day, from its most recently fetched wellness document."""
-    days = {}
-    for row in samples.execute(
-        "SELECT collection,day,record_json FROM oura_document WHERE category='wellness' AND day BETWEEN ? AND ? "
-        f"AND collection IN ({','.join('?' for _ in _SCORE_FIELDS)}) ORDER BY day, fetched_at DESC, id DESC",
-        (start.isoformat(), end.isoformat(), *_SCORE_FIELDS),
-    ):
-        collection, day, raw = row
-        day_scores = days.setdefault(day, {"day": day})
-        if collection not in day_scores:
-            doc = json.loads(raw)
-            field = _SCORE_FIELDS[collection]
-            value, contributors = doc.get(field), doc.get("contributors")
-            day_scores[collection] = {field: value if type(value) in (int, float, str) else None,
-                                      "contributors": contributors if isinstance(contributors, dict) else None}
-    return {"from": start.isoformat(), "to": end.isoformat(), "days": list(days.values())}
