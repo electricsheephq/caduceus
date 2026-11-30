@@ -15,7 +15,7 @@ from caduceus.health.apple import _key
 from caduceus.tools import command, make_handler
 
 from test_v050_oura_client import error
-from test_v050_oura_sync import DAY, TODAY, CollectionClient, doc, single_sleep, store_token, sync, values
+from test_v050_oura_sync import DAY, DAY_BEFORE, TODAY, CollectionClient, doc, single_sleep, store_token, sync, values
 
 
 def cursors(samples):
@@ -390,6 +390,41 @@ def test_corrected_activity_updates_steps_and_fetch_time(samples, vault, monkeyp
         ).fetchone()[0] == now.isoformat()
         now += timedelta(seconds=1)
 
+
+
+def test_complete_reply_missing_a_day_keeps_that_days_daily_values(samples, vault):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    first = sync(wire_client(personal_info=profile, daily_activity=[doc("earlier", day=DAY_BEFORE, steps=100),
+                                                                   doc("later", steps=200)]),
+                 samples, vault, scopes=scopes)
+    assert first.status == "succeeded"
+    assert cursors(samples)["daily_activity"] <= DAY_BEFORE
+    result = sync(wire_client(personal_info=profile, daily_activity=[doc("later", steps=250)]),
+                  samples, vault, scopes=scopes)
+    assert result.status == "succeeded"
+    assert values(samples, DAY_BEFORE) == {"steps": 100}
+    assert values(samples) == {"steps": 250}
+
+
+@pytest.mark.parametrize("blank", [" ", "\t"])
+def test_blank_profile_id_never_blocks_a_valid_account(samples, vault, blank):
+    scopes = ["session", "personal"]
+    first = sync(wire_client(personal_info={"id": blank}, session=[session("original")]), samples, vault,
+                 scopes=scopes)
+    assert first.status == "succeeded" and first.counts["documents_skipped"] == 1
+    query = "SELECT count(*) FROM oura_document WHERE collection='personal_info'"
+    assert samples.execute(query).fetchone()[0] == 0
+    # A blank profile saved by an earlier version is not account evidence either.
+    with write_txn(samples):
+        samples.execute("INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) "
+                        "SELECT source_id,'personal_info',?,NULL,'{}',fetched_at FROM oura_document LIMIT 1",
+                        (blank,))
+    retry = sync(wire_client(personal_info={"id": "account-a"}, session=[session("original")]), samples, vault,
+                 scopes=scopes)
+    assert retry.status == "succeeded"
+    assert oura._ACCOUNT_MISMATCH not in retry.warnings
+    recorded = samples.execute("SELECT value_json FROM settings WHERE key=?", (oura._ACCOUNT_KEY,)).fetchone()
+    assert json.loads(recorded[0]) == "account-a"
 
 def test_unverified_account_clears_metrics_missing_from_revised_document(samples, vault):
     profile = {"id": "account-a"}

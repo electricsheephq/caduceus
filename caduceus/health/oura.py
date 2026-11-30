@@ -419,7 +419,13 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
     if sleep:
         kinds += (type_id("sleep_hours"), type_id("hrv_rmssd"))
         offset = _recent_sleep_offset(samples)
-    _clear_window(samples, kinds, first, last, counts)
+    if sleep or event_totals:
+        # The night and event totals follow the whole reply, so a reissued night or deleted event drops out.
+        _clear_window(samples, kinds, first, last, counts)
+    else:
+        # A reply can leave out a day: replace only the days it returns. The other days keep their stored values.
+        for day in sorted({day for day, _ in documents if day is not None and first <= day <= last}):
+            _clear_window(samples, kinds, day, day, counts)
 
     if sleep:
         # A period returned for the previous day can reach the first noon-to-noon night.
@@ -453,7 +459,7 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
         if day is not None and day > today:
             continue
         ident = doc.get("id") if isinstance(doc, dict) else None
-        if not isinstance(ident, str) or not ident:
+        if not isinstance(ident, str) or not ident.strip():
             counts["documents_skipped"] += 1
             continue
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
@@ -577,10 +583,12 @@ def _account_warning(samples, docs):
         recorded = json.loads(row[0])
     else:
         # A vault upgraded from 0.6.0 may already have a saved profile.
-        profiles = samples.execute("SELECT document_id FROM oura_document WHERE collection='personal_info' LIMIT 2").fetchall()
+        # A blank saved id is not account evidence.
+        profiles = [ident for (ident,) in samples.execute(
+            "SELECT document_id FROM oura_document WHERE collection='personal_info'") if ident.strip()]
         if len(profiles) > 1:
             return _ACCOUNT_UNKNOWN
-        recorded = profiles[0][0] if profiles else current
+        recorded = profiles[0] if profiles else current
         if current != recorded:
             return _ACCOUNT_MISMATCH
         with write_txn(samples):

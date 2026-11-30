@@ -307,8 +307,10 @@ data so an interruption preserves the retry boundary. Future-dated documents are
 holds the cursor and prevents replacement of the window's derived samples. A held cursor advances only after a
 complete retry with the recorded account verified on the credential used for the read. Sync upserts readable
 documents, including when the account could not be verified, and keeps stored Oura documents until
-`/caduceus erase`. Each complete document window replaces its Oura-derived samples using the reply. Events deleted
-in Oura remain stored, and their derived totals follow the latest complete read. A sync checks `personal_info`
+`/caduceus erase`. Each complete document window replaces its Oura-derived samples using the reply: sleep and
+event totals across the whole window, daily collections only for the days the reply returns. Events deleted in Oura
+remain stored and visible in `op=tags`, `op=scores` and `op=oura`, and their derived totals follow the latest
+complete read. A document with a missing or blank id is skipped. A sync checks `personal_info`
 first when it can request it. An account mismatch stops the sync after reading the profile, reports failure,
 and leaves Oura documents, samples, rollups, and cursors untouched. Disconnect retains the recorded account ID.
 The first legacy sync seeds only collections with stored 0.5.x documents from the last successful watermark.

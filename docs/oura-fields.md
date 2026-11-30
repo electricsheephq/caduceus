@@ -60,4 +60,5 @@ Run `/caduceus oura connect` again to approve new permissions. Each dated collec
 so a newly approved collection can backfill independently. `/caduceus oura status` shows the ring
 details and the outcome of the last sync by collection. Caduceus keeps stored Oura documents until
 `/caduceus erase` removes them along with the rest of the vault. Events deleted in Oura remain
-stored. Their derived totals follow the latest complete read for the date window.
+stored and visible in `op=tags`, `op=scores` and `op=oura`. Their derived totals follow the latest
+complete read for the date window. Daily scores are replaced only for the days a reply returns.
