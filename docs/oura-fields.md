@@ -58,5 +58,6 @@ cannot establish cause. Battery readings are available on request.
 
 Run `/caduceus oura connect` again to approve new permissions. Each dated collection has its own cursor,
 so a newly approved collection can backfill independently. `/caduceus oura status` shows the ring
-details and the outcome of the last sync by collection. Disconnect keeps local data. Erase removes
-it along with the rest of the vault.
+details and the outcome of the last sync by collection. Caduceus keeps stored Oura documents until
+`/caduceus erase` removes them along with the rest of the vault. Events deleted in Oura remain
+stored. Their derived totals follow the latest complete read for the date window.

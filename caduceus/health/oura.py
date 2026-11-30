@@ -61,8 +61,7 @@ _REDERIVED = "migration:oura_day_metrics_v060"
 _CURSORS_SEEDED = "migration:oura_cursors_v060"
 _CURSOR_HOLD_PREFIX = "oura_cursor_held:"
 _ACCOUNT_KEY = "oura_account_id"
-_ACCOUNT_SINCE_KEY = "oura_account_since"
-_ACCOUNT_UNKNOWN = "Oura deletions were skipped because the account could not be checked."
+_ACCOUNT_UNKNOWN = "The Oura account could not be verified."
 _ACCOUNT_MISMATCH = (
     "This Oura account is not the one the stored data came from; Caduceus kept all stored Oura data. "
     "Run /caduceus erase to start over."
@@ -407,7 +406,7 @@ def _clear_window(samples, kinds, first, last, counts):
         "AND local_day BETWEEN ? AND ?", (*kinds, first.isoformat(), last.isoformat())).rowcount
 
 
-def _rebuild_window(samples, collection, first, last, offset, counts, cancel):
+def _replace_window_samples(samples, collection, documents, source_id, first, last, offset, counts, cancel):
     event_totals = collection in ("session", "workout")
     if event_totals:
         kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
@@ -422,32 +421,27 @@ def _rebuild_window(samples, collection, first, last, offset, counts, cancel):
         offset = _recent_sleep_offset(samples)
     _clear_window(samples, kinds, first, last, counts)
 
-    # A sleep period from the previous day can contribute to the first noon-to-noon night.
-    start = first - timedelta(days=1) if sleep else first
-    stored = samples.execute(
-        "SELECT day,record_json,source_id FROM oura_document WHERE collection=? AND day BETWEEN ? AND ? "
-        "ORDER BY day,fetched_at,id", (collection, start.isoformat(), last.isoformat()))
-    for day, group in groupby(stored, key=lambda row: row[0]):
-        _check_cancel(cancel)
-        when = date.fromisoformat(day)
-        entries = [(when, json.loads(raw), source_id) for _, raw, source_id in group]
-        if sleep:
-            for _, doc, source_id in entries:
-                _check_cancel(cancel)
-                if _period_type(doc) is not None:
-                    _store_samples(samples, _sleep_samples(doc, source_id, first, last), counts)
-        if when < first:
-            continue
-        if event_totals:
-            events = (doc for _, doc, _ in entries)
-            _store_samples(samples, _event_totals(collection, events, when, entries[-1][2], offset), counts)
-        else:
-            for doc, source_id in _main_day_documents(collection, entries).values():
-                _store_samples(samples, _day_samples(collection, doc, when, source_id, offset), counts)
+    if sleep:
+        # A period returned for the previous day can reach the first noon-to-noon night.
+        for _, doc in documents:
+            _check_cancel(cancel)
+            if _period_type(doc) is not None:
+                _store_samples(samples, _sleep_samples(doc, source_id, first, last), counts)
+    in_window = ((day, doc, source_id) for day, doc in documents if day is not None and first <= day <= last)
+    if event_totals:
+        events = {}
+        for day, doc, _ in in_window:
+            events.setdefault(day, []).append(doc)
+        for day, day_docs in events.items():
+            _check_cancel(cancel)
+            _store_samples(samples, _event_totals(collection, day_docs, day, source_id, offset), counts)
+    else:
+        for day, (doc, doc_source_id) in _main_day_documents(collection, in_window).items():
+            _check_cancel(cancel)
+            _store_samples(samples, _day_samples(collection, doc, day, doc_source_id, offset), counts)
 
 
-def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *,
-                      allow_document_delete):
+def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *, complete):
     if collection in _SERIES:
         _store_series(samples, collection, docs, src.id, first, last, offset, counts, cancel)
         return
@@ -465,24 +459,15 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
     with write_txn(samples):
         fetched = datetime.now(timezone.utc).isoformat()
-        baseline = samples.execute("SELECT value_json FROM settings WHERE key=?", (_ACCOUNT_SINCE_KEY,)).fetchone()
-        since = json.loads(baseline[0]) if baseline else ""
-        # A re-fetch cannot make a pre-baseline document eligible for deletion.
         samples.executemany(
             "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?) "
             "ON CONFLICT(collection,document_id) DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
-            "record_json=excluded.record_json, fetched_at=CASE WHEN oura_document.fetched_at < ? "
-            "THEN oura_document.fetched_at ELSE excluded.fetched_at END",
-            ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched, since)
+            "record_json=excluded.record_json, fetched_at=excluded.fetched_at",
+            ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched)
              for ident, (day, doc) in documents.items()))
         _check_cancel(cancel)
-        if allow_document_delete and counts["documents_skipped"] == skipped and collection in _EVENT_COLLECTIONS:
-            stored = samples.execute(
-                "SELECT id,document_id FROM oura_document WHERE collection=? AND day BETWEEN ? AND ? AND fetched_at>=?",
-                (collection, first.isoformat(), last.isoformat(), since)).fetchall()
-            samples.executemany("DELETE FROM oura_document WHERE id=?",
-                                ((row_id,) for row_id, ident in stored if ident not in documents))
-        _rebuild_window(samples, collection, first, last, offset, counts, cancel)
+        if complete and counts["documents_skipped"] == skipped:
+            _replace_window_samples(samples, collection, documents.values(), src.id, first, last, offset, counts, cancel)
     counts["documents"][collection] += len(documents)
 
 
@@ -599,14 +584,8 @@ def _account_warning(samples, docs):
         if current != recorded:
             return _ACCOUNT_MISMATCH
         with write_txn(samples):
-            now = datetime.now(timezone.utc).isoformat()
             samples.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?)",
-                            (_ACCOUNT_KEY, _json(recorded), now))
-            if not profiles and samples.execute(
-                "SELECT 1 FROM oura_document UNION ALL SELECT 1 FROM sample WHERE provider='oura' LIMIT 1"
-            ).fetchone():
-                samples.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?)",
-                                (_ACCOUNT_SINCE_KEY, _json(now), now))
+                            (_ACCOUNT_KEY, _json(recorded), datetime.now(timezone.utc).isoformat()))
     return None if current == recorded else _ACCOUNT_MISMATCH
 
 
@@ -653,8 +632,7 @@ def _request_bounds(collection, first, last, offset):
         zone = timezone(offset)
         return tuple(_utc(datetime.combine(day, clock_time.min, zone)) for day in (first, stop))
     if collection in _EVENT_COLLECTIONS:
-        # One spare day on each side: Oura's date filter for events may use another date than the stored day, and
-        # a complete read deletes absent events inside first..last.
+        # One spare day on each side: Oura may filter events by a date other than the stored day.
         return (first - timedelta(days=1)).isoformat(), (stop + timedelta(days=1)).isoformat()
     start = first - timedelta(days=1) if collection == "sleep" else first
     return start.isoformat(), stop.isoformat()
@@ -745,7 +723,7 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                     warnings.append(account_warning)
                 with write_txn(samples):
                     _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
-                                      allow_document_delete=account_warning is None and not client_skipped)
+                                      complete=not client_skipped)
                     if first is not None:
                         # Commit the initial retry boundary with the first stored window.
                         incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before

@@ -4,8 +4,9 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 
 ## 0.6.1 — 2026-12-01
 
-- **The Oura sync never deletes on an incomplete read.** If Oura returns a record Caduceus has to skip (no id, too large or unreadable), that window counts as incomplete. Stored records, sleep intervals, HRV readings and day totals stay as they were, and the window is read again on the next sync.
-- **No deletes across Oura accounts.** Caduceus records which Oura account the stored data came from. If you connect a different account, or the account cannot be checked, it keeps all stored Oura data, removes nothing, and says why.
+- **The Oura sync no longer deletes stored Oura records.** 0.6.0 removed tags, sessions and workouts that Oura stopped returning. A data-safety review found cases where that could remove data it should keep, so 0.6.1 keeps every stored Oura record until you run `/caduceus erase`. An event you delete in Oura stays stored, while its day totals follow the latest complete read.
+- **An incomplete read changes nothing.** If Oura returns a record Caduceus has to skip (no id, too large or unreadable), that window keeps its existing derived data and is read again on the next sync.
+- **One Oura account per vault.** Caduceus records which Oura account the data came from. A sync from a different account stores nothing, and the message says how to start over (`/caduceus erase`).
 
 ## 0.6.0 — 2026-12-01
 

@@ -115,7 +115,7 @@ def test_reissued_document_replaces_same_day_and_resync_updates_raw_json(samples
     assert second.counts["samples_replaced"] == 3
 
 
-def test_sleep_phases_and_fallback_rebuild_from_stored_documents(samples, vault):
+def test_sleep_phases_and_fallback_follow_complete_replies(samples, vault):
     initial = single_sleep(seconds=2400, sleep_phase_5_min="11223444")
     profile, scopes = {"id": "account-a"}, ["daily", "personal"]
     assert sync(CollectionClient(personal_info=[profile], sleep=[initial]), samples, vault, scopes=scopes).status == "succeeded"
@@ -156,7 +156,9 @@ def test_sleep_phases_and_fallback_rebuild_from_stored_documents(samples, vault)
                                             "HKCategoryValueSleepAnalysisAsleepUnspecified", DAY)
     assert values(samples)["sleep_hours"] == 0.5
     assert sync(CollectionClient(personal_info=[profile]), samples, vault, scopes=scopes).status == "succeeded"
-    assert [tuple(row) for row in samples.execute(query)] == new
+    assert list(samples.execute(query)) == []
+    assert json.loads(samples.execute(
+        "SELECT record_json FROM oura_document WHERE collection='sleep'").fetchone()[0]) == replacement
     assert samples.execute("SELECT count(*) FROM sample WHERE provider='apple'").fetchone()[0] == 1
 
 
