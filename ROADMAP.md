@@ -1,19 +1,15 @@
 # Roadmap
 
-Updated 2026-11-18, after 0.4.2.
+Updated 2026-11-30, after 0.5.0.
 
-**Status: maintenance.** Privacy and security fixes (Now) continue. The Next items are paused and have no release date.
+**Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request.
 
 The work is grouped into Now, Next and Later. Only Now and Next count toward progress. Later items have no release date, and a version number is set only when a release is cut. The [CHANGELOG](CHANGELOG.md) lists what shipped. The [VISION](VISION.md) gives the goal and the non-goals.
 
-## Now: privacy follow-ups (0.4.x)
+## Now: 0.5.x follow-ups
 
-- [ ] **Word checks (#50):**
-  - check text the way it is joined across fields for import and search;
-  - check conditions and observations by their words, not only their category;
-  - cover more invisible and text-direction characters;
-  - read hyphenated topic words.
-- [ ] **No duplicate condition (#39):** a dated copy with the original text, kept after a category conflict, should not add a second row.
+- [ ] **First live Oura connection:** 0.5.0 is a pre-release until one real Oura login and sync pass. It becomes the latest release after that.
+- [ ] **Oura permission approved later (#70):** read the skipped days once when a permission is approved later.
 
 ## Next (paused): reports from PDFs and photos
 
@@ -25,7 +21,7 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **Encrypted (`private`) and local-model (`local`) privacy levels.** They are not built yet, and no release is scheduled for them.
 - **Health Auto Export re-read gaps (#37):** a ledger of windows a re-read could not fill. It is parked until a real sync shows a gap inside the data range.
 - **More record formats:** C-CDA, and more portal exports.
-- **More live sources:** wearable sources beyond Health Auto Export.
+- **More live sources:** wearable sources beyond Health Auto Export, Conduit and Oura.
 - **Daily-check baselines:** compare against the user's own baseline before raising an alert.
 - **Search:** local embeddings alongside full-text search.
 - **Desktop:** a Caduceus pane in Hermes Desktop.
@@ -42,3 +38,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.2:** GLP-1 companion metrics (lean mass, protein, waist), `/caduceus erase`, and the doctor brief compared around the medication start.
 - **0.3:** the Health Auto Export sync, gene views with every relevant marker, and the first guided-session skill.
 - **0.4:** lab and vital series with reference ranges, clinical reports and documents, remembered consent, phenotype notes, specialty briefs, and the first guided session agenda. 0.4.1 and 0.4.2 fixed privacy gaps in report text.
+- **0.5:** Conduit and Oura Ring as health sources, one count per day when sources overlap, word checks on every field (#50), and no duplicate condition after a category conflict (#39).
