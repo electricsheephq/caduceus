@@ -20,6 +20,7 @@ import pytest
 
 from caduceus import tools
 from caduceus.health import oura_auth as auth
+from tests.test_v050_oura_sync import CollectionClient, sync
 
 
 @pytest.fixture
@@ -183,6 +184,58 @@ def test_keychain_fallback_uses_only_injected_runner(allow_loopback, credentials
 
 def saved(**fields):
     return {"access_token": "at-1", "refresh_token": "rt-1", "expires_at": 0, "scope": "daily", **fields}
+
+
+def exchange_scopes(credentials, **fields):
+    _, params = consent(auth.start_connect(credentials, opener=lambda *args, **kw: success(**fields)))
+    assert auth.finish_connect(redirect(params)) == auth.CONNECTED
+    return auth.status()["scopes"]
+
+
+def test_oura_scope_exchange_reads_provider_prefix(allow_loopback, credentials, data_dir):
+    scopes = exchange_scopes(
+        credentials, id_token="synthetic-id",
+        scope="extapi:daily extapi:heartrate extapi:workout extapi:spo2 extapi:heart_health extapi:stress",
+    )
+    assert scopes == ["daily", "heartrate", "workout", "spo2", "heart_health", "stress"]
+    stored = json.loads((data_dir / "oura" / "token.json").read_text())
+    assert set(stored) == {"access_token", "refresh_token", "expires_at", "scope", "token_type", "obtained_at"}
+
+
+@pytest.mark.parametrize("fields", [{}, {"scope": None}, {"scope": ""}], ids=["missing", "null", "empty"])
+def test_oura_scope_exchange_defaults_to_requested(allow_loopback, credentials, fields):
+    credentials.config["oura_scopes"] = ["daily", "stress"]
+    assert exchange_scopes(credentials, **fields) == ["daily", "stress"]
+
+
+def test_oura_scope_exchange_limits_sync_to_daily(allow_loopback, credentials, samples, vault):
+    scopes = exchange_scopes(credentials, scope="extapi:daily")
+    client = CollectionClient()
+    result = sync(client, samples, vault, scopes=scopes)
+    assert scopes == ["daily"]
+    assert result.status == "succeeded"
+    assert [collection for collection, _, _ in client.calls] == ["sleep", "daily_sleep", "daily_readiness", "daily_activity"]
+    assert result.warnings == [
+        "Oura collections daily_stress, daily_resilience, daily_spo2, daily_cardiovascular_age, vO2_max, workout "
+        "were not approved on Oura's consent page; run /caduceus oura connect again to approve it."
+    ]
+
+
+@pytest.mark.parametrize("requested, expected", [(["daily", "weird"], ["weird"]), (["daily"], [])],
+                         ids=["requested", "unrequested"])
+def test_oura_scope_exchange_rejects_other_prefixes(allow_loopback, credentials, requested, expected):
+    credentials.config["oura_scopes"] = requested
+    assert exchange_scopes(credentials, scope="other:daily weird") == expected
+
+
+@pytest.mark.parametrize("fields, expected", [({"scope": "extapi:stress"}, ["stress"]), ({}, ["daily", "stress"])],
+                         ids=["provider-scope", "missing-scope"])
+def test_oura_scope_refresh_recovers_empty_store(credentials, data_dir, fields, expected):
+    credentials.config["oura_scopes"] = ["daily", "stress"]
+    auth.save_token(saved(scope=""))
+    assert auth.access_token(credentials, opener=lambda *args, **kw: success(**fields)) == "at-2"
+    assert auth.load_token()["scope"] == " ".join(expected)
+    assert auth.status()["scopes"] == expected
 
 
 def test_token_write_fsyncs_then_replaces_and_keeps_old_on_failure(monkeypatch, data_dir):

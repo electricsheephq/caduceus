@@ -2,6 +2,10 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.5.1 — 2026-12-01
+
+- **Oura permissions are read correctly (#72).** Oura returns the permissions you approved as `extapi:<name>`, and 0.5.0 dropped them. So `/caduceus oura status` said "none recorded", and a sync could not skip a collection you had not approved. 0.5.1 reads them. A connection made with 0.5.0 needs no reconnect. Its next token refresh records the permissions, and syncs use them from the one after that.
+
 ## 0.5.0
 
 - **Conduit sync.** Read daily health metrics, sleep nights and workouts already in this Hermes profile into the local vault.
