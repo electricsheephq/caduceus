@@ -61,8 +61,8 @@ _CURSORS_SEEDED = "migration:oura_cursors_v060"
 _UPSERT_SAMPLE = (
     "INSERT INTO sample(source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,"
     "value,value_text,dedupe_key,provider) VALUES (?,?,'Oura',?,?,?,?,?,?,?,?,'oura') "
-    "ON CONFLICT(dedupe_key) DO UPDATE SET source_id=excluded.source_id, start_utc=excluded.start_utc, "
-    "end_utc=excluded.end_utc, tz_offset_min=excluded.tz_offset_min, local_day=excluded.local_day, "
+    "ON CONFLICT(dedupe_key) DO UPDATE SET source_id=excluded.source_id, unit=excluded.unit, "
+    "start_utc=excluded.start_utc, end_utc=excluded.end_utc, tz_offset_min=excluded.tz_offset_min, local_day=excluded.local_day, "
     "value=excluded.value, value_text=excluded.value_text"
 )
 _SCORE_FIELDS = {
@@ -146,11 +146,8 @@ class OuraClient:
                 if status == 401:
                     if self._refreshed:
                         raise OuraUnauthorized() from None
+                    self._access = self.token_provider(rejected=self._access)
                     self._refreshed = True
-                    try:
-                        self._access = self.token_provider(rejected=self._access)
-                    except OuraReconnect:
-                        raise OuraUnauthorized() from None
                 elif status == 403:
                     raise OuraForbidden() from None
                 elif status == 429 and throttled < 2:
@@ -436,6 +433,8 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
                 if _period_type(doc) is not None:
                     _store_samples(samples, _sleep_samples(doc, src.id, first, last), counts)
         if collection in ("session", "workout"):
+            kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
+            _clear_window(samples, kinds, first, last, counts)
             events = {}
             for day, doc, _ in in_window:
                 events.setdefault(day, []).append(doc)

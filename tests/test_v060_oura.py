@@ -135,6 +135,67 @@ def test_unapproved_and_denied_collections_keep_their_own_start(samples, vault):
     assert cursors(samples)["daily_sleep"] == "2024-03-10"
 
 
+@pytest.mark.parametrize("collection, totals", [
+    ("workout", {"workout_minutes": 30, "workout_calories": 100, "workout_distance": 800}),
+    ("session", {"session_minutes": 30, "session_count": 1}),
+])
+def test_empty_event_reread_clears_totals_at_window_start(samples, vault, collection, totals):
+    first = (TODAY - timedelta(days=2)).isoformat()
+    event = doc("event", day=first, start_datetime=f"{first}T10:00:00+07:00",
+                end_datetime=f"{first}T10:30:00+07:00", calories=100, distance=800)
+    populated = CollectionClient(**{collection: [event]})
+    assert sync(populated, samples, vault, days=2, scopes=[collection]).status == "succeeded"
+    assert populated.calls[0][:2] == (collection, first)
+    assert values(samples, first) == totals
+
+    empty = CollectionClient()
+    assert sync(empty, samples, vault, days=2, scopes=[collection]).status == "succeeded"
+    assert empty.calls == populated.calls
+    assert not samples.execute("SELECT 1 FROM sample WHERE provider='oura' AND local_day=?", (first,)).fetchone()
+    assert values(samples, first) == {}
+
+
+@pytest.mark.parametrize("failure", [oura.OuraReconnect, oura.OuraCredentialsError])
+def test_refresh_failure_is_fatal_after_sleep_succeeds(samples, vault, failure):
+    assert sync(CollectionClient(), samples, vault, scopes=["daily"]).status == "succeeded"
+    previous = cursors(samples)
+    requests = []
+    warning = "Synthetic Oura refresh failure. Run /caduceus oura connect."
+
+    def access(*, rejected=None):
+        if rejected is not None:
+            raise failure(warning)
+        return "initial"
+
+    def opener(request, **_):
+        name = request.full_url.split("?")[0].rsplit("/", 1)[-1]
+        requests.append(name)
+        if name == "sleep":
+            return reply({"data": []})
+        raise error(401)
+
+    result = sync(oura.OuraClient(access, opener=opener), samples, vault,
+                  today=TODAY + timedelta(days=1), scopes=["daily"])
+    assert result.status == "failed"
+    assert result.warnings[-1] == warning
+    assert result.counts["collections_read"] == ["sleep"]
+    assert requests == ["sleep", "daily_sleep"]
+    assert cursors(samples) == dict(previous, sleep="2024-03-09")
+
+
+def test_pulse_wave_velocity_uses_meters_per_second(samples, vault):
+    client = CollectionClient(daily_cardiovascular_age=[doc("cardio", pulse_wave_velocity=7.5)])
+    assert sync(client, samples, vault, scopes=["heart_health"]).status == "succeeded"
+    metric = "cv_pulse_wave_velocity"
+    with write_txn(samples):
+        samples.execute("UPDATE sample SET unit='count' WHERE type=?", (trends.type_id(metric),))
+
+    assert sync(client, samples, vault, scopes=["heart_health"]).status == "succeeded"
+    assert samples.execute("SELECT unit FROM sample WHERE type=?", (trends.type_id(metric),)).fetchone()[0] == "m/s"
+    assert trends.trend(samples, metric, bucket="day")["unit"] == "m/s"
+    assert values(samples)[metric] == 7.5
+
+
 @pytest.mark.parametrize("eligible", [True, False])
 def test_one_refresh_per_sync_and_all_denied_fail(samples, vault, eligible):
     auth_calls, requests = [], []
@@ -491,9 +552,9 @@ def test_empty_recorded_scopes_try_all_collections(fake_ctx, monkeypatch):
         raise error(401)
 
     monkeypatch.setenv("OURA_CLIENT_SECRET", "synthetic-client-secret")
-    access_token = oura_auth.access_token
+    real_access = oura_auth.access_token
     client_class = oura.OuraClient
-    monkeypatch.setattr(oura_auth, "access_token", lambda ctx, **kw: access_token(ctx, opener=token_reply, **kw))
+    monkeypatch.setattr(oura_auth, "access_token", lambda ctx, **kw: real_access(ctx, opener=token_reply, **kw))
     monkeypatch.setattr(oura, "OuraClient", lambda provider: client_class(provider, opener=opener))
     result = json.loads(make_handler("caduceus_capture", fake_ctx)({"op": "sync", "source": "oura"}))
     assert result["status"] == "succeeded"

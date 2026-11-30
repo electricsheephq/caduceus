@@ -55,7 +55,7 @@ DAY_METRICS = {
         ("resilience_stress", "score", "contributors.stress"),
     ),
     "daily_cardiovascular_age": (
-        ("cv_pulse_wave_velocity", "count", "pulse_wave_velocity"),
+        ("cv_pulse_wave_velocity", "m/s", "pulse_wave_velocity"),
     ),
     "sleep": (
         ("night_awake_time", "min", "awake_time"),
