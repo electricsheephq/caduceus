@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from caduceus import __version__
 from caduceus.health import oura
 
 
@@ -40,7 +41,7 @@ def test_pagination_sends_headers_and_skips_oversized_document():
     assert client.skipped_documents == 1 and tokens == [{}] and not waits
     for request in calls:
         assert request.full_url.startswith(oura.BASE_URL + "daily_sleep?")
-        assert request.get_header("User-agent") == "Caduceus/0.5.0 (+https://github.com/electricsheephq/caduceus)"
+        assert request.get_header("User-agent") == f"Caduceus/{__version__} (+https://github.com/electricsheephq/caduceus)"
         assert request.get_header("Authorization") == "Bearer at-1"
         assert request.get_header("Accept") == "application/json"
     query = [parse_qs(urlsplit(request.full_url).query) for request in calls]

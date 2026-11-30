@@ -193,12 +193,15 @@ def _seconds(value):
         return 0
 
 
-def _scopes(value):
+def _scopes(value, *, granted=False):
     if isinstance(value, str):
         value = value.split()
     if not isinstance(value, list):
         return []
-    return list(dict.fromkeys(item for item in value if isinstance(item, str) and _SCOPE_NAME.fullmatch(item)))
+    names = (item for item in value if isinstance(item, str))
+    if granted:
+        names = (name.removeprefix("extapi:") for name in names)
+    return list(dict.fromkeys(name for name in names if _SCOPE_NAME.fullmatch(name)))
 
 
 def status():
@@ -270,7 +273,8 @@ def _post(url, form, opener, *, refresh=None, scopes=()):
     except (ValueError, OSError, HTTPException, RecursionError):
         raise OuraAuthError(_TOKEN_ERROR) from None
     now = int(time.time())
-    granted = _scopes(reply.get("scope", list(scopes)))
+    scope = reply.get("scope")
+    granted = scopes if scope is None or scope == "" else _scopes(scope, granted=True)
     private = {access, refresh, form.get("client_secret"), form.get("code"), form.get("code_verifier")}
     return {"access_token": access, "refresh_token": refresh, "expires_at": now + seconds,
             "scope": " ".join(s for s in granted if s in scopes and s not in private),
@@ -292,9 +296,9 @@ def access_token(ctx, *, rejected=None, opener=None, runner=None):
             if not _usable_string(refresh):
                 raise OuraReconnect(RECONNECT)
             form = {**_credentials(ctx, runner), "grant_type": "refresh_token", "refresh_token": refresh}
+            scopes = _scopes(stored.get("scope")) or _scopes(_config(ctx, "oura_scopes"))
             try:
-                updated = _post(_config(ctx, "oura_token_url"), form, opener, refresh=refresh,
-                                scopes=_scopes(stored.get("scope")))
+                updated = _post(_config(ctx, "oura_token_url"), form, opener, refresh=refresh, scopes=scopes)
             except _InvalidGrant:
                 latest = load_token(root=root)
                 if latest is not None and latest.get("refresh_token") != refresh:
