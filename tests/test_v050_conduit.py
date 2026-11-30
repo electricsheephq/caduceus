@@ -3,6 +3,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from datetime import date, timedelta
+from threading import Event
 from types import ModuleType
 
 import pytest
@@ -25,8 +26,7 @@ def _reply(**fields):
 
 def overview(metrics=("steps",), zone="America/Los_Angeles"):
     return _reply(devices=[{"id": DEVICE, "name": "Synthetic phone", "time_zone": zone,
-                            "metrics": {name: {"grains": ["daily"]} for name in metrics}},
-                           {"id": "other-phone", "name": "Older synthetic phone"}])
+                            "metrics": {name: {"grains": ["daily"]} for name in metrics}}])
 
 
 def server(*, device=None, days=None, nights=None, workouts=None):
@@ -112,7 +112,7 @@ def test_daily_sleep_and_workout_rows_replace_on_overlap(samples, vault):
     step = stored[trends.type_id("steps")]
     assert (step["start_utc"], step["end_utc"], step["tz_offset_min"], step["local_day"]) == (
         "2024-03-10T08:00:00Z", "2024-03-11T07:00:00Z", -480, DAY)
-    assert (step["provider"], step["source_name"], step["value"]) == ("conduit", "Conduit", 1000)
+    assert (step["provider"], step["source_name"], step["value"]) == ("conduit", "Conduit (Synthetic phone)", 1000)
     assert stored[trends.type_id("body_fat")]["value"] == pytest.approx(0.24)
     assert stored[trends.type_id("heart_rate")]["value"] == 65
     assert trends.type_id("resting_heart_rate") not in stored
@@ -142,6 +142,14 @@ def test_daily_sleep_and_workout_rows_replace_on_overlap(samples, vault):
     assert samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 1
     points = trends.trend(samples, "sleep_hours", bucket="day")["points"]
     assert [(point["day"], point["value"]) for point in points] == [(DAY, 13)]
+
+
+def test_naive_sleep_wake_time_uses_device_zone_on_dst_day(samples, vault):
+    result = _sync(server(nights=[{"night_ending": DAY, "asleep": 480, "wake_time": DAY + "T07:00:00"}]),
+                   samples, vault)
+    assert result.status == "succeeded" and result.counts["entries_skipped"] == 0
+    row = samples.execute("SELECT start_utc,end_utc,tz_offset_min,local_day FROM sample").fetchone()
+    assert tuple(row) == ("2024-03-10T06:00:00Z", "2024-03-10T14:00:00Z", -420, DAY)
 
 
 def test_v044_vault_index_allows_repeated_syncs_but_keeps_file_uniqueness(samples, tmp_path):
@@ -217,6 +225,71 @@ def test_unreadable_run_keeps_first_start_for_retry(samples, vault, whole_run):
     assert retried.status == "succeeded" and retried.counts["since"] == "2024-03-06"
 
 
+@pytest.mark.parametrize("reply", [None, {"ok": False, "error": "unavailable"},
+                                  _reply(), _reply(workouts=[], truncated=True)],
+                         ids=["none", "tool-error", "missing-list", "truncated"])
+def test_one_unreadable_window_fails_even_when_same_kind_was_read(samples, vault, reply):
+    start = (TODAY - timedelta(days=92)).isoformat()
+    respond = server(days=[{"date": start, "steps": 4000}])
+
+    def call(args):
+        if args["action"] == "workouts" and args["from"] == DAY:
+            return reply
+        return respond(args)
+
+    failed = _sync(call, samples, vault, days=93)
+    assert failed.status == "failed" and failed.counts["since"] == start
+    assert failed.counts["unreadable_kinds"] == ["workouts"]
+    assert any("workouts" in warning and f"{DAY} to {DAY}" in warning for warning in failed.warnings)
+    assert samples.execute("SELECT value FROM sample").fetchone()[0] == 4000
+    assert samples.execute("SELECT value FROM daily_rollup").fetchone()[0] == 4000
+    retried = _sync(respond, samples, vault, today=TODAY + timedelta(days=2))
+    assert retried.status == "succeeded" and retried.counts["since"] == start
+    assert retried.counts["samples_replaced"] == 1
+
+
+@pytest.mark.parametrize("status, error", [("failed", RuntimeError), ("interrupted", InterruptedError),
+                                          ("cancelled", None)])
+def test_rollups_refresh_after_partial_failure_or_interruption_but_not_cancel(samples, vault, status, error):
+    cancel = Event()
+    respond = server(days=[{"date": DAY, "steps": 3000}])
+
+    def call(args):
+        if args["action"] == "sleep":
+            if error:
+                raise error("synthetic interruption")
+            cancel.set()
+        return respond(args)
+
+    result = conduit.sync_conduit(call, samples, vault, backfill_days=1, today=TODAY, cancel=cancel)
+    assert result.status == status
+    assert samples.execute("SELECT value FROM sample").fetchone()[0] == 3000
+    points = trends.trend(samples, "steps", bucket="day")["points"]
+    assert [point["value"] for point in points] == ([] if status == "cancelled" else [3000])
+
+
+def test_retry_rebuilds_rollups_from_an_interrupted_run_even_if_new_calls_fail(samples, vault):
+    cancel = Event()
+    respond = server(days=[{"date": DAY, "steps": 3000}])
+
+    def stop_after_daily(args):
+        if args["action"] == "sleep":
+            cancel.set()
+        return respond(args)
+
+    stopped = conduit.sync_conduit(stop_after_daily, samples, vault, backfill_days=1, today=TODAY, cancel=cancel)
+    with write_txn(vault):
+        vault.execute("UPDATE import_run SET status='running',finished_at=NULL,errors_json='[]',counts_json=? "
+                      "WHERE id=?", (json.dumps({"since": DAY, "through": DAY}), stopped.run_id))
+    assert samples.execute("SELECT count(*) FROM daily_rollup").fetchone()[0] == 0
+
+    denied = _sync(lambda args: overview() if args["action"] == "overview" else
+                   {"ok": False, "error": "subagent"}, samples, vault)
+    assert denied.status == "failed" and denied.counts["samples"] == 0
+    assert sources.run_info(vault, stopped.run_id)["status"] == "interrupted"
+    assert samples.execute("SELECT value FROM daily_rollup").fetchone()[0] == 3000
+
+
 def test_unreadable_overview_preserves_first_backfill_until_device_is_known(samples, vault):
     first = _sync(lambda _: None, samples, vault, days=5)
     assert first.status == "failed" and first.counts["since"] == "2024-03-06"
@@ -263,6 +336,73 @@ def test_auto_sync_forwards_session_and_keeps_single_source_shape(fake_ctx, fake
     assert info["progress"]["reported"] == 1
 
 
+def _device_server(first_name="Synthetic phone", second_name="Synthetic watch"):
+    second_id = "other-device"
+    first, = overview()["devices"]
+    devices = [{**first, "name": first_name}, {**first, "id": second_id, "name": second_name}]
+    device_steps = {DEVICE: 8000, second_id: 7900}
+
+    def call(args):
+        action = args["action"]
+        if action == "overview":
+            return _reply(devices=devices)
+        # The device that synced last can change between calls. This one wins if the request omits the ID.
+        requested = args.get("device", second_id)
+        entries = [{"date": args["to"], "steps": device_steps[requested]}] if action == "daily" else []
+        return _reply(device=requested, **{_FIELDS[action]: entries})
+
+    return call
+
+
+def test_every_data_request_pins_device_even_if_another_synced_last(samples, vault):
+    respond = _device_server()
+    assert respond({"action": "daily", "to": DAY})["days"][0]["steps"] == 7900
+    calls = []
+
+    def call(args):
+        calls.append(args)
+        return respond(args)
+
+    result = _sync(call, samples, vault)
+    assert result.status == "succeeded"
+    assert [(r["action"], r.get("device")) for r in calls] == [
+        ("overview", None), ("daily", DEVICE), ("sleep", DEVICE), ("workouts", DEVICE)]
+    assert samples.execute("SELECT value FROM sample").fetchone()[0] == 8000
+
+
+@pytest.mark.parametrize("names, labels", [
+    (("Synthetic phone", "Synthetic watch"), ("Synthetic phone", "Synthetic watch")),
+    (("Same name", "Same name"), (DEVICE[:8], "other-device"[:8])),
+    ((None, "Synthetic watch"), (DEVICE[:8], "Synthetic watch")),
+])
+def test_syncs_all_devices_and_uses_largest_steps_source(fake_ctx, fake_registry, samples, monkeypatch, names, labels):
+    seen = fake_registry(_device_server(*names))
+    fake_ctx.config["conduit_backfill_days"] = 1
+    keys = []
+    submit = ops.jobs.submit
+
+    def track(key, fn, **kwargs):
+        keys.append(key)
+        return submit(key, fn, **kwargs)
+
+    monkeypatch.setattr(ops.jobs, "submit", track)
+    result = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync", "source": "conduit"})
+    assert result["status"] == "succeeded"
+    assert list(result["sources"]) == [f"conduit ({label})" for label in labels]
+    assert len({item["source_id"] for item in result["sources"].values()}) == 2
+    assert keys == [f"conduit-sync:{DEVICE}", "conduit-sync:other-device"]
+    assert sum(args["action"] == "overview" for args, _ in seen) == 1
+    assert {tuple(row) for row in samples.execute("SELECT source_name,value FROM sample")} == {
+        (f"Conduit ({labels[0]})", 8000), (f"Conduit ({labels[1]})", 7900)}
+    assert samples.execute("SELECT value FROM daily_rollup WHERE metric='steps'").fetchone()[0] == 8000
+
+    # A prior sync may have stored the same display name for two distinct devices.
+    with write_txn(samples):
+        samples.execute("UPDATE sample SET source_name='Conduit'")
+    trends.recompute_rollups(samples)
+    assert samples.execute("SELECT value FROM daily_rollup WHERE metric='steps'").fetchone()[0] == 8000
+
+
 def test_missing_conduit_does_not_start_run_and_auto_falls_back(fake_ctx, fake_registry, vault):
     seen = fake_registry()
     with pytest.raises(ToolError, match="Conduit is not installed in this Hermes profile"):
@@ -277,6 +417,35 @@ def test_missing_conduit_does_not_start_run_and_auto_falls_back(fake_ctx, fake_r
     assert result["status"] == "succeeded" and result["kind"] == "hae_sync"
     assert result["file"] == "Health Auto Export (MCP server health-auto-export)"
     assert set(result) == {"file", "kind", "source_id", "status", "run_id", "counts", "warnings"}
+
+
+@pytest.mark.parametrize("reply", [_reply(devices=[]), {"ok": False, "error": "nothing_shared"}, None])
+def test_auto_requires_shared_data_and_explicit_conduit_reports_error(fake_ctx, fake_registry, reply):
+    seen = fake_registry(lambda args: reply)
+    fake_ctx.call_mcp = lambda *a, **kw: {"data": {"metrics": [], "workouts": []}}
+    fake_ctx.config.update(sync_sources=["auto", "auto"], conduit_backfill_days=1, hae_backfill_days=1)
+    result = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync"})
+    assert result["status"] == "succeeded" and result["kind"] == "hae_sync"
+    assert [args["action"] for args, _ in seen] == ["overview"]
+    explicit = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync", "source": "conduit"})
+    assert explicit["status"] == "failed" and explicit["kind"] == "conduit_sync"
+    message = conduit._ERRORS["nothing_shared"] if reply and not reply["ok"] else "overview could not be read"
+    assert message in explicit["warnings"][-1]
+    assert [args["action"] for args, _ in seen] == ["overview", "overview"]
+
+
+@pytest.mark.parametrize("configured, warnings", [
+    ([], []),
+    (["private typo", {"unexpected": "synthetic"}],  # oura is a real source since Unit B
+     ["Unknown health source in sync_sources: unknown", "Unknown health source in sync_sources: unknown"]),
+])
+def test_no_runnable_source_fails_and_hides_unknown_config(fake_ctx, fake_registry, configured, warnings):
+    seen = fake_registry(server())
+    fake_ctx.config["sync_sources"] = configured
+    result = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync"})
+    assert result == {"status": "failed", "error": "No health source to sync. Check sync_sources in the Caduceus config.",
+                      "warnings": warnings}
+    assert not seen
 
 
 def test_sync_all_keeps_working_sources_and_distinct_provenance(fake_ctx, fake_registry):
@@ -302,7 +471,7 @@ def test_multi_source_worst_status_and_previous_sync(fake_ctx, monkeypatch, hae_
     fake_ctx.config["sync_sources"] = ["hae", "conduit"]
     previous = {"status": "failed", "error": "synthetic failure", "import_run_id": 1}
     monkeypatch.setattr(ops, "_sync_hae", lambda *args: {"status": hae_status, "previous_sync": previous})
-    monkeypatch.setattr(ops, "_sync_conduit", lambda *args: {"status": conduit_status})
+    monkeypatch.setattr(ops, "_sync_conduit", lambda *args: {"conduit": {"status": conduit_status}})
     out = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync"})
     assert out == {"status": expected, "previous_sync": previous,
                    "sources": {"hae": {"status": hae_status, "previous_sync": previous},
@@ -316,4 +485,4 @@ def test_settings_include_configured_health_sources(fake_ctx, fake_registry):
     assert set(health) == {"conduit", "oura", "hae", "source_preference", "sync_sources"}
     assert health["conduit"] == {"available": True} and health["hae"] == {"server": "synthetic"}
     assert health["sync_sources"] == ["auto"]
-    assert health["source_preference"]["steps"] == ["conduit", "apple", "hae"]
+    assert health["source_preference"]["steps"] == ["conduit", "apple", "hae", "oura"]

@@ -66,7 +66,9 @@ def parse_preference(entries) -> tuple[dict, list[str]]:
         known = tuple(dict.fromkeys(provider for provider in order if provider in _PROVIDERS))
         invalid |= any(provider not in _PROVIDERS for provider in order)
         if known:
-            preference[metric.strip()] = known
+            metric = metric.strip()
+            preference[metric] = known + tuple(provider for provider in DEFAULT_PREFERENCE[metric]
+                                               if provider not in known)
     return preference, [PREFERENCE_WARNING] if invalid else []
 
 
@@ -139,15 +141,18 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         "WITH prefs AS (SELECT metric.key AS metric, provider.value AS provider, provider.key AS priority "
         "FROM json_each(?) AS metric, json_each(metric.value) AS provider), "
         "mapped AS (SELECT *, CASE type " + cases + " END AS metric FROM sample), "
-        "normalized AS (SELECT metric,local_day AS day,source_name,provider,CASE metric " + normal + " END AS v FROM mapped WHERE metric IS NOT NULL), "
-        "source_totals AS (SELECT metric,day,source_name,provider,SUM(v) AS total,COUNT(v) AS n FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider), "
+        "normalized AS (SELECT metric,local_day AS day,source_name,provider, "
+        "CASE WHEN provider='conduit' THEN source_id END AS device_source,CASE metric " + normal + " END AS v "
+        "FROM mapped WHERE metric IS NOT NULL), "
+        "source_totals AS (SELECT metric,day,source_name,provider,device_source,SUM(v) AS total,COUNT(v) AS n "
+        "FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider,device_source), "
         "priorities AS (SELECT s.*, COALESCE(p.priority,CASE WHEN s.provider<>'oura' THEN a.priority END, "
         "json_array_length(json_extract(?, '$.' || s.metric))) "
         "AS priority FROM source_totals AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
         "LEFT JOIN prefs AS a ON a.metric=s.metric AND a.provider='apple'), "
         "preferred AS (SELECT *, MIN(priority) OVER (PARTITION BY metric,day) AS best FROM priorities), "
         "per_source AS (SELECT metric,day,source_name,SUM(total) AS total,SUM(n) AS n FROM preferred "
-        "WHERE priority=best GROUP BY metric,day,source_name), "
+        "WHERE priority=best GROUP BY metric,day,source_name,device_source), "
         "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY metric,day ORDER BY total DESC,source_name) AS rank FROM per_source), "
         "rollups AS (SELECT metric,day,SUM(total)/SUM(n) AS value,SUM(n) AS n,json_group_array(source_name) AS names FROM per_source "
         "WHERE metric NOT IN (" + summed + ") GROUP BY metric,day "
@@ -157,26 +162,26 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
               "HKCategoryValueSleepAnalysisAsleepUnspecified", "HKCategoryValueSleepAnalysisAsleepCore",
               "HKCategoryValueSleepAnalysisAsleepDeep", "HKCategoryValueSleepAnalysisAsleepREM")
     asleep = samples.execute(
-        "SELECT tz_offset_min,source_name,start_utc,end_utc,provider,local_day FROM sample "
+        "SELECT tz_offset_min,source_name,start_utc,end_utc,provider,local_day,source_id FROM sample "
         "WHERE type='HKCategoryTypeIdentifierSleepAnalysis' AND value_text IN ("+
         ",".join("?" for _ in stages)+")", stages)
     grouped, best_ranks = {}, {}
     sleep_ranks = {name: rank for rank, name in enumerate(order["sleep_hours"])}
     fallback = sleep_ranks.get("apple", len(sleep_ranks))
 
-    def add_interval(night, source, provider, start, end):
+    def add_interval(night, source, provider, start, end, device_source=0):
         rank = sleep_ranks.get(provider, len(sleep_ranks) if provider == "oura" else fallback)
         best_ranks[night] = min(rank, best_ranks.get(night, rank))
-        grouped.setdefault((night, source, rank), []).append((start, end))
+        grouped.setdefault((night, source, rank, device_source), []).append((start, end))
 
     for row in asleep:
-        offset_min, source, first, last, provider, day = row
+        offset_min, source, first, last, provider, day, source_id = row
         offset = timezone(timedelta(minutes=offset_min))
         start = datetime.fromisoformat(first).astimezone(offset)
         end = datetime.fromisoformat(last).astimezone(offset)
         if provider == "conduit":  # already a summary for Conduit's named night
             if start < end:
-                add_interval(day, source, provider, start, end)
+                add_interval(day, source, provider, start, end, source_id)
             continue
         while start < end:
             morning = sleep_morning(start)
@@ -185,7 +190,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
             add_interval(morning.isoformat(), source, provider, start, stop)
             start = stop
     nights = {}
-    for (night, source, rank), intervals in sorted(grouped.items()):
+    for (night, source, rank, _), intervals in sorted(grouped.items()):
         if rank != best_ranks[night]:
             continue
         left = right = None

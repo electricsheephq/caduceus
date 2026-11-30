@@ -79,7 +79,7 @@ config_schema:
     type: list
     default: ["auto"]
     label: "Health sync sources"
-    description: "Which sources op=sync reads. Auto uses Conduit when available, otherwise Health Auto Export, and adds Oura when connected. List conduit, hae or oura to choose sources."
+    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export, and adds Oura when connected. List conduit, hae or oura to choose sources."
   source_preference:
     type: list
     default: []

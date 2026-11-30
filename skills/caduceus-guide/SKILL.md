@@ -42,6 +42,7 @@ and `no_flag` does not mean normal.
 Health Auto Export data answers the same trend questions as Apple Health data. If `caduceus_capture op=sync` returns
 `previous_sync`, tell the user that an earlier sync failed and give its error.
 Conduit supplies daily health metrics, sleep nights and workouts. Use `caduceus_trend op=metrics` to see which trends are ready.
+The default sync uses Conduit when it has shared health data and Health Auto Export otherwise.
 Use `caduceus_capture op=sync source=conduit` in the main conversation to sync Conduit alone.
 
 Oura supplies sleep stages, daily scores and ring measures. Ask the user to run `/caduceus oura connect` to link

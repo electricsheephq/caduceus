@@ -2,6 +2,7 @@ import hashlib
 import json
 
 from caduceus import ops
+from caduceus.core import jobs
 from caduceus.core.db import write_txn
 from caduceus.health import trends
 
@@ -66,6 +67,36 @@ def test_unlisted_providers_rank_with_apple_and_keep_existing_source_rules(sampl
 
 def test_parse_preference_ignores_unknown_entries_and_warns_once():
     preference, warnings = trends.parse_preference(["steps:bogus,conduit,apple", "bogus:hae", "weight:bogus"])
-    assert preference["steps"] == ("conduit", "apple")
+    assert preference["steps"] == ("conduit", "apple", "hae", "oura")
     assert preference["weight"] == trends.DEFAULT_PREFERENCE["weight"]
     assert warnings == [trends.PREFERENCE_WARNING] and "bogus" not in warnings[0]
+
+
+def test_partial_preference_keeps_apple_and_hae_from_tying(samples):
+    preference, warnings = trends.parse_preference(["steps:conduit", "sleep_hours:hae,apple"])
+    assert not warnings
+    assert preference["steps"] == ("conduit", "apple", "hae", "oura")
+    assert preference["sleep_hours"] == ("hae", "apple", "oura", "conduit")
+    with write_txn(samples):
+        _sample(samples, "steps", "apple", "Watch", value=5000)
+        _sample(samples, "steps", "hae", "Watch", value=5000)
+    trends.recompute_rollups(samples, preference)
+    assert _point(samples, "steps")["value"] == 5000
+
+
+def test_demo_health_import_uses_configured_preference(samples, fake_ctx, monkeypatch):
+    monkeypatch.setattr(ops, "DEMO_MARKERS", 30)
+    fake_ctx.config["source_preference"] = ["steps:conduit"]
+    submit = jobs.submit
+
+    def finish_import(key, fn, *, wait_s):
+        result = submit(key, fn, wait_s=wait_s)
+        assert jobs.join(key, timeout=20)
+        return result
+
+    monkeypatch.setattr(jobs, "submit", finish_import)
+    assert ops.command(fake_ctx, "demo").startswith("Loading the demo persona")
+    preference, _ = ops._preference(fake_ctx)
+    assert samples.execute("SELECT 1 FROM daily_rollup LIMIT 1").fetchone()
+    assert not trends.rollups_stale(samples, preference)
+    assert trends.rollups_stale(samples)

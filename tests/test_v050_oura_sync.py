@@ -227,8 +227,20 @@ def store_token(**kwargs):
 
 def test_ops_auto_adds_oura_and_keeps_shapes_and_distinct_job_key(fake_ctx, monkeypatch, vault):
     fake_ctx.config["oura_backfill_days"] = 1
+    overview = {"ok": True, "devices": [{"id": "synthetic-phone"}]}
+    conduit_result = {"status": "running", "kind": "conduit_sync"}
+
+    def dispatch_conduit(args, *, session_id=None):
+        assert args == {"action": "overview"}
+        return overview
+
+    def sync_conduit(ctx, preference, session_id, cached_overview):
+        assert cached_overview is overview
+        return {"conduit": conduit_result.copy()}
+
     monkeypatch.setattr(conduit, "conduit_available", lambda: True)
-    monkeypatch.setattr(ops, "_sync_conduit", lambda *args: {"status": "running", "kind": "conduit_sync"})
+    monkeypatch.setattr(conduit, "dispatch_conduit", dispatch_conduit)
+    monkeypatch.setattr(ops, "_sync_conduit", sync_conduit)
     monkeypatch.setattr(oura, "OuraClient", lambda provider: CollectionClient())
     keys = []
     submit = ops.jobs.submit
@@ -239,10 +251,11 @@ def test_ops_auto_adds_oura_and_keeps_shapes_and_distinct_job_key(fake_ctx, monk
 
     monkeypatch.setattr(ops.jobs, "submit", submit_job)
     handler = make_handler("caduceus_capture", fake_ctx)
-    assert json.loads(handler({"op": "sync"})) == {"status": "running", "kind": "conduit_sync"}
+    assert json.loads(handler({"op": "sync"})) == conduit_result
     store_token()
     multi = json.loads(handler({"op": "sync"}))
     assert multi["status"] == "running" and list(multi["sources"]) == ["conduit", "oura"]
+    assert multi["sources"]["conduit"] == conduit_result
     one = json.loads(handler({"op": "sync", "source": "oura"}))
     assert one["status"] == "succeeded" and one["kind"] == "oura_sync" and one["file"] == "Oura Ring (Oura API)"
     assert keys == ["oura-sync", "oura-sync"]

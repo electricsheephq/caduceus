@@ -178,8 +178,8 @@ Ask for `caduceus_capture op=sync source=oura` to sync Oura on its own. The firs
 of scores and contributors, and `op=series` for a metric over time. [Oura fields](docs/oura-fields.md) lists the
 collections and metrics.
 
-The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit when available and Health Auto Export
-otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three. For each trend
+The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit when it has shared health data and
+Health Auto Export otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three. For each trend
 metric and day, the default order is Apple Health export, Conduit, Health Auto Export, then Oura. Sleep hours prefer
 Oura first. To change a metric's order, add a `source_preference` entry such as `steps:conduit,apple,hae,oura`.
 
