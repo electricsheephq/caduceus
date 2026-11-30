@@ -12,7 +12,7 @@ from caduceus.health.trends import CALC_VERSION, compare_windows, trend
 from synth import persona
 
 
-GUIDANCE = ("Information with limits, not medical advice. Never suggest starting, stopping or changing a medication "
+GUIDANCE = ("Never suggest starting, stopping or changing a medication "
             "or its dose; for any medication decision, say to talk to the prescriber.")
 QUERY_SCOPE = ('These results match your query; they are not a complete list. To list every medication, '
                'call caduceus_search with kinds=["medication"] and no query.')

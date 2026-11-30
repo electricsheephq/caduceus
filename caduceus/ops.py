@@ -25,7 +25,7 @@ from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
                           medication_category, text_visible, visible)
-from .tools import LIMITS, ToolError
+from .tools import MEDICATION_RULE, ToolError
 
 _CONFIG_DEFAULTS = {**DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90}
 
@@ -51,8 +51,7 @@ _LOINC = re.compile(r"^\d{1,7}-\d$")
 _SENSITIVE_MARKERS = MARKER_CATEGORY  # APOE and the BRCA founder variants keep fixed categories
 CHIP_LIMITS = ("Consumer DNA chips test common variants; rare variants can be missed or miscalled. A clinical test "
                "confirms anything important.")
-GUIDANCE = ("Information with limits, not medical advice. Never suggest starting, stopping or changing a medication "
-            "or its dose; for any medication decision, say to talk to the prescriber.")
+GUIDANCE = MEDICATION_RULE
 
 
 # ---------------------------------------------------------------- settings, connections, helpers
@@ -408,7 +407,7 @@ def _lookup(store, policy, markers) -> dict:
         if phenotype_notes:
             entry["phenotype_notes"] = phenotype_notes
         results.append(entry)
-    return {"results": results, "limits": [CHIP_LIMITS, LIMITS], **_withheld(withheld)}
+    return {"results": results, "limits": [CHIP_LIMITS], **_withheld(withheld)}
 
 
 def _pack():
@@ -549,7 +548,7 @@ def genome_tool(ctx, args: dict) -> dict:
             pack, calls = _pack_calls(store.vault)
             derived = _need("knowledge.pack", "derive")(pack, calls)
             shown = [d for d in derived if _derived_visible(store.vault, policy, d)]
-            return {"derived": shown, "limits": [CHIP_LIMITS, LIMITS], **_withheld(len(derived) - len(shown)),
+            return {"derived": shown, "limits": [CHIP_LIMITS], **_withheld(len(derived) - len(shown)),
                     **warning}
         if op == "summary":
             return {**_genome_summary(store, policy), **warning}
@@ -579,7 +578,7 @@ def _filter(store, policy, args) -> dict:
         params += [f"%{args['topic']}%"] * 2
     rows = _snapshot_rows(store.vault, " AND ".join(where), params, _int(args, "limit", 30, 1, 100))
     shown = [_snapshot_dict(r) for r in rows if allowed(policy, r["category"])]
-    return {"results": shown, "limits": [CHIP_LIMITS, LIMITS], **_withheld(len(rows) - len(shown))}
+    return {"results": shown, "limits": [CHIP_LIMITS], **_withheld(len(rows) - len(shown))}
 
 
 def _genome_summary(store, policy) -> dict:
@@ -595,7 +594,7 @@ def _genome_summary(store, policy) -> dict:
     allowed_top = [r for r in top if allowed(policy, r["category"])]
     out = {"callsets": callsets, "variant_report_records": records,
            "top_findings": [_snapshot_dict(r) for r in allowed_top[:12]], "privacy_level": policy.level,
-           "limits": [CHIP_LIMITS, LIMITS], **_withheld(len(top) - len(allowed_top))}
+           "limits": [CHIP_LIMITS], **_withheld(len(top) - len(allowed_top))}
     if any(c["complete"] for c in _need("genome.calls", "callsets")(vault)):
         if not allowed(policy, Category.PGX):
             out.update(_withheld(out.get("withheld", 0) + 1))

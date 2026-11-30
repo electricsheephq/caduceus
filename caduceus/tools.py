@@ -13,7 +13,8 @@ NEVER_READ = (
     "Never open or read the user's DNA, health or records files yourself: pass the file's absolute path to "
     "caduceus_capture op=import and query the vault with these tools."
 )
-LIMITS = "Information with limits, not medical advice."
+MEDICATION_RULE = ("Never suggest starting, stopping or changing a medication or its dose; for any medication "
+                   "decision, say to talk to the prescriber.")
 
 
 def _obj(properties: dict, required=()) -> dict:
@@ -49,8 +50,7 @@ TOOLS = (
             "combined calls), summary (what is imported, top findings), filter (findings by magnitude, repute or "
             "topic), report (rebuild the variant report as a local HTML file). Consumer chips miss rare variants "
             "and can be wrong; results say so. For medication questions, op=pgx gives the user's own gene–drug evidence. "
-            + LIMITS + " Never suggest starting, stopping or changing a medication or its dose; for any medication "
-            "decision, say to talk to the prescriber. " + NEVER_READ
+            + MEDICATION_RULE + " " + NEVER_READ
         ),
         "parameters": _obj({
             "op": {"type": "string", "enum": ["lookup", "gene", "pgx", "derived", "summary", "filter", "report"]},
@@ -74,9 +74,7 @@ TOOLS = (
             "has units, source, coverage gaps and the calculation version; quote numbers exactly. "
             "For a question about how a medication is working, also call caduceus_genome op=pgx for that drug. "
             "Leave out after_days to cover the data after the start, up to a year; before_days defaults to 28 days. "
-            + LIMITS
-            + " Never suggest starting, stopping or changing a medication or its dose; for any medication decision, "
-            "say to talk to the prescriber."
+            + MEDICATION_RULE
         ),
         "parameters": _obj({
             "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check"]},

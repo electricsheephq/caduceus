@@ -587,7 +587,7 @@ pivot uses the latest visible start; matching starts the policy hides add to `wi
 ## First guided session agenda (0.4.0, #28)
 
 `caduceus_capture op=session_plan max_items=8` reads only; `max_items` is a whole number from 1 to 25.
-It returns `{warning?, areas, limits, withheld?}`. Limits are `[CHIP_LIMITS, LIMITS, "Information with limits, not medical advice."]`.
+It returns `{warning?, areas, limits, withheld?}`. Limits are `[CHIP_LIMITS]`.
 When the active complete callset has a `same_person: false` comparison, `warning` comes first and carries
 the same different-person warning as `genome_tool`, including the newest source filename. Both use `_callset_warning`.
 Each area has `key`, `title`, `items` (at most `max_items`), and `more` (visible items omitted).

@@ -85,7 +85,7 @@ def test_agenda_fields_order_and_read_only(populated, samples, fake_ctx, monkeyp
     monkeypatch.setattr(ops, "_refresh_rollups", lambda *a: pytest.fail("read must not rebuild rollups"))
     reply = plan(fake_ctx)
     assert [a["key"] for a in reply["areas"]] == KEYS
-    assert reply["limits"] == [ops.CHIP_LIMITS, ops.LIMITS, "Information with limits, not medical advice."]
+    assert reply["limits"] == [ops.CHIP_LIMITS]
     a = areas(reply)
     assert all(set(("key", "title", "items", "more")) <= set(area) for area in reply["areas"])
     own = a["own_numbers"]["items"]

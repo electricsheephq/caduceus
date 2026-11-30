@@ -21,10 +21,11 @@ DERIVED_MARKERS = [
 ]
 DATA = Path(__file__).with_name("data")
 DISCLAIMER = (
-    "Information with limits, not a diagnosis or a dosing recommendation. Chip data do not replace "
-    "clinical pharmacogenetic testing. Do not start, stop, switch or dose a drug from this result; "
+    "Chip data do not replace clinical pharmacogenetic testing. Do not start, stop, switch or dose a drug from this result; "
     "talk to your prescriber."
 )
+# The doctor brief is a printed document and keeps its full note (0.4.3 wording); tool results use DISCLAIMER.
+PRINTED_NOTE = "Information with limits, not a diagnosis or a dosing recommendation. " + DISCLAIMER
 
 
 @dataclass(frozen=True)

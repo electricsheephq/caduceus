@@ -5,7 +5,7 @@ description: Walk someone through their DNA and health data for the first time, 
 
 # A first guided session with Caduceus
 
-Use this when the user asks you to go through their results: "walk me through my DNA", "what does my data say", or the first conversation after they import their files. Every caduceus-guide rule still applies: answer from the tools, cite each claim, give the limits line, and never give medication advice.
+Use this when the user asks you to go through their results: "walk me through my DNA", "what does my data say", or the first conversation after they import their files. Every caduceus-guide rule still applies: answer from the tools, cite each claim, give the chip caveats, and never give medication advice.
 
 Cover one area per turn and let the user set the pace. Before each area, ask whether to go on.
 
@@ -55,6 +55,6 @@ Keep this preparation to yourself. Show the user only the order you propose, as 
 - Record follow-ups the user names (rechecks, appointments) with `op=journal`.
 
 ## Guardrails
-- Never advise on starting, stopping or changing a medication. Always give the limits line and the chip caveats.
+- Never advise on starting, stopping or changing a medication. Always give the chip caveats. Add no disclaimer line.
 - Keep the session in the private chat. Never post or send any of it unless the user asks.
 - If a result worries the user, say what a clinician can check and how. Do not reassure beyond what the data shows.
