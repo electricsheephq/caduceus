@@ -381,6 +381,28 @@ def test_report_v2_rebuilds_legacy_narratives_and_keeps_stripped_attachments(vau
         reopened.close()
 
 
+@pytest.mark.parametrize(("kind", "field"), [
+    ("DiagnosticReport", "conclusion"),
+    ("DocumentReference", "description"),
+])
+def test_report_v2_rebuilds_legacy_conclusion(vault, data_dir, kind, field):
+    conclusion = "Specimen: bone marrow\nDepression screening positive"
+    fhir.ingest(vault, _report(kind, **{field: conclusion}), None)
+    flattened = conclusion.replace("\n", " ")
+    with db.write_txn(vault):
+        vault.execute("UPDATE clinical_report SET conclusion=?,category='records'", (flattened,))
+        vault.execute("UPDATE search_doc SET body=title || ' ' || ?,category='records' WHERE kind='report'", (flattened,))
+        vault.execute("DELETE FROM settings WHERE key=?", (REPORT_MARKER,))
+    reopened = db.open_vault(data_dir / "vault.db")
+    try:
+        row = reopened.execute("SELECT category,conclusion FROM clinical_report").fetchone()
+        assert tuple(row) == (Category.MENTAL_HEALTH, conclusion)
+        assert _fetch(reopened)["body"].splitlines()[1:] == conclusion.splitlines()
+        assert _fetch(reopened, policy=MENTAL)["withheld"] is True
+    finally:
+        reopened.close()
+
+
 def test_report_reindex_skips_and_counts_invalid_json(vault, data_dir):
     fhir.ingest(vault, _bundle(_report(rid="broken"), _report(rid="valid", conclusion=DEPRESSION)), None)
     with db.write_txn(vault):
@@ -406,3 +428,46 @@ def test_orphaned_observation_checks_indexed_title_and_body(vault):
             search.index_doc(vault, kind="observation", ref=ref, title=title, body=body, category=Category.RECORDS)
     result = search.browse(vault, policy=MENTAL, kinds="observation")
     assert result["withheld"] == 3 and not result["results"]
+
+
+@pytest.mark.parametrize("path", ["browse", "metrics"])
+def test_observation_checks_identical_strings_once(vault, monkeypatch, path):
+    label = "Repeated synthetic label"
+    observation = _observation("measure", "1234-5", 10, note=[{"text": label}])
+    observation["code"]["text"] = label
+    observation["code"]["coding"][0]["display"] = label
+    fhir.ingest(vault, observation, None)
+    scans = []
+    original = policy.sensitive_categories
+
+    def record_scan(value, **kwargs):
+        if value == label:
+            scans.append(value)
+        return original(value, **kwargs)
+
+    monkeypatch.setattr(policy, "sensitive_categories", record_scan)
+    if path == "browse":
+        result = search.browse(vault, policy=MENTAL, kinds="observation")
+        assert result["results"]
+    else:
+        result = fhir.clinical_series(vault, policy=MENTAL)
+        assert result["clinical_series"]
+    assert result["withheld"] == 0
+    assert len(scans) == 1
+
+
+@pytest.mark.parametrize("field", ["indexed_body", "stored_name", "stored_note"])
+def test_observation_checks_divergent_index_and_stored_fields(vault, field):
+    fhir.ingest(vault, _observation("measure", "1234-5", 10), None)
+    with db.write_txn(vault):
+        if field == "stored_name":
+            vault.execute("UPDATE observation SET name=?", (DEPRESSION,))
+        elif field == "stored_note":
+            vault.execute("UPDATE observation SET raw_json=json_set(raw_json,'$.note',json(?))",
+                          (json.dumps([{"text": DEPRESSION}]),))
+        else:
+            vault.execute("UPDATE search_doc SET body=json_set(body,'$.index_only',?) WHERE kind='observation'",
+                          (DEPRESSION,))
+    assert search.search(vault, "synthetic", policy=MENTAL, kinds="observation")["withheld"] == 1
+    assert search.browse(vault, policy=MENTAL, kinds="observation")["withheld"] == 1
+    assert search.fetch(vault, "observation:1", policy=MENTAL)["withheld"] is True

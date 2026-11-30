@@ -123,8 +123,8 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
 def _reindex_reports(conn):
     from .policy import Category, SENSITIVE
     from .search import index_doc
-    from ..health.fhir import (MAX_NARRATIVE, report_has_stripped_text, report_narrative, report_privacy_category,
-                               report_search_body)
+    from ..health.fhir import (MAX_NARRATIVE, report_conclusion, report_has_stripped_text, report_narrative,
+                               report_privacy_category, report_search_body)
 
     skipped = 0
     rows = conn.execute(
@@ -141,8 +141,9 @@ def _reindex_reports(conn):
         metadata = resource.get("_caduceus")
         attachments = metadata.get("attachments") if isinstance(metadata, dict) else None
         rebuild = not report_has_stripped_text(attachments)
+        conclusion = report_conclusion(resource)
         narrative = report_narrative(resource) if rebuild else row["narrative"]
-        candidate = report_privacy_category(row["name"], row["conclusion"], narrative, resource, attachments)
+        candidate = report_privacy_category(row["name"], conclusion, narrative, resource, attachments)
         if rebuild:
             narrative = narrative[:MAX_NARRATIVE]
         category = row["category"]
@@ -151,12 +152,13 @@ def _reindex_reports(conn):
                 category = row["indexed"]
             elif candidate in SENSITIVE:
                 category = candidate.value
-        if (category, narrative) != (row["category"], row["narrative"]):
-            conn.execute("UPDATE clinical_report SET category=?,narrative=? WHERE id=?", (category, narrative, row["id"]))
+        if (category, conclusion, narrative) != (row["category"], row["conclusion"], row["narrative"]):
+            conn.execute("UPDATE clinical_report SET category=?,conclusion=?,narrative=? WHERE id=?",
+                         (category, conclusion, narrative, row["id"]))
         # Preserve a prior sensitive index category, even if the stored row has a different one.
         indexed = row["indexed"] if row["indexed"] in SENSITIVE else category
         index_doc(conn, kind="report", ref=str(row["id"]), title=row["name"],
-                  body=report_search_body(row["name"], row["conclusion"], narrative), category=indexed, ts=row["effective_at"])
+                  body=report_search_body(row["name"], conclusion, narrative), category=indexed, ts=row["effective_at"])
     return skipped
 
 

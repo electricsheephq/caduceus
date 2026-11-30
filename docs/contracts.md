@@ -37,7 +37,8 @@ Lookup/gene phenotype notes use the same visibility rule; hidden
 captures return only `saved` and a note, without names, text or dates. Hidden read items are counted without
 their details. Brief questions likewise check every named category. Existing marker, linked-report and base-kind
 checks still apply. Search, browse and fetch check each JSON key and string separately for Conditions and
-Observations. Linked observations, lab discovery, trends, the brief and the session plan also check the stored name,
+Observations, checking each distinct string across an Observation's indexed and stored fields once.
+Linked observations, lab discovery, trends, the brief and the session plan also check the stored name,
 free value text, notes, interpretation, code and value coding labels, and the parent panel's code. The research
 digest checks all returned strings, including its explanations and metadata. Annotations, assertions and findings
 keep their curated or coded read-time category checks. Read-time scans run only patterns for currently hidden
@@ -400,9 +401,9 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   stored, `plain_text` of it (NFKC, soft hyphen, zero-width space and joiners, word joiner and BOM dropped and, separately, read as spaces; other Cf characters are not handled yet (#50), every
   whitespace run one space) and `plain_text` of each line on its own. A topic counts when any reading names it, so the
   check is never looser than matching the stored text (0.4.1). `categorize` (import-time) reads its supplied text with
-  field and line boundaries preserved. The vault migration `migration:report_search_fields_v2` rebuilds narratives
-  from stored FHIR JSON using the importer's text extraction. It retains older narratives when stripped inline text
-  attachments prevent reconstruction. It joins each report's name, conclusion and narrative with newlines and
+  field and line boundaries preserved. The vault migration `migration:report_search_fields_v2` rebuilds conclusions
+  and narratives from stored FHIR JSON using the importer's text extraction. It retains older narratives when
+  stripped inline text attachments prevent reconstruction. It joins each report's name, conclusion and narrative with newlines and
   updates the report and its search document and FTS entry in one transaction while preserving sensitive categories.
   The migration marker records the count of skipped invalid JSON rows.
 - **FHIR import receipts.** `report` counts newly stored report rows. `ignored` remains the total count of

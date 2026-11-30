@@ -10,7 +10,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 
-from .policy import Category, Policy, hidden_sensitive, text_visible, visible
+from .policy import Category, Policy, hidden_sensitive, text_checker, text_visible, visible
 
 _TOKEN = re.compile(r"[\w][\w.'*-]*", re.UNICODE)
 KINDS = ("annotation", "assertion", "research", "observation", "condition", "medication", "report", "journal", "finding", "pgx", "phenotype")
@@ -27,9 +27,10 @@ def _strings(value) -> list[str]:
         if isinstance(item, str):
             found.append(item)
         elif isinstance(item, dict):
-            stack.extend(reversed([part for key, val in item.items() for part in (key, val)]))
+            stack.extend(item)
+            stack.extend(item.values())
         elif isinstance(item, list):
-            stack.extend(reversed(item))
+            stack.extend(item)
     return found
 
 
@@ -65,21 +66,29 @@ def observation_search_body(body):
     return json.dumps(document, sort_keys=True, separators=(",", ":")) if changed else body
 
 
-def _visible(conn, policy, row, resolver):
+def _visible(conn, policy, row, resolver, check_observation_text):
     # Reports share the records base category, and cannot repeat any currently hidden linked result or study.
     kind = row["kind"]
     if not visible(policy, row["category"], kind="observation" if kind == "report" else kind):
         return False
-    if kind in {"observation", "condition"} and hidden_sensitive(policy):
-        if not text_visible(policy, row["title"], *_document_strings(row["body"])):
-            return False
-        if kind == "condition":
-            return True
-        from ..health.fhir import observation_visible
+    if kind == "condition" and hidden_sensitive(policy):
+        return text_visible(policy, row["title"], *_document_strings(row["body"]))
+    if kind == "observation" and check_observation_text is not None:
+        from ..health.fhir import _observation_texts
 
-        observation = conn.execute("SELECT * FROM observation WHERE id=?", (row["ref"],)).fetchone()
-        # A standalone document has already passed its title and body check.
-        return observation is None or observation_visible(policy, observation)
+        observation = conn.execute("SELECT category,name,value_text,interpretation,unit,code,code_system,raw_json "
+                                   "FROM observation WHERE id=?", (row["ref"],)).fetchone()
+        if (observation is not None and observation["category"] != row["category"]
+                and not visible(policy, observation["category"], kind="observation")):
+            return False
+        body = row["body"]
+        texts = {row["title"], *_document_strings(body)}
+        if observation is not None:
+            raw = observation["raw_json"]
+            # Identical JSON already contributes all its strings. A differing row still contributes its own fields.
+            document = json.loads(raw or "{}") if raw != body else None
+            texts.update(_observation_texts(observation, document))
+        return all(map(check_observation_text, texts))
     if kind in {"journal", "phenotype", "medication", "report", "research"} and not text_visible(
             policy, row["body"], row["title"]):
         return False
@@ -189,8 +198,9 @@ def _search(conn: sqlite3.Connection, query: object, *, policy: Policy, kinds=No
         rows = _query(conn, " OR ".join(match.split(" ")), kinds, limit * 5)
         mode = "any_term"
     results, withheld = [], 0
+    check_observation_text = text_checker(policy)
     for row in rows:
-        if not _visible(conn, policy, row, resolver) or (allow is not None and not allow(row)):
+        if not _visible(conn, policy, row, resolver, check_observation_text) or (allow is not None and not allow(row)):
             withheld += 1
             continue
         if len(results) < limit:
@@ -218,11 +228,12 @@ def _browse(conn: sqlite3.Connection, *, policy: Policy, kinds, limit: int = 8, 
     limit = max(1, min(int(limit or 8), 25))
     results, withheld = [], 0
     if kinds:
+        check_observation_text = text_checker(policy) if "observation" in kinds else None
         rows = conn.execute(
             "SELECT kind, ref, title, body, category, ts FROM search_doc "
             f"WHERE kind IN ({','.join('?' * len(kinds))}) ORDER BY ts DESC, id DESC", kinds)
         for row in rows:
-            if not _visible(conn, policy, row, resolver) or (allow is not None and not allow(row)):
+            if not _visible(conn, policy, row, resolver, check_observation_text) or (allow is not None and not allow(row)):
                 withheld += 1
                 continue
             if len(results) < limit:
@@ -301,7 +312,8 @@ def fetch(conn: sqlite3.Connection, ref: str, *, policy: Policy, allow=None) -> 
         ).fetchone()
         if row is None:
             return None
-        if not _visible(conn, policy, row, resolver) or (allow is not None and not allow(row)):
+        check_observation_text = text_checker(policy) if kind == "observation" else None
+        if not _visible(conn, policy, row, resolver, check_observation_text) or (allow is not None and not allow(row)):
             return {"ref": ref, "withheld": True, "reason": "hidden by your privacy settings"}
         result = {"ref": ref, "kind": row["kind"], "title": row["title"], "body": row["body"],
                   "category": row["category"], "date": row["ts"]}

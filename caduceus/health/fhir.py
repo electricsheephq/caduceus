@@ -16,7 +16,8 @@ from urllib.parse import urlsplit, urlunsplit
 from ..core import search, sources
 from ..core.contracts import ImportResult
 from ..core.db import write_txn
-from ..core.policy import Category, SENSITIVE, categorize, hidden_sensitive, medication_category, text_visible, visible
+from ..core.policy import (Category, SENSITIVE, categorize, hidden_sensitive, medication_category, text_checker,
+                           text_visible, visible)
 
 PARSER = "fhir"
 PARSER_VERSION = "1"
@@ -895,6 +896,11 @@ def _section_text(sections):
     return texts
 
 
+def report_conclusion(resource):
+    field = "description" if resource.get("resourceType") == "DocumentReference" else "conclusion"
+    return _report_text(resource.get(field))
+
+
 def report_narrative(resource, attachment_texts=()):
     texts = list(attachment_texts)
     kind = resource.get("resourceType")
@@ -942,7 +948,7 @@ def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     document = copy.deepcopy(resource)
     attachments, texts = _report_attachments(document, counts)
     conclusion_codes = [_report_concept(c) for c in _read_objects(resource.get("conclusionCode"))]
-    conclusion = _report_text(resource.get("description") if kind == "DocumentReference" else resource.get("conclusion"))
+    conclusion = report_conclusion(resource)
     narrative = report_narrative(resource, texts)
     category = _category([concept, *conclusion_codes,
                           *[_report_concept(c) for c in _read_objects(resource.get("category"))]], Category.RECORDS)
@@ -1233,6 +1239,18 @@ def _stored_part(document):
     return document
 
 
+def _observation_texts(row, document):
+    texts = {row[key] for key in ("name", "value_text", "interpretation", "unit", "code", "code_system")}
+    if document is None:
+        return texts
+    part = _stored_part(document)
+    fields = [part.get(key) for key in ("code", "valueCodeableConcept", "note", "interpretation")]
+    if part is not document:
+        fields.append(document.get("code"))
+    texts.update(search._strings([document.get("status"), fields, _reference_ranges(document)]))
+    return texts
+
+
 def observation_visible(policy, row):
     """Check the row's category and each displayed text field before using it."""
     if not visible(policy, row["category"], kind="observation"):
@@ -1240,13 +1258,7 @@ def observation_visible(policy, row):
     if not hidden_sensitive(policy):
         return True
     document = json.loads(row["raw_json"] or "{}")
-    part = _stored_part(document)
-    fields = [part.get(key) for key in ("code", "valueCodeableConcept", "note", "interpretation")]
-    if part is not document:
-        fields.append(document.get("code"))
-    return text_visible(policy, row["name"], row["value_text"], row["interpretation"], row["unit"],
-                        row["code"], row["code_system"],
-                        *search._strings([document.get("status"), fields, _reference_ranges(document)]))
+    return text_visible(policy, *_observation_texts(row, document))
 
 
 def _stored_quantity(document):
@@ -1275,9 +1287,14 @@ def observation_query(system, code, name):
 def clinical_series(vault, *, allow=None, policy=None):
     """Discover visible observations before aggregation; no hidden metadata enters a group."""
     groups, withheld = {}, 0
+    check_text = text_checker(policy) if policy is not None else None
     for row in vault.execute("SELECT * FROM observation ORDER BY effective_at,id"):
         if ((allow is not None and not allow(row["category"]))
-                or (policy is not None and not observation_visible(policy, row))):
+                or (policy is not None and not visible(policy, row["category"], kind="observation"))):
+            withheld += 1
+            continue
+        document = json.loads(row["raw_json"] or "{}")
+        if check_text is not None and not all(map(check_text, _observation_texts(row, document))):
             withheld += 1
             continue
         code, system = row["code"], row["code_system"]
@@ -1295,7 +1312,7 @@ def clinical_series(vault, *, allow=None, policy=None):
         if row["unit"] is not None:
             group["units"].add(row["unit"])
         group["sources"].add(row["source"])
-        group["fhir_categories"].update(observation_categories(json.loads(row["raw_json"] or "{}")))
+        group["fhir_categories"].update(observation_categories(document))
     entries = sorted(groups.values(), key=lambda g: g["name"])
     for group in entries:
         for field in ("units", "sources", "fhir_categories"):

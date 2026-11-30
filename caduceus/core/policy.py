@@ -10,6 +10,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from typing import Callable, Iterable
 
 
@@ -186,6 +187,8 @@ def _readings(text: object) -> tuple[str, ...]:
     topic at the start of the next ("Depression ...").
     """
     raw = str(text)
+    if raw and raw.isascii() and raw == " ".join(raw.split()):
+        return (raw,)  # every normalization gives back the same single line
     forms = (raw, plain_text(raw), plain_text(raw, invisible_as_space=True), *map(plain_text, raw.splitlines()))
     return tuple(dict.fromkeys(form for form in forms if form))
 
@@ -214,6 +217,23 @@ def text_visible(policy: Policy, *texts: str) -> bool:
     """
     hidden = hidden_sensitive(policy)
     return not hidden or not any(sensitive_categories(text, among=hidden) for text in texts)
+
+
+def text_checker(policy: Policy):
+    """Check individual strings under one policy, with a cache local to the current read."""
+    hidden = hidden_sensitive(policy)
+    if not hidden:
+        return None
+
+    def check(text):
+        return not sensitive_categories(text, among=hidden)
+
+    cached = lru_cache(maxsize=1024)(check)
+
+    def visible_text(text):
+        return cached(text) if isinstance(text, str) and len(text) <= 256 else check(text)
+
+    return visible_text
 
 
 def categorize(*, genes: Iterable[str] = (), text: str = "", markers: Iterable[str] = (),
