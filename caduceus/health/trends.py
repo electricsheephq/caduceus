@@ -5,15 +5,16 @@ import json
 import math
 import calendar
 from datetime import date, datetime, time, timedelta, timezone
+from hashlib import sha256
 from html import escape
 from statistics import mean, median
 
 from ..core.db import write_txn
 
-# 2 adds lean_mass, protein and waist (0.2.0); rollups from an older calculation are rebuilt once.
-CALC_VERSION = "trend/2"
+# 3 chooses a provider per metric and day before merging sources.
+CALC_VERSION = "trend/3"
 ROLLUP_MARK = int(CALC_VERSION.rsplit("/", 1)[1])  # stored as samples.db's user_version by every rollup write
-# Friendly name: HealthKit suffix, canonical unit, aggregation policy.
+# Friendly name: HealthKit suffix or Oura type, canonical unit, aggregation policy.
 METRICS = {
     "weight": ("BodyMass", "kg", "mean"), "bmi": ("BodyMassIndex", "count", "mean"),
     "body_fat": ("BodyFatPercentage", "%", "mean"),
@@ -29,22 +30,79 @@ METRICS = {
     "steps": ("StepCount", "count", "max_source_sum"),
     "active_energy": ("ActiveEnergyBurned", "kcal", "max_source_sum"),
     "sleep_hours": ("SleepAnalysis", "h", "max_source_sum"),
+    "readiness_score": ("oura:readiness_score", "score", "mean"),
+    "sleep_score": ("oura:sleep_score", "score", "mean"),
+    "activity_score": ("oura:activity_score", "score", "mean"),
+    "temperature_deviation": ("oura:temperature_deviation", "degC", "mean"),
+    "hrv_rmssd_sleep": ("oura:hrv_rmssd_sleep", "ms", "mean"),
+    "lowest_heart_rate_sleep": ("oura:lowest_heart_rate_sleep", "count/min", "mean"),
+    "average_heart_rate_sleep": ("oura:average_heart_rate_sleep", "count/min", "mean"),
+    "breath_rate_sleep": ("oura:breath_rate_sleep", "count/min", "mean"),
+    "spo2_sleep": ("oura:spo2_sleep", "%", "mean"),
+    "breathing_disturbance_index": ("oura:breathing_disturbance_index", "count", "mean"),
+    "stress_high_minutes": ("oura:stress_high_minutes", "min", "mean"),
+    "recovery_high_minutes": ("oura:recovery_high_minutes", "min", "mean"),
+    "resilience_level": ("oura:resilience_level", "level", "mean"),
+    "cardiovascular_age": ("oura:cardiovascular_age", "years", "mean"),
+    "vo2max_oura": ("oura:vo2max", "mL/min·kg", "mean"),
 }
+
+DEFAULT_PREFERENCE = {metric: ("apple", "conduit", "hae", "oura") for metric in METRICS}
+DEFAULT_PREFERENCE["sleep_hours"] = ("oura", "apple", "conduit", "hae")
+_PROVIDERS = frozenset(DEFAULT_PREFERENCE["sleep_hours"])
+PREFERENCE_WARNING = "Ignored unknown metrics or providers in source_preference."
+
+
+def parse_preference(entries) -> tuple[dict, list[str]]:
+    """Return the effective preference and at most one warning, with no raw config text."""
+    preference = dict(DEFAULT_PREFERENCE)
+    invalid = not isinstance(entries, list)
+    for entry in entries if isinstance(entries, list) else ():
+        metric, sep, providers = entry.partition(":") if isinstance(entry, str) else ("", "", "")
+        order = [provider.strip() for provider in providers.split(",")]
+        if not sep or metric.strip() not in METRICS:
+            invalid = True
+            continue
+        known = tuple(dict.fromkeys(provider for provider in order if provider in _PROVIDERS))
+        invalid |= any(provider not in _PROVIDERS for provider in order)
+        if known:
+            metric = metric.strip()
+            preference[metric] = known + tuple(provider for provider in DEFAULT_PREFERENCE[metric]
+                                               if provider not in known)
+    return preference, [PREFERENCE_WARNING] if invalid else []
+
+
+def _preference_json(preference) -> str:
+    return json.dumps({**DEFAULT_PREFERENCE, **(preference or {})}, sort_keys=True, separators=(",", ":"))
+
+
+def _version(preference=None) -> str:
+    return f"{CALC_VERSION}+{sha256(_preference_json(preference).encode()).hexdigest()[:12]}"
+
+
+def type_id(metric) -> str:
+    kind = METRICS[metric][0]
+    if kind.startswith("oura:"):
+        return kind
+    prefix = "HKCategoryTypeIdentifier" if metric == "sleep_hours" else "HKQuantityTypeIdentifier"
+    return prefix + kind
 
 
 def _known_types() -> tuple[str, ...]:
-    return tuple("HK" + ("Category" if m == "sleep_hours" else "Quantity") + "TypeIdentifier" + spec[0]
-                 for m, spec in METRICS.items())
+    return tuple(type_id(metric) for metric in METRICS)
 
 
-def rollups_stale(samples) -> bool:
-    """True when the stored rollups came from an older calculation, or when samples of a known metric have no rollups
-    at all. An export imported before 0.2.0 kept its raw lean mass, protein and waist samples but got no rollups for
-    them; one that held only those metrics, or an import cut off before its rollups, left none."""
-    if samples.execute("PRAGMA user_version").fetchone()[0] >= ROLLUP_MARK:
-        return False  # this calculation already ran on this file, even if the samples gave it nothing to roll up
-    if samples.execute("SELECT 1 FROM daily_rollup WHERE calc_version <> ? LIMIT 1", (CALC_VERSION,)).fetchone():
+def _version_mismatch(samples, preference) -> bool:
+    return samples.execute("SELECT 1 FROM daily_rollup WHERE calc_version <> ? LIMIT 1",
+                           (_version(preference),)).fetchone() is not None
+
+
+def rollups_stale(samples, preference=None) -> bool:
+    """Check stored versions before the mark, which also covers a completed rebuild with zero rollups."""
+    if _version_mismatch(samples, preference):
         return True
+    if samples.execute("PRAGMA user_version").fetchone()[0] >= ROLLUP_MARK:
+        return False
     if samples.execute("SELECT 1 FROM daily_rollup LIMIT 1").fetchone():
         return False
     types = _known_types()
@@ -57,7 +115,7 @@ def sleep_morning(moment: datetime) -> date:
     return moment.date() + timedelta(days=1 if moment.hour >= 12 else 0)
 
 
-def _rollup_rows(samples) -> tuple[list[tuple], list[str]]:
+def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     """Every daily rollup computed from the stored samples, and the sleep warnings. Reads only.
 
     One SQL scan; choose one daily source for sums, all sources for means.
@@ -65,8 +123,10 @@ def _rollup_rows(samples) -> tuple[list[tuple], list[str]]:
     Unknown units stay in raw samples but do not enter a mixed-unit rollup.
     Sleep unions asleep intervals per night/source, then selects one source.
     """
-    cases = " ".join("WHEN 'HK" + ("Category" if m == "sleep_hours" else "Quantity") +
-                     "TypeIdentifier" + spec[0] + "' THEN '" + m + "'" for m, spec in METRICS.items() if m != "sleep_hours")
+    order = {**DEFAULT_PREFERENCE, **(preference or {})}
+    preference_json = _preference_json(order)
+    version = _version(order)
+    cases = " ".join(f"WHEN '{type_id(metric)}' THEN '{metric}'" for metric in METRICS if metric != "sleep_hours")
     conversions = {
         "weight": "WHEN unit IN ('kg','g','lb','lbs') THEN value * CASE unit WHEN 'g' THEN 0.001 WHEN 'lb' THEN 0.45359237 WHEN 'lbs' THEN 0.45359237 ELSE 1 END",
         "blood_glucose": "WHEN unit='mg/dL' THEN value WHEN unit='mmol/L' OR unit GLOB 'mmol<*>/L' THEN value*18.016",
@@ -78,38 +138,60 @@ def _rollup_rows(samples) -> tuple[list[tuple], list[str]]:
     normal = " ".join("WHEN '" + m + "' THEN CASE " + conversions.get(m, "WHEN unit='" + spec[1] + "' THEN value") + " END" for m, spec in METRICS.items())
     summed = ",".join("'" + m + "'" for m, spec in METRICS.items() if spec[2] == "max_source_sum")
     rows = [tuple(row) for row in samples.execute(
-        "WITH mapped AS (SELECT *, CASE type " + cases + " END AS metric FROM sample), "
-        "normalized AS (SELECT metric,local_day AS day,source_name,provider,CASE metric " + normal + " END AS v FROM mapped WHERE metric IS NOT NULL), "
-        "source_totals AS (SELECT metric,day,source_name,provider,SUM(v) AS total,COUNT(v) AS n FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider), "
-        "preferred AS (SELECT *,MAX(provider <> 'hae') OVER (PARTITION BY metric,day) AS has_other FROM source_totals), "
-        "per_source AS (SELECT * FROM preferred WHERE provider <> 'hae' OR NOT has_other), "
+        "WITH prefs AS (SELECT metric.key AS metric, provider.value AS provider, provider.key AS priority "
+        "FROM json_each(?) AS metric, json_each(metric.value) AS provider), "
+        "mapped AS (SELECT *, CASE type " + cases + " END AS metric FROM sample), "
+        "normalized AS (SELECT metric,local_day AS day,source_name,provider, "
+        "CASE WHEN provider='conduit' THEN source_id END AS device_source,CASE metric " + normal + " END AS v "
+        "FROM mapped WHERE metric IS NOT NULL), "
+        "source_totals AS (SELECT metric,day,source_name,provider,device_source,SUM(v) AS total,COUNT(v) AS n "
+        "FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider,device_source), "
+        "priorities AS (SELECT s.*, COALESCE(p.priority,CASE WHEN s.provider<>'oura' THEN a.priority END, "
+        "json_array_length(json_extract(?, '$.' || s.metric))) "
+        "AS priority FROM source_totals AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
+        "LEFT JOIN prefs AS a ON a.metric=s.metric AND a.provider='apple'), "
+        "preferred AS (SELECT *, MIN(priority) OVER (PARTITION BY metric,day) AS best FROM priorities), "
+        "per_source AS (SELECT metric,day,source_name,SUM(total) AS total,SUM(n) AS n FROM preferred "
+        "WHERE priority=best GROUP BY metric,day,source_name,device_source), "
         "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY metric,day ORDER BY total DESC,source_name) AS rank FROM per_source), "
         "rollups AS (SELECT metric,day,SUM(total)/SUM(n) AS value,SUM(n) AS n,json_group_array(source_name) AS names FROM per_source "
         "WHERE metric NOT IN (" + summed + ") GROUP BY metric,day "
         "UNION ALL SELECT metric,day,total,n,json_array(source_name) FROM ranked WHERE metric IN (" + summed + ") AND rank=1) "
-        "SELECT metric,day,value,n,names,? FROM rollups", (CALC_VERSION,))]
+        "SELECT metric,day,value,n,names,? FROM rollups", (preference_json, preference_json, version))]
     stages = ("1", "3", "4", "5", "HKCategoryValueSleepAnalysisAsleep",
               "HKCategoryValueSleepAnalysisAsleepUnspecified", "HKCategoryValueSleepAnalysisAsleepCore",
               "HKCategoryValueSleepAnalysisAsleepDeep", "HKCategoryValueSleepAnalysisAsleepREM")
     asleep = samples.execute(
-        "SELECT tz_offset_min,source_name,start_utc,end_utc,provider FROM sample "
+        "SELECT tz_offset_min,source_name,start_utc,end_utc,provider,local_day,source_id FROM sample "
         "WHERE type='HKCategoryTypeIdentifierSleepAnalysis' AND value_text IN ("+
         ",".join("?" for _ in stages)+")", stages)
-    grouped = {}
+    grouped, best_ranks = {}, {}
+    sleep_ranks = {name: rank for rank, name in enumerate(order["sleep_hours"])}
+    fallback = sleep_ranks.get("apple", len(sleep_ranks))
+
+    def add_interval(night, source, provider, start, end, device_source=0):
+        rank = sleep_ranks.get(provider, len(sleep_ranks) if provider == "oura" else fallback)
+        best_ranks[night] = min(rank, best_ranks.get(night, rank))
+        grouped.setdefault((night, source, rank, device_source), []).append((start, end))
+
     for row in asleep:
-        offset = timezone(timedelta(minutes=row[0]))
-        start = datetime.fromisoformat(row[2]).astimezone(offset)
-        end = datetime.fromisoformat(row[3]).astimezone(offset)
+        offset_min, source, first, last, provider, day, source_id = row
+        offset = timezone(timedelta(minutes=offset_min))
+        start = datetime.fromisoformat(first).astimezone(offset)
+        end = datetime.fromisoformat(last).astimezone(offset)
+        if provider == "conduit":  # already a summary for Conduit's named night
+            if start < end:
+                add_interval(day, source, provider, start, end, source_id)
+            continue
         while start < end:
             morning = sleep_morning(start)
             noon = datetime.combine(morning, time(12), tzinfo=offset)
             stop = min(end, noon)
-            grouped.setdefault((morning.isoformat(), row[1], row[4]), []).append((start, stop))
+            add_interval(morning.isoformat(), source, provider, start, stop)
             start = stop
     nights = {}
-    non_hae_nights = {night for night, _, provider in grouped if provider != "hae"}
-    for (night, source, provider), intervals in sorted(grouped.items()):
-        if provider == "hae" and night in non_hae_nights:
+    for (night, source, rank, _), intervals in sorted(grouped.items()):
+        if rank != best_ranks[night]:
             continue
         left = right = None
         seconds, n = 0, 0
@@ -127,7 +209,7 @@ def _rollup_rows(samples) -> tuple[list[tuple], list[str]]:
             seconds += (right-left).total_seconds()
             if night not in nights or seconds > nights[night][0]:
                 nights[night] = (seconds, n, source)
-    rows += [("sleep_hours", day, min(seconds/3600, 20), n, json.dumps([source]), CALC_VERSION)
+    rows += [("sleep_hours", day, min(seconds/3600, 20), n, json.dumps([source]), version)
              for day, (seconds, n, source) in nights.items()]
     return rows, ["sleep_hours: clipped a night at 20 h" for seconds, _, _ in nights.values() if seconds > 20*3600]
 
@@ -139,26 +221,29 @@ def _replace_rollups(samples, rows) -> None:
     samples.execute(f"PRAGMA user_version = {ROLLUP_MARK}")  # in the same transaction as the rows
 
 
-def recompute_rollups(samples):
+def recompute_rollups(samples, preference=None):
     """Rebuild every daily rollup inside one write transaction (the end of an import). Returns the sleep warnings."""
     with write_txn(samples):
-        rows, warnings = _rollup_rows(samples)
+        rows, warnings = _rollup_rows(samples, preference)
         _replace_rollups(samples, rows)
     return warnings
 
 
-def rebuild_rollups(samples) -> bool:
+def rebuild_rollups(samples, preference=None) -> bool:
     """The one-time rebuild of rollups from an older calculation. Every scan runs outside the process's writer lock, so
     other requests carry on; only the swap is a write. If samples arrived during a scan (an import), it scans again,
     still outside the lock; if an import rebuilt the rollups meanwhile, its own result stands. Returns True when it
     replaced the rollups."""
     for _attempt in range(3):
+        data_version = samples.execute("PRAGMA data_version").fetchone()[0]
         marker = samples.execute("SELECT max(id) FROM sample").fetchone()[0]
-        rows, _warnings = _rollup_rows(samples)
+        rows, _warnings = _rollup_rows(samples, preference)
         with write_txn(samples):
-            if samples.execute("PRAGMA user_version").fetchone()[0] >= ROLLUP_MARK:
+            if (samples.execute("PRAGMA user_version").fetchone()[0] >= ROLLUP_MARK
+                    and not _version_mismatch(samples, preference)):
                 return False  # an import rebuilt them while this scan ran: this scan is obsolete
-            if samples.execute("SELECT max(id) FROM sample").fetchone()[0] == marker:
+            if (samples.execute("PRAGMA data_version").fetchone()[0] == data_version
+                    and samples.execute("SELECT max(id) FROM sample").fetchone()[0] == marker):
                 _replace_rollups(samples, rows)
                 return True
     return False  # an import is still adding samples; it builds the rollups when it ends

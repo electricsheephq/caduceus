@@ -141,7 +141,7 @@ plugins:
       mcp_allowlist: [health-auto-export]
 ```
 
-Then call `caduceus_capture op=sync`. `/blueprint caduceus:hae-sync` keeps it current daily and stays silent unless a
+Then call `caduceus_capture op=sync source=hae`. `/blueprint caduceus:hae-sync` uses your configured health sources daily and stays silent unless a
 sync fails, including one that failed in the background after its call returned. The `hae_mcp_server` setting
 defaults to `health-auto-export`. If your server has another name, put that name in the allowlist and set
 `hae_mcp_server` to it too: the allowlist grants access, and the setting picks the server. `hae_backfill_days`
@@ -154,13 +154,42 @@ workouts) can be read, the sync fails, says which kind, and the next one reads t
 If a file holds a night's sleep summary and that night's stages from the same source, the summary is used, so the
 night counts once.
 
+### Conduit
+
+Install the `conduit_push` plugin in the same Hermes profile. Turn on Health sharing in the Conduit app on your
+iPhone and let it sync. In the main conversation, ask for `caduceus_capture op=sync source=conduit`. The first sync
+reads 365 days by default (`conduit_backfill_days`). Later syncs start two days before the last synced day.
+Caduceus reads the data already in Hermes, so the phone can be offline during this step.
+
+Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
+settings govern who can read the data. Conduit's subagent restriction applies to the sync call itself.
+
+### Oura Ring
+
+Register an app in the [Oura developer portal](https://developer.ouraring.com/) with the redirect URI
+`http://localhost:8765/callback`. Set `oura_client_id` in the plugin settings. Put the client secret in the Hermes
+process environment as `OURA_CLIENT_SECRET` or in the macOS Keychain under that service name. Run
+`/caduceus oura connect`, then open the link and approve access. Check the connection with `/caduceus oura status`.
+If Hermes runs on another machine and the callback page doesn't load, copy the full address and run
+`/caduceus oura finish <address>`.
+
+Ask for `caduceus_capture op=sync source=oura` to sync Oura on its own. The first sync reads 365 days by default
+(`oura_backfill_days`). The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
+of scores and contributors, and `op=series` for a metric over time. [Oura fields](docs/oura-fields.md) lists the
+collections and metrics.
+
+The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit when it has shared health data and
+Health Auto Export otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three. For each trend
+metric and day, the default order is Apple Health export, Conduit, Health Auto Export, then Oura. Sleep hours prefer
+Oura first. To change a metric's order, add a `source_preference` entry such as `steps:conduit,apple,hae,oura`.
+
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `caduceus_search` | Full-text search across your annotations, research, labs, conditions, medications, clinical reports and notes, with cited snippets; lists everything of one kind, such as your medications; fetches a report with its linked results |
 | `caduceus_genome` | Your genotype at any marker, gene views (every marker Caduceus knows for the gene, its derived call first), gene–drug checks (CPIC guidance plus GLP-1 research), derived calls (APOE, CYP2C19, CYP2C9 and others), a gene–drug profile, top findings, and the rebuilt variant report |
-| `caduceus_trend` | Apple Health trends with units, coverage gaps and a calculation version; before and after a medication start; lab results over time with reference ranges as recorded; every clinical series you hold; a daily signal check |
+| `caduceus_trend` | Health trends with units, coverage gaps and a calculation version. Oura daily scores and contributors, comparisons around a medication start, lab reference ranges, clinical series and a daily signal check. |
 | `caduceus_capture` | Imports and their progress, medications (recorded only after you confirm), notes, phenotype notes that confirm or correct a finding, consent answers for a guided session, a one-call plan for a first session, the research watch, settings, the health brief (also for a specialty, with your questions), and recovery of records earlier versions missed |
 
 A gene–drug result keeps three outcomes apart:
@@ -193,7 +222,10 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. Includes a report-a-problem skill: the agent drafts a bug report, asks you to
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
+(api.ouraring.com) and stores the replies in your vault on this machine. It sends your client credentials only to Oura's token endpoint.
+Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
 
@@ -242,6 +274,10 @@ Change them in the plugin settings, or for privacy with `/caduceus` commands.
 - **A reminder for every model.** The first health, medication or DNA question in each chat carries one short fixed note for the model: answer from your vault's tools, and leave medication decisions to your prescriber. It keeps smaller models from answering from general knowledge. The note holds none of your data; the `vault_hint` setting turns it off.
 
 ## Data sources and licences
+
+The Oura OAuth design follows [ktortti/oura-mcp](https://github.com/ktortti/oura-mcp) for PKCE and locked single-use
+refresh. The endpoint table follows [davidmosiah/oura-mcp](https://github.com/davidmosiah/oura-mcp). Both are MIT
+licensed. Caduceus implements its own code.
 
 - **CPIC:** gene–drug guidance data, CC0.
 - **NCBI:** ClinVar, dbSNP and LitVar2 (public).

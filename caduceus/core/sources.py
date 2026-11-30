@@ -72,9 +72,18 @@ def store_source(conn: sqlite3.Connection, path, kind, *, subject_id: int = 1) -
     return _artifact(row), False
 
 
+def _virtual_digest(kind, key: str) -> str:
+    return hashlib.sha256((SourceKind(kind).value.replace("_", "-") + ":" + key).encode()).hexdigest()
+
+
+def find_virtual_source(conn: sqlite3.Connection, kind, key: str) -> SourceArtifact | None:
+    row = conn.execute("SELECT * FROM source_artifact WHERE sha256=?", (_virtual_digest(kind, key),)).fetchone()
+    return _artifact(row) if row is not None else None
+
+
 def virtual_source(conn: sqlite3.Connection, kind, key: str, label: str) -> SourceArtifact:
-    """One provenance row for an MCP server; there is deliberately no file."""
-    digest = hashlib.sha256(("hae-sync:" + key).encode()).hexdigest()
+    """One provenance row per sync kind and key; there is deliberately no file."""
+    digest = _virtual_digest(kind, key)
     with write_txn(conn):
         conn.execute(
             "INSERT OR IGNORE INTO source_artifact(subject_id,kind,sha256,original_name,stored_path,"

@@ -61,9 +61,23 @@ For each file:
 - **Live sync:** if the HAE app's MCP server is running and configured in Hermes, the operator adds its server name
   to `plugins.entries.caduceus.mcp_allowlist` in `config.yaml`. If that name is not `health-auto-export`, also set
   the Caduceus setting `hae_mcp_server` to the same name: the allowlist grants access, the setting picks the server.
-  Then call `caduceus_capture op=sync`;
+  Then call `caduceus_capture op=sync source=hae`;
   `/blueprint caduceus:hae-sync` keeps it current.
 - `.hae` AutoSync files are HAE's private format and cannot be imported.
+
+### Conduit
+
+If `caduceus_capture op=settings` shows `health_sources.conduit.available`, offer a sync. Ask the user to turn on
+Health sharing in Conduit's iPhone app and let it sync to this Hermes profile. Then call
+`caduceus_capture op=sync source=conduit` in the main conversation and report the counts.
+The default sync uses Conduit when it has shared health data and Health Auto Export otherwise.
+
+### Oura Ring
+
+Offer `/caduceus oura connect` if the user wants to link a ring. They need an Oura developer app with the redirect
+`http://localhost:8765/callback`, a client ID in the plugin settings, and a client secret in the Hermes environment
+or macOS Keychain. After they approve access in their browser, use `caduceus_capture op=sync source=oura` and report
+the counts. Check `health_sources.oura` in settings for connection and sync status.
 
 ## 2. Their medications
 

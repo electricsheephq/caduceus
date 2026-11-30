@@ -41,6 +41,19 @@ and `no_flag` does not mean normal.
 
 Health Auto Export data answers the same trend questions as Apple Health data. If `caduceus_capture op=sync` returns
 `previous_sync`, tell the user that an earlier sync failed and give its error.
+Conduit supplies daily health metrics, sleep nights and workouts. Use `caduceus_trend op=metrics` to see which trends are ready.
+The default sync uses Conduit when it has shared health data and Health Auto Export otherwise.
+Use `caduceus_capture op=sync source=conduit` in the main conversation to sync Conduit alone.
+
+Oura supplies sleep stages, daily scores and ring measures. Ask the user to run `/caduceus oura connect` to link
+their ring, `/caduceus oura status` to check the connection, or `/caduceus oura disconnect` to remove it locally.
+If the callback page doesn't load because Hermes runs elsewhere, the user can run `/caduceus oura finish <address>`
+with the full redirect address from their browser. `caduceus_capture op=sync source=oura` syncs just Oura.
+
+Oura series metrics are `readiness_score`, `sleep_score`, `activity_score`, `temperature_deviation`,
+`hrv_rmssd_sleep`, `lowest_heart_rate_sleep`, `average_heart_rate_sleep`, `breath_rate_sleep`, `spo2_sleep`,
+`breathing_disturbance_index`, `stress_high_minutes`, `recovery_high_minutes`, `resilience_level`,
+`cardiovascular_age` and `vo2max_oura`. Oura also contributes to `sleep_hours`, `steps` and `active_energy`.
 
 ## Which tool for what
 
@@ -53,6 +66,7 @@ Health Auto Export data answers the same trend questions as Apple Health data. I
 | Top findings, or what is imported | `caduceus_genome op=summary`; `op=filter` with `min_magnitude`, `repute` or `topic` |
 | Rebuild the variant report | `caduceus_genome op=report` (returns a local file link) |
 | Weight, steps, sleep or heart rate over time | `caduceus_trend op=series metric=…`; `op=metrics` lists them |
+| Oura daily scores and what drove them | `caduceus_trend op=scores from=… to=…`, up to 31 days |
 | Muscle, protein or waist on a weight-loss medicine | `caduceus_trend op=compare metric=lean_mass drug=…`, then `metric=weight`, `metric=protein` and `metric=waist` |
 | Before and after a medication | `caduceus_trend op=compare metric=… drug=…` (uses the recorded start date; the after window runs to the latest data, up to a year, unless you pass `after_days`) |
 | A lab over time (HbA1c, LDL …) | `caduceus_trend op=labs lab=…` |

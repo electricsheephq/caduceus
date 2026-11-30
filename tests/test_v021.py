@@ -189,7 +189,7 @@ def test_series_rebuilds_missing_lean_mass_from_stored_samples(call, aged_rollup
         result = call("caduceus_trend", op="series", metric="lean_mass", bucket="day")
         assert len(result["points"]) == 21 and result["points"][0]["value"] == 60
         assert "rebuilding" not in result
-        assert {r[0] for r in aged_rollups.execute("SELECT calc_version FROM daily_rollup")} == {trends.CALC_VERSION}
+        assert {r[0] for r in aged_rollups.execute("SELECT calc_version FROM daily_rollup")} == {trends._version()}
     finally:
         assert call.ops.jobs.join("rollup-rebuild", 5)
 
@@ -211,11 +211,11 @@ def slow_rebuild(aged_rollups, monkeypatch, call):
     entered, release = threading.Event(), threading.Event()
     scan = call.trends._rollup_rows
 
-    def slow(samples):  # the rebuild's scan, outside the writer lock
+    def slow(samples, preference):  # the rebuild's scan, outside the writer lock
         entered.set()
         if not release.wait(10):
             raise TimeoutError("synthetic rebuild was not released")
-        return scan(samples)
+        return scan(samples, preference)
 
     monkeypatch.setattr(call.trends, "_rollup_rows", slow)
     monkeypatch.setattr(call.ops, "ROLLUP_WAIT_S", 0.2)
@@ -263,7 +263,7 @@ def test_rollups_stale_with_old_current_and_missing_rollups(samples):
         samples.execute("INSERT INTO daily_rollup VALUES ('weight','2026-09-01',100,1,'[]','trend/1')")
     assert trends.rollups_stale(samples)
     with write_txn(samples):
-        samples.execute("UPDATE daily_rollup SET calc_version=?", (trends.CALC_VERSION,))
+        samples.execute("UPDATE daily_rollup SET calc_version=?", (trends._version(),))
     assert not trends.rollups_stale(samples)
     with write_txn(samples):
         samples.execute("DELETE FROM daily_rollup")
@@ -292,7 +292,7 @@ def test_brief_warns_while_rollups_are_rebuilding(call, slow_rebuild):
 def test_failed_rebuild_keeps_stored_rollups_and_waits_before_retrying(call, aged_rollups, monkeypatch):
     attempts = []
 
-    def failed(samples):
+    def failed(samples, preference):
         attempts.append(True)
         raise OSError("synthetic rebuild failure")
 
@@ -390,14 +390,14 @@ def test_requests_carry_on_while_the_rebuild_scans(call, slow_rebuild):
 def test_rebuild_rescans_outside_the_lock_when_samples_arrive(call, aged_rollups, monkeypatch):
     scan, scans, blocked = call.trends._rollup_rows, [], []
 
-    def scan_then_import(samples):
+    def scan_then_import(samples, preference):
         if scans:  # the second scan must not hold the writer lock either: a request finishes meanwhile
             done = []
             worker = threading.Thread(target=lambda: done.append(call.command("imports")))
             worker.start()
             worker.join(3)
             blocked.append(not done)
-        rows = scan(samples)
+        rows = scan(samples, preference)
         scans.append(len(rows[0]))
         if len(scans) == 1:  # an import adds a sample after the first scan, before the swap
             with write_txn(aged_rollups):
@@ -418,8 +418,8 @@ def test_rebuild_rescans_outside_the_lock_when_samples_arrive(call, aged_rollups
 def test_rebuild_drops_its_scan_when_an_import_rebuilt_meanwhile(call, aged_rollups, monkeypatch):
     scan, scans = call.trends._rollup_rows, []
 
-    def scan_then_import(samples):
-        rows = scan(samples)
+    def scan_then_import(samples, preference):
+        rows = scan(samples, preference)
         scans.append(rows)
         if len(scans) == 1:  # an import adds a sample and builds the rollups itself before the swap
             with write_txn(aged_rollups):

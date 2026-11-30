@@ -2,6 +2,13 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.5.0
+
+- **Conduit sync.** Read daily health metrics, sleep nights and workouts already in this Hermes profile into the local vault.
+- **Oura Ring sync.** Connect Oura to store daily health and sleep data in your local vault. Ask for trends or the scores and contributors for a date range.
+- **Health sync.** The existing daily blueprint uses Conduit when available, or Health Auto Export otherwise, and includes Oura when connected. You can choose which sources it reads.
+- **Provider preference.** Daily trends pick the best available provider for each metric. Change the order in `source_preference`.
+
 ## 0.4.4 — 2026-11-30
 
 ### Changed

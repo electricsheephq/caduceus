@@ -58,10 +58,10 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
     with write_txn(conn):
         # A virtual source has many successful syncs; file imports still succeed only once per parser version.
         index_sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='import_run_once'").fetchone()
-        if index_sql and "hae_sync" not in index_sql[0]:
+        if index_sql and "oura_sync" not in index_sql[0]:
             conn.execute("DROP INDEX import_run_once")
             conn.execute("CREATE UNIQUE INDEX import_run_once ON import_run(source_id,parser,parser_version) "
-                         "WHERE status='succeeded' AND parser <> 'hae_sync'")
+                         "WHERE status='succeeded' AND parser NOT IN ('hae_sync', 'conduit_sync', 'oura_sync')")
         if "comparison_json" not in {row[1] for row in conn.execute("PRAGMA table_info(callset)")}:
             conn.execute("ALTER TABLE callset ADD COLUMN comparison_json TEXT NOT NULL DEFAULT '[]'")
         if "recorded" not in {row[1] for row in conn.execute("PRAGMA table_info(condition)")}:

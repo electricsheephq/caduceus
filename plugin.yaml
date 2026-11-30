@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.4.4"
+version: "0.5.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -11,7 +11,10 @@ description: >-
   create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
   and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
   like any message;
-  no telemetry. Includes a report-a-problem skill: the agent drafts a bug report, asks you to
+  no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+  Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
+  (api.ouraring.com) and stores the replies in your vault on this machine. It sends your client credentials only to Oura's token endpoint.
+  Includes a report-a-problem skill: the agent drafts a bug report, asks you to
   check it holds no health data, and files it to this repository with `gh` only after you
   approve the draft.
 author: Electric Sheep
@@ -32,6 +35,56 @@ config_schema:
     default: 90
     label: "Health Auto Export first sync (days)"
     description: "How many days the first sync reads. Later syncs start two days before the last synced day."
+  conduit_backfill_days:
+    type: int
+    default: 365
+    label: "Conduit first sync (days)"
+    description: "How many days the first Conduit sync reads, from 1 to 3650. Later syncs start two days before the last synced day."
+  oura_client_id:
+    type: str
+    default: ""
+    label: "Oura client ID"
+    description: "The client ID from your Oura developer app. Leave blank to use OURA_CLIENT_ID from the environment or macOS Keychain."
+  oura_keychain_service:
+    type: str
+    default: "OURA_CLIENT_SECRET"
+    label: "Oura Keychain service"
+    description: "The macOS Keychain service for the Oura client secret when OURA_CLIENT_SECRET is absent from the environment."
+  oura_authorize_url:
+    type: str
+    default: "https://cloud.ouraring.com/oauth/authorize"
+    label: "Oura consent URL"
+    description: "The HTTPS page that opens when you connect Oura."
+  oura_token_url:
+    type: str
+    default: "https://api.ouraring.com/oauth/token"
+    label: "Oura token URL"
+    description: "The HTTPS Oura endpoint that exchanges and refreshes tokens."
+  oura_redirect_uri:
+    type: str
+    default: "http://localhost:8765/callback"
+    label: "Oura redirect URI"
+    description: "The loopback redirect URI registered with your Oura developer app."
+  oura_scopes:
+    type: list
+    default: [daily, heartrate, workout, spo2, heart_health, stress]
+    label: "Oura permissions"
+    description: "The list of Oura scopes Caduceus asks you to approve."
+  oura_backfill_days:
+    type: int
+    default: 365
+    label: "Oura first sync (days)"
+    description: "How many days the first Oura sync reads, from 1 to 3650. Later syncs start two days before the last synced day."
+  sync_sources:
+    type: list
+    default: ["auto"]
+    label: "Health sync sources"
+    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export, and adds Oura when connected. List conduit, hae or oura to choose sources."
+  source_preference:
+    type: list
+    default: []
+    label: "Trend source preference"
+    description: "One ranking per metric, for example steps:conduit,apple,hae. Caduceus uses the highest-ranked provider with data each day."
   privacy_level:
     type: str
     default: "open"

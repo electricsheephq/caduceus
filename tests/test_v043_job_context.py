@@ -27,12 +27,12 @@ def test_job_sees_the_callers_profile(monkeypatch, tmp_path):
     monkeypatch.delenv("CADUCEUS_DATA_DIR", raising=False)
     default_home, profile_home = tmp_path / "default", tmp_path / "profiles" / "perso"
     _install_fake_storage(monkeypatch, default_home)
-    token = _PROFILE.set(str(profile_home))
+    profile_override = _PROFILE.set(str(profile_home))
     try:
         assert paths.data_dir() == profile_home / "plugin-data" / "caduceus"
         outcome = jobs.submit("test-job-context", lambda: str(paths.data_dir()), wait_s=10)
     finally:
-        _PROFILE.reset(token)
+        _PROFILE.reset(profile_override)
     assert outcome == {"state": "done", "result": str(profile_home / "plugin-data" / "caduceus")}
 
 

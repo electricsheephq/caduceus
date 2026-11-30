@@ -25,9 +25,11 @@ from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
                           hidden_sensitive, medication_category, text_visible, visible)
+from .health import oura_auth
 from .tools import MEDICATION_RULE, ToolError
 
-_CONFIG_DEFAULTS = {**DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90}
+_CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90,
+                    "conduit_backfill_days": 365, "sync_sources": ["auto"], "source_preference": []}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
@@ -66,6 +68,10 @@ def _cfg(ctx, key, default=None):
 
 def policy_for(ctx) -> Policy:
     return Policy.from_settings(lambda key, default: _cfg(ctx, key, default))
+
+
+def _preference(ctx):
+    return _need("health.trends", "parse_preference")(_cfg(ctx, "source_preference"))
 
 
 class _Store:
@@ -196,13 +202,15 @@ def _count(conn, sql: str):
 
 # ---------------------------------------------------------------- dispatch
 
-def dispatch(ctx, tool: str, args: dict) -> dict:
+def dispatch(ctx, tool: str, args: dict, *, session_id=None) -> dict:
     handlers = {
         "caduceus_search": search_tool, "caduceus_genome": genome_tool,
         "caduceus_trend": trend_tool, "caduceus_capture": capture_tool,
     }
     if tool not in handlers:
         raise ToolError(f"unknown tool {tool}")
+    if tool == "caduceus_capture" and args.get("op") == "sync":
+        return _sync(ctx, args, session_id)
     return handlers[tool](ctx, args)
 
 
@@ -616,7 +624,7 @@ def _genome_summary(store, policy) -> dict:
 
 # ---------------------------------------------------------------- caduceus_trend
 
-_TREND_OPS = ("metrics", "series", "compare", "labs", "check")
+_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores")
 
 
 def canonical_drug(text) -> str | None:
@@ -678,7 +686,7 @@ def _drug_start(vault, drug: str, policy) -> tuple[date | None, int]:
     raise ToolError(f"no start date recorded for {drug}: record it with caduceus_capture op=medication")
 
 
-def _refresh_rollups(store) -> str | None:
+def _refresh_rollups(store, ctx=None) -> str | None:
     """Start the one-time rebuild when the stored rollups predate this calculation. It runs as a background job, so
     erase waits for it; its scan holds no writer lock, so other requests carry on and reads see the old rollups until
     the swap. Returns a note while it runs, or when it failed and waits before trying again."""
@@ -689,9 +697,10 @@ def _refresh_rollups(store) -> str | None:
     try:
         stale = _need("health.trends", "rollups_stale")
         rebuild = _need("health.trends", "rebuild_rollups")
+        preference, _ = _preference(ctx)
     except ToolError:  # no trends lane: nothing to rebuild (the brief leaves its trends out)
         return None
-    if not stale(store.samples):
+    if not stale(store.samples, preference):
         return None
     if _rebuild_failed_at is not None and time.monotonic() - _rebuild_failed_at < REBUILD_RETRY_S:
         return _REBUILD_FAILED  # the stored rollups stay in use; no rescan on every call
@@ -701,8 +710,8 @@ def _refresh_rollups(store) -> str | None:
         try:
             samples = open_samples()
             try:
-                if stale(samples):  # another call's rebuild may have finished first
-                    rebuild(samples)
+                if stale(samples, preference):  # another call's rebuild may have finished first
+                    rebuild(samples, preference)
             finally:
                 samples.close()
         except Exception:
@@ -733,7 +742,7 @@ def trend_tool(ctx, args: dict) -> dict:
             withheld = result.pop("withheld", 0)
             note = None
             if allowed(policy, Category.WELLNESS):
-                note = _refresh_rollups(store)
+                note = _refresh_rollups(store, ctx)
                 result["metrics"] = _lane(_need("health.trends", "metrics"), store.samples)
             else:
                 result["metrics"] = []
@@ -743,7 +752,13 @@ def trend_tool(ctx, args: dict) -> dict:
             return {**result, **_withheld(withheld)}
         if not allowed(policy, Category.WELLNESS):
             return _withheld(1)
-        note = _refresh_rollups(store)
+        if op == "scores":
+            end = _date(args.get("to"), "to") or date.today()
+            start = _date(args.get("from"), "from") or end - timedelta(days=30)
+            if not 0 <= (end - start).days < 31:
+                raise ToolError("Give an Oura score date range of at most 31 days, from earliest to latest.")
+            return _need("health.oura", "scores")(store.samples, start, end)
+        note = _refresh_rollups(store, ctx)
         if op == "check":
             return _lane(_need("health.trends", "daily_check"), store.samples)
         metric = str(args.get("metric") or "").strip()
@@ -845,7 +860,7 @@ _IMPORTERS = {
 }
 
 
-def _import(args: dict) -> dict:
+def _import(args: dict, *, ctx=None) -> dict:
     try:
         path = check_user_path(args.get("path"))
     except ValueError as exc:
@@ -857,6 +872,7 @@ def _import(args: dict) -> dict:
                         "an Apple Health export.zip, Health Auto Export JSON or FHIR JSON. Whole-genome VCF files are not supported yet.")
     module, name, dbs = _IMPORTERS[kind]
     importer = _need(module, name)
+    preference = _preference(ctx)[0] if dbs == "both" else None
 
     def run():
         vault = open_vault()
@@ -864,7 +880,7 @@ def _import(args: dict) -> dict:
             if dbs == "both":
                 samples = open_samples()
                 try:
-                    return importer(samples, vault, src).as_dict()
+                    return importer(samples, vault, src, preference=preference).as_dict()
                 finally:
                     samples.close()
             return importer(vault, src).as_dict()
@@ -934,40 +950,42 @@ def _replay() -> dict:
     return running()
 
 
+def _backfill_days(ctx, source) -> int:
+    key = f"{source}_backfill_days"
+    value = _cfg(ctx, key)
+    return value if type(value) is int and 1 <= value <= 3650 else _CONFIG_DEFAULTS[key]
+
+
 def _hae_backfill_days(ctx) -> int:
-    value = _cfg(ctx, "hae_backfill_days")
-    return value if not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= 3650 else 90
+    return _backfill_days(ctx, "hae")
 
 
-def _sync(ctx) -> dict:
-    call_mcp = getattr(ctx, "call_mcp", None)
-    if not callable(call_mcp):
-        raise ToolError("This Hermes cannot give plugins MCP access; Health Auto Export sync needs Hermes 0.23.0 or newer.")
+def _hae_server(ctx) -> str:
     server = _cfg(ctx, "hae_mcp_server")
-    if not isinstance(server, str) or not server.strip():
-        server = _CONFIG_DEFAULTS["hae_mcp_server"]
-    backfill = _hae_backfill_days(ctx)
-    sync = _need("health.hae", "sync_hae")
+    return server if isinstance(server, str) and server.strip() else _CONFIG_DEFAULTS["hae_mcp_server"]
 
+
+def _sync_job(parser, prepare_source, sync, label):
     def run():
         with closing(open_vault()) as vault, closing(open_samples()) as samples:
-            return sync(lambda tool, args: call_mcp(server, tool, args, timeout=120), samples, vault,
-                        server=server, backfill_days=backfill, today=date.today()).as_dict()
+            return sync(samples, vault).as_dict()
 
     with jobs.preparing():
         with _Store() as store:
-            src = sources.virtual_source(store.vault, "hae_sync", server,
-                                         f"Health Auto Export (MCP server {server})")
+            src, key = prepare_source(store.vault)
             previous = store.vault.execute(
-                "SELECT id,status,errors_json,progress_json FROM import_run WHERE source_id=? AND parser='hae_sync' "
-                "AND status<>'running' ORDER BY id DESC LIMIT 1", (src.id,)).fetchone()
+                "SELECT id,status,errors_json,progress_json FROM import_run WHERE source_id=? AND parser=? "
+                "AND status<>'running' ORDER BY id DESC LIMIT 1", (src.id, parser)).fetchone()
             base = {"file": src.original_name, "kind": src.kind, "source_id": src.id}
             if (previous is not None and previous["status"] in ("failed", "interrupted") and
                     not json.loads(previous["progress_json"] or "{}").get("reported")):
                 errors = json.loads(previous["errors_json"] or "[]")
                 base["previous_sync"] = {"import_run_id": previous["id"], "status": previous["status"],
                                          "error": errors[-1] if errors else None}
-        outcome = jobs.submit("hae-sync:" + server, run, wait_s=IMPORT_WAIT_S)
+        job_key = parser.replace("_", "-")
+        if key is not None:
+            job_key += ":" + key
+        outcome = jobs.submit(job_key, run, wait_s=IMPORT_WAIT_S)
     if outcome["state"] == "done":
         with _Store() as store, write_txn(store.vault):
             store.vault.execute(
@@ -975,10 +993,145 @@ def _sync(ctx) -> dict:
                 (outcome["result"]["run_id"],))
         return {**base, **outcome["result"]}
     if outcome["state"] == "error":
-        raise ToolError("Health Auto Export sync failed")
+        raise ToolError(f"{label} sync failed")
     with _Store() as store:
         run_id = sources.running_run_for(store.vault, src.id)
     return {**base, "status": "busy" if outcome["state"] == "busy" else "running", "import_run_id": run_id}
+
+
+def _sync_hae(ctx, preference, _session_id):
+    call_mcp = getattr(ctx, "call_mcp", None)
+    if not callable(call_mcp):
+        raise ToolError("This Hermes cannot give plugins MCP access; Health Auto Export sync needs Hermes 0.23.0 or newer.")
+    server = _hae_server(ctx)
+    backfill = _hae_backfill_days(ctx)
+    sync = _need("health.hae", "sync_hae")
+
+    def prepare(vault):
+        return sources.virtual_source(vault, "hae_sync", server, f"Health Auto Export (MCP server {server})"), server
+
+    def run(samples, vault):
+        return sync(lambda tool, args: call_mcp(server, tool, args, timeout=120), samples, vault,
+                    server=server, backfill_days=backfill, today=date.today(), preference=preference)
+
+    return _sync_job("hae_sync", prepare, run, "Health Auto Export")
+
+
+_OVERVIEW_UNSET = object()
+
+
+def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
+    from .health import conduit
+
+    if not conduit.conduit_available():
+        raise ToolError(conduit.MISSING)
+    backfill = _backfill_days(ctx, "conduit")
+    today = date.today()
+    if overview is _OVERVIEW_UNSET:
+        overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+    devices = conduit.devices_for(overview)
+
+    def call(args):
+        if args["action"] == "overview":
+            return overview
+        return conduit.dispatch_conduit(args, session_id=session_id)
+
+    def sync_device(device_id, label):
+        def run(samples, vault):
+            return conduit.sync_conduit(call, samples, vault, backfill_days=backfill, today=today,
+                                        preference=preference, device_id=device_id)
+
+        return _sync_job(conduit.PARSER, lambda vault: conduit.source_for(vault, device_id, label), run, "Conduit")
+
+    if not devices:
+        # Explicit Conduit still records the tool's error without a device-specific watermark.
+        return {"conduit": sync_device("", "Conduit")}
+    results = {}
+    for device, label in devices:
+        key = "conduit" if len(devices) == 1 else "conduit" + label.removeprefix("Conduit")
+        try:
+            results[key] = sync_device(device["id"], label)
+        except ToolError as exc:
+            if len(devices) == 1:
+                raise
+            results[key] = {"status": "failed", "error": str(exc)}
+    return results
+
+
+def _sync_oura(ctx, preference, _session_id):
+    from .health import oura
+
+    status = oura_auth.status()
+    if not status["connected"]:
+        raise ToolError(oura_auth.CONNECT_FIRST)
+    if status["needs_reconnect"]:
+        raise ToolError(oura_auth.RECONNECT)
+    backfill = _backfill_days(ctx, "oura")
+
+    def run(samples, vault):
+        client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
+        return oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
+                              preference=preference, scopes=status["scopes"])
+
+    return _sync_job(oura.PARSER, lambda vault: (oura.source_for(vault), None), run, "Oura")
+
+
+def _sync_sources(ctx) -> list:
+    configured = _cfg(ctx, "sync_sources")
+    return configured if isinstance(configured, list) else _CONFIG_DEFAULTS["sync_sources"]
+
+
+def _sync(ctx, args, session_id=None) -> dict:
+    from .health import conduit
+
+    syncers = {"hae": _sync_hae, "conduit": _sync_conduit, "oura": _sync_oura}
+    source = args.get("source", "all")
+    explicit = source != "all"
+    if explicit and source not in tuple(syncers):
+        raise ToolError("source must be one of hae, conduit, oura or all")
+    preference, warnings = _preference(ctx)
+    names = []
+    overview = _OVERVIEW_UNSET
+    for name in ([source] if explicit else _sync_sources(ctx)):
+        candidates = [name]
+        if name == "auto":
+            if overview is _OVERVIEW_UNSET:
+                overview = (conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+                            if conduit.conduit_available() else None)
+            candidates = ["conduit" if conduit.devices_for(overview) else "hae"]
+            if oura_auth.status()["connected"]:
+                candidates.append("oura")
+        for candidate in candidates:
+            if candidate not in tuple(syncers):
+                warnings.append("Unknown health source in sync_sources: unknown")
+            elif candidate not in names:
+                names.append(candidate)
+    if not names:
+        return {"status": "failed", "error": "No health source to sync. Check sync_sources in the Caduceus config.",
+                "warnings": warnings}
+    results = {}
+    for name in names:
+        try:
+            if name == "conduit":
+                results.update(_sync_conduit(ctx, preference, session_id, overview))
+            else:
+                results[name] = syncers[name](ctx, preference, session_id)
+        except ToolError as exc:
+            if explicit:
+                raise
+            results[name] = {"status": "failed", "error": str(exc)}
+    if len(results) == 1:
+        result = next(iter(results.values()))
+    else:
+        statuses = {"failed": 2, "running": 1, "busy": 1, "succeeded": 0}
+        states = [r["status"] if r["status"] in statuses else "failed" for r in results.values()]
+        result = {"status": max(states, key=statuses.get), "sources": results}
+        previous = next((r["previous_sync"] for r in results.values() if "previous_sync" in r), None)
+        if previous is not None:
+            result["previous_sync"] = previous
+    if warnings:
+        result.setdefault("warnings", []).extend(warnings)
+    return result
 
 
 # ---------------------------------------------------------------- caduceus_capture: records
@@ -1243,11 +1396,21 @@ def _watch_run(ctx, args: dict) -> dict:
 
 # ---------------------------------------------------------------- caduceus_capture: settings and the rest
 
+def _oura_status(vault):
+    row = vault.execute(
+        "SELECT status, COALESCE(finished_at,started_at) AS date FROM import_run WHERE parser='oura_sync' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    return {**oura_auth.status(), "last_sync": dict(row) if row else None}
+
+
 def _settings(ctx) -> dict:
+    from .health.conduit import conduit_available
+
     policy = policy_for(ctx)
     with _Store() as store:
         v = store.vault
         clinical_replay = _need("health.replay", "settings")(v)
+        oura = _oura_status(v)
         counts = {
             "files": _count(v, "SELECT count(*) FROM source_artifact"),
             "dna_callsets": _count(v, "SELECT count(*) FROM callset"),
@@ -1262,6 +1425,9 @@ def _settings(ctx) -> dict:
     return {**policy.describe(), "research_watch": _cfg(ctx, "research_watch", True),
             "research_topics": _cfg(ctx, "research_topics", []), "vault_hint": _cfg(ctx, "vault_hint", True),
             "data_dir": str(data_dir()), "counts": counts, "clinical_replay": clinical_replay,
+            "health_sources": {"conduit": {"available": conduit_available()}, "oura": oura,
+                               "hae": {"server": _hae_server(ctx)},
+                               "sync_sources": _sync_sources(ctx), "source_preference": _preference(ctx)[0]},
             "note": ("The vault stays on this machine; tools return only slices of it. Only the user can change "
                      "privacy settings, with /caduceus privacy, hide, show, unlock or lock.")}
 
@@ -1279,9 +1445,9 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "replay":
         return _replay()
     if op == "import":
-        return _import(args)
+        return _import(args, ctx=ctx)
     if op == "sync":
-        return _sync(ctx)
+        return _sync(ctx, args)
     if op == "medication":
         return _medication(ctx, args)
     if op == "journal":
@@ -1297,7 +1463,7 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "brief":
         policy = policy_for(ctx)
         with _Store() as store:
-            note = _refresh_rollups(store) if allowed(policy, Category.WELLNESS) else None
+            note = _refresh_rollups(store, ctx) if allowed(policy, Category.WELLNESS) else None
             path = _need("brief", "write_brief")(store.vault, store.samples, reports_dir(), policy=policy,
                                                 specialty=args.get("specialty", "general"),
                                                 questions=args.get("questions", []))
@@ -1321,7 +1487,8 @@ def capture_tool(ctx, args: dict) -> dict:
 # ---------------------------------------------------------------- /caduceus
 
 _HELP = ("/caduceus [status] | privacy [open|standard] | hide <category> | show <category> | unlock <category> | "
-         "lock <category> | imports | demo | erase [confirm] | help.\nCategories: " + ", ".join(c.value for c in Category) + ".\n"
+         "lock <category> | imports | demo | erase [confirm] | oura connect|finish <url>|status|disconnect | help.\n"
+         "Categories: " + ", ".join(c.value for c in Category) + ".\n"
          "Type these in Hermes chat; there is no `hermes caduceus` shell command.\n"
          "Ask your agent to import a file by its path, or to answer questions from your DNA, Apple Health and records.")
 
@@ -1356,12 +1523,12 @@ DEMO_MARKERS = 600_000
 _DEMO_LOCK = threading.Lock()
 
 
-def _demo() -> str:
+def _demo(ctx) -> str:
     with jobs.preparing():  # /caduceus erase refuses until the demo files are written and the import has started
-        return _start_demo()
+        return _start_demo(ctx)
 
 
-def _start_demo() -> str:
+def _start_demo(ctx) -> str:
     from .demo.persona import write_persona
 
     names = ("persona-23andme-v5.zip", "persona-variant-report.zip", "persona-apple-health.zip")
@@ -1400,13 +1567,15 @@ def _start_demo() -> str:
                              for path in files.values()]
             artifacts.sort(key=lambda src: names.index(src.original_name))
 
+    preference = _preference(ctx)[0]
+
     def run():
         with _Store() as store:
             results = []
             for src in artifacts:
                 module, name, dbs = _IMPORTERS[src.kind]
                 importer = _need(module, name)
-                result = (importer(store.samples, store.vault, src) if dbs == "both"
+                result = (importer(store.samples, store.vault, src, preference=preference) if dbs == "both"
                           else importer(store.vault, src))
                 results.append(result.as_dict())
             return results
@@ -1427,7 +1596,7 @@ def _start_demo() -> str:
 _ERASE_FILES = tuple(name + suffix for name in ("vault.db", "samples.db")
                      for suffix in ("-wal", "-shm", "-journal", "-hae-lock", ""))
 _NOTHING_TO_ERASE = "There is nothing to erase: Caduceus has no files on this machine yet."
-_ERASE_DIRS = ("sources", "reports", "demo-files")
+_ERASE_DIRS = ("sources", "reports", "demo-files", "oura")
 
 
 def _erase_targets(root: Path) -> list[Path]:
@@ -1457,7 +1626,7 @@ def _size_text(n: int) -> str:
 def _erase_schedules(ctx) -> str:
     return ("Schedules armed with /blueprint keep running: the next research watch starts a new vault; "
             f"the next Health Auto Export sync imports the last {_hae_backfill_days(ctx)} days again; "
-            "the daily check finds nothing until data returns.")
+            "Oura sync needs a new connection; the daily check finds nothing until data returns.")
 
 
 def _observation_counts_text(counts) -> str:
@@ -1484,7 +1653,7 @@ def _erase_preview(ctx, root: Path) -> str:
                     f"{n['medications']} medications, {n['notes']} notes, {n['research_items']} research items, "
                     "every health sample, the reports and the demo files")
     return (f"This deletes everything Caduceus stored on this machine: {what} ({size} in {root}). "
-            f"Your Caduceus settings stay. {_erase_schedules(ctx)} "
+            f"This also removes your Oura connection. Your Caduceus settings stay. {_erase_schedules(ctx)} "
             "It cannot be undone. To erase it, run: /caduceus erase confirm")
 
 
@@ -1501,6 +1670,7 @@ def _erase(ctx, confirm: bool) -> str:
         with _WATCH_LOCK:  # even an empty vault or a failed delete must discard the old watch result
             _WATCH_PENDING.clear()
         _CLINICAL_REPLAY_FINISHED.clear()  # and a held replay result, which described the erased vault
+        oura_auth.cancel_connect()
         targets = _erase_targets(root)
         if not targets:
             return _NOTHING_TO_ERASE
@@ -1524,13 +1694,48 @@ def _erase(ctx, confirm: bool) -> str:
             f"{_erase_schedules(ctx)}")
 
 
+def _oura_command(ctx, parts):
+    action = parts[0].lower() if parts else "status"
+    if (action not in ("connect", "finish", "status", "disconnect") or
+            len(parts[1:]) != (1 if action == "finish" else 0)):
+        return "Usage: /caduceus oura connect | finish <url> | status | disconnect"
+    try:
+        if action == "connect":
+            link = oura_auth.start_connect(ctx)
+            return (f"{link}\nOpen this link in a browser on this computer and approve access. The page will say "
+                    "when Caduceus is connected. If it doesn't load because Hermes runs on another machine, "
+                    "copy the address and run /caduceus oura finish <address>.")
+        if action == "finish":
+            return oura_auth.finish_connect(parts[1])
+        if action == "disconnect":
+            return oura_auth.delete_token()
+    except oura_auth.OuraAuthError as exc:
+        return str(exc)
+    with _Store() as store:
+        status = _oura_status(store.vault)
+    last = status["last_sync"]
+    last_sync = f"Last sync {last['status']} on {last['date'][:10]}." if last else "No Oura sync yet."
+    if not status["connected"]:
+        return f"{oura_auth.CONNECT_FIRST} {last_sync}"
+    seconds = status["expires_in_s"]
+    expiry = "has expired"
+    if seconds:
+        unit, scale = ("hour", 3600) if seconds >= 3600 else ("minute", 60)
+        amount = max(1, round(seconds / scale))
+        expiry = f"expires in about {amount} {unit if amount == 1 else unit + 's'}"
+    connection = oura_auth.RECONNECT if status["needs_reconnect"] else "Oura is connected."
+    return f"{connection} Scopes: {', '.join(status['scopes']) or 'none recorded'}. The access token {expiry}. {last_sync}"
+
+
 def command(ctx, raw: str) -> str:
     parts = raw.strip().split()
     sub = parts[0].lower() if parts else "status"
+    if sub == "oura":
+        return _oura_command(ctx, parts[1:])
     if sub == "demo":
         if len(parts) != 1:
             return "Usage: /caduceus demo"
-        return _demo()
+        return _demo(ctx)
     if sub == "privacy":
         if len(parts) > 2:
             return "Usage: /caduceus privacy [open|standard]"

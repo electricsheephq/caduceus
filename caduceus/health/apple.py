@@ -201,7 +201,7 @@ def clinical_documents(archive, members, *, cancel=None):
             yield json.loads(raw)
 
 
-def import_apple_health(samples, vault, src, *, cancel=None) -> ImportResult:
+def import_apple_health(samples, vault, src, *, preference=None, cancel=None) -> ImportResult:
     run = sources.begin_import(vault, src, PARSER, PARSER_VERSION)
     if run is None:
         return ImportResult("skipped", source_id=src.id)
@@ -248,7 +248,7 @@ def import_apple_health(samples, vault, src, *, cancel=None) -> ImportResult:
                     _xml(samples, vault, stream, src.id, run.id, counts, cancel, warnings)
             if cancel is not None and cancel.is_set():
                 status = "cancelled"
-            sleep_warnings = recompute_rollups(samples)
+            sleep_warnings = recompute_rollups(samples, preference)
             if sleep_warnings:
                 warnings.extend(sleep_warnings)
                 counts["sleep_nights_clipped"] = len(sleep_warnings)
