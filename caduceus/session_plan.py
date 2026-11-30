@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from . import ops
-from .core.policy import Category, SENSITIVE, allowed, categorize, visible
+from .core.policy import Category, SENSITIVE, allowed, categorize
 
 
 _AREAS = (
@@ -69,8 +69,7 @@ def session_plan(ctx, args):
             if row["marker"]:
                 marker_categories[row["marker"].lower()] = row["category"]
         withheld = 0
-        discovery = ops._need("health.fhir", "clinical_series")(
-            vault, allow=lambda cat: visible(policy, cat or Category.RECORDS, kind="observation"))
+        discovery = ops._need("health.fhir", "clinical_series")(vault, policy=policy)
         withheld += discovery["withheld"]
         clinical = []
         for series in sorted(discovery["clinical_series"], key=lambda s: s["last"] or "", reverse=True):

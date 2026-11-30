@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, urlunsplit
 from ..core import search, sources
 from ..core.contracts import ImportResult
 from ..core.db import write_txn
-from ..core.policy import Category, SENSITIVE, categorize, medication_category
+from ..core.policy import Category, SENSITIVE, categorize, hidden_sensitive, medication_category, text_visible, visible
 
 PARSER = "fhir"
 PARSER_VERSION = "1"
@@ -58,8 +58,8 @@ def _concept(value, *, loinc=False):
 
 
 def _category(concepts, default):
-    text = " ".join(str(text) for concept in concepts for text in
-                    [concept.get("text", ""), *[c.get("display", "") for c in concept.get("coding", [])]])
+    text = "\n".join(str(text) for concept in concepts for text in
+                     [concept.get("text", ""), *[c.get("display", "") for c in concept.get("coding", [])]])
     category = categorize(text=text, default=default)
     if category in SENSITIVE:
         return category
@@ -887,6 +887,18 @@ def _section_text(sections):
     return texts
 
 
+def report_search_body(name, conclusion, narrative):
+    return "\n".join(text for text in (name, conclusion, narrative) if text)
+
+
+def report_privacy_category(name, conclusion, narrative, resource, attachments):
+    conclusion_codes = [_report_concept(c) for c in _read_objects(resource.get("conclusionCode"))]
+    privacy_text = "\n".join([name, conclusion or "", narrative or "", _report_text(resource.get("description")),
+                              *[_concept(c)[2] for c in conclusion_codes],
+                              *[_report_text(a.get("title")) for a in _read_objects(attachments)]])
+    return categorize(text=privacy_text, default=Category.RECORDS)
+
+
 def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     kind = resource["resourceType"]
     when, precision = next((parsed for value in _report_dates(resource)
@@ -912,13 +924,10 @@ def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
         texts.extend(_concept(c)[2] for c in conclusion_codes)
     elif kind == "Composition":
         texts.extend([_report_text(resource.get("title")), *_section_text(resource.get("section"))])
-    narrative = " ".join(t for t in texts if t)
+    narrative = "\n".join(t for t in texts if t)
     category = _category([concept, *conclusion_codes,
                           *[_report_concept(c) for c in _read_objects(resource.get("category"))]], Category.RECORDS)
-    privacy_text = " ".join([name, conclusion, narrative, _report_text(resource.get("description")),
-                             *[_concept(c)[2] for c in conclusion_codes],
-                             *[_report_text(a.get("title")) for a in attachments]])
-    sensitive = categorize(text=privacy_text, default=Category.RECORDS)
+    sensitive = report_privacy_category(name, conclusion, narrative, resource, attachments)
     if sensitive in SENSITIVE:
         category = sensitive
     linked_rows = [*resolver.resolve(resource.get("result"), broad=True),
@@ -1021,7 +1030,7 @@ def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     if kind == "ImagingStudy":
         resolver.refresh(kind, ref)
     search.index_doc(vault, kind="report", ref=str(ref), title=name,
-                     body=" ".join(t for t in (name, conclusion, narrative) if t), category=category, ts=when)
+                     body=report_search_body(name, conclusion, narrative), category=category, ts=when)
 
 
 def _retract_report(vault, resource, counts, full_url=None, resolver=None):
@@ -1215,6 +1224,17 @@ def _stored_part(document):
     return document
 
 
+def observation_visible(policy, row):
+    """Check the row's category and each displayed text field before using it."""
+    if not visible(policy, row["category"], kind="observation"):
+        return False
+    if not hidden_sensitive(policy):
+        return True
+    document = json.loads(row["raw_json"] or "{}")
+    notes = search._strings(_stored_part(document).get("note"))
+    return text_visible(policy, row["name"], row["value_text"] or "", *notes)
+
+
 def _stored_quantity(document):
     """The quantity a stored row was read from: its own component's, for a row cut from a panel."""
     return _read_quantity(_stored_part(document).get("valueQuantity"))
@@ -1238,11 +1258,12 @@ def observation_query(system, code, name):
     return f"{system}|{code}" if system not in (None, "", LOINC) and code else code or name
 
 
-def clinical_series(vault, *, allow):
+def clinical_series(vault, *, allow=None, policy=None):
     """Discover visible observations before aggregation; no hidden metadata enters a group."""
     groups, withheld = {}, 0
     for row in vault.execute("SELECT * FROM observation ORDER BY effective_at,id"):
-        if not allow(row["category"]):
+        if ((allow is not None and not allow(row["category"]))
+                or (policy is not None and not observation_visible(policy, row))):
             withheld += 1
             continue
         code, system = row["code"], row["code_system"]
@@ -1300,11 +1321,12 @@ def _reference_ranges(document):
     return result
 
 
-def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False) -> dict:
+def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
+                       policy=None) -> dict:
     """Return one compatible unit per series, with explicit conversions/exclusions.
 
-    With *allow* (a category predicate), hidden results are removed before anything else is computed from them, so
-    units, coverage and unplotted results describe visible results only; ``withheld`` counts the rest."""
+    With *allow* (a category predicate) or *policy*, hidden results are removed before computing units, coverage
+    and unplotted results; ``withheld`` counts the rest."""
     from .trends import _bound, coverage
 
     name = str(name_or_code).strip()
@@ -1322,7 +1344,8 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                                         [*codes, LOINC]) if r["code"] or _normalized_name(r["name"]) == _normalized_name(name)]
     points = []
     for r in rows:
-        if allow is not None and not allow(r["category"]):
+        if ((allow is not None and not allow(r["category"]))
+                or (policy is not None and not observation_visible(policy, r))):
             # Retain only what is needed to count hidden rows within the requested date window.
             points.append({"date": r["effective_at"], "category": r["category"], "_hidden": True})
             continue
@@ -1342,7 +1365,8 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
               (low is None or _bound(p["date"], end=True) >= low) and
               (high is None or _bound(p["date"]) <= high)]
     withheld = 0
-    if allow is not None:
+    filtered = allow is not None or policy is not None
+    if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
     for point in points:
@@ -1392,4 +1416,4 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     return {"name": name, "points": points, "unplotted_points": unplotted, "unit": unit, "other_units": other_units,
             "source_policy": "individual clinical observations; most common unit after known conversions",
             "coverage": coverage([p["date"] for p in points], start, end), "calc_version": "trend/1",
-            **({"withheld": withheld} if allow is not None else {})}
+            **({"withheld": withheld} if filtered else {})}

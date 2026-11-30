@@ -21,12 +21,12 @@ duplicates.
 | `policy.Category`, `policy.Policy`, `policy.allowed(policy, category)`, `policy.categorize(genes=…, text=…, markers=…, default=…)` | Categorize every record you index or store. `markers` applies the fixed categories in `policy.MARKER_CATEGORY` (APOE and the BRCA founder variants), whatever the text says. |
 | `policy.visible(policy, category, *, kind=None)` | What the tools show: the item's own category **and** the base category of its kind (`observation` and `condition` → records, `medication` → medication, `research` → research). Hiding `medication` hides a contraceptive too. |
 | `policy.sensitive_categories(text, *, among=SENSITIVE) -> frozenset[Category]` | Every sensitive category matched by `categorize`'s gene-word and text patterns within `among`. Only those categories' patterns are evaluated. Does not change `categorize`'s first-match result or stored categories. |
-| `policy.text_visible(policy, text) -> bool` | Checks only sensitive categories currently hidden by explicit hides or standard-level locks. With none hidden it returns true without scanning text. |
+| `policy.text_visible(policy, *texts) -> bool` | Checks each field for sensitive categories hidden by explicit hides or standard-level locks. With none hidden it returns true without scanning text. |
 | `search.medication_text(conn, row) -> str` | Medication drug/brand/note plus its indexed body, keyed by `user:<id>` for user rows and `<id>` for imports. The body preserves FHIR `note`/`reasonCode` words absent from the medication row's metadata-only note. Read-only; no index changes. |
 | `policy.medication_category(text)` | The category of one of the user's own medications: sensitive when its text says so or when the drug is prescribed mainly for a sensitive condition (an SSRI, a contraceptive). Never used for gene–drug records, which stay drug-response items. |
 | `contracts.ImportResult`, `contracts.Call`, `contracts.CallState`, `contracts.SourceKind` | Shared types. |
 
-**Free-text privacy on read (#43):** `journal`, `phenotype`, `medication` and clinical `report` items
+**Free-text privacy on read (#43, #50):** `journal`, `phenotype`, `medication` and clinical `report` items
 must also pass `allowed` for **every** category in `sensitive_categories` of their words. Search query,
 browse and fetch check the full search document title and body, never just its snippet. Other readers check
 the stored text: journal text, phenotype trait/text, and report name/conclusion/narrative. Medication readers
@@ -36,9 +36,10 @@ chart markers, trend drug-start dates and research-watch terms/reasons all use t
 Lookup/gene phenotype notes use the same visibility rule; hidden
 captures return only `saved` and a note, without names, text or dates. Hidden read items are counted without
 their details. Brief questions likewise check every named category. Existing marker, linked-report and base-kind
-checks still apply. Annotations, assertions, findings, observations, conditions and research keep their curated
-or coded category checks and are **not** re-scanned. Read-time scans run only patterns for currently hidden
-sensitive categories and do no scanning when none are hidden. Writes and stored single-category selection are unchanged.
+checks still apply. Observations also check the name, free value text and notes separately in search, browse, fetch,
+linked report results, lab discovery, trends, the brief and the session plan. Annotations, assertions, findings,
+conditions and research keep their curated or coded read-time category checks. Read-time scans run only patterns
+for currently hidden sensitive categories and do no scanning when none are hidden.
 
 **Importer error handling:** catch exceptions, call `finish_import(status="failed", errors=[...])`, and return the result. Check
 an optional `cancel: threading.Event` between batches, and finish `cancelled` when it is set.
@@ -129,7 +130,7 @@ def trend(samples, metric, *, start=None, end=None, bucket="week") -> dict
 def compare_windows(samples, metric, *, pivot, before_days=28, after_days=28) -> dict
 def daily_check(samples, *, thresholds=None, today=None) -> dict
 def sleep_morning(moment: datetime) -> date
-def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False) -> dict   # in health/fhir.py
+def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False, policy=None) -> dict
 def trend_svg(points, *, unit, title, markers=()) -> str
 ```
 
@@ -383,20 +384,23 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   under the current policy, including after late imports or category changes. A withheld report contributes
   one count and returns no title, text, date or attachments. Results expose visible observations' ref/title/name/date/category,
   status, code/system, value_num/value_text and unit; imaging exposes visible ImagingStudy ref/title/date,
-  category/status and modality/body-site/count metadata. Each matched row appears once. A hidden linked
-  Observation or ImagingStudy withholds the entire report, and a sensitive linked row's category is the report's
+  category/status and modality/body-site/count metadata. Each matched row appears once. A linked
+  Observation or ImagingStudy blocked by its stored category withholds the entire report, and a sensitive linked row's category is the report's
   category at import when its own is not sensitive. Hidden reports return the usual withheld response without content. No hidden
   linked name or value is returned. The public search tool's kinds enum includes `report`.
   Word checks (0.4.1, 0.4.2): search, browse and fetch also run `text_visible` over the report's status and every key
   and string in the stored `_caduceus.attachments`, whatever its shape (titles, content types, malformed containers),
-  and withhold the whole report when one names a hidden topic. A linked ImagingStudy row is withheld and counted when its name, conclusion,
+  and withhold the whole report when one names a hidden topic. A linked Observation that fails the word check is
+  withheld and counted within an otherwise visible report. A linked ImagingStudy row is withheld and counted when its name, conclusion,
   narrative, status, stored modalities, body sites or series/instance counts name a hidden topic. Each field is passed to
   `text_visible` separately, so one field's last word never hides the next field's topic from a lookbehind exclusion.
   `text_visible(policy, *texts)` (through `sensitive_categories`) tests several readings of each text: the text as
   stored, `plain_text` of it (NFKC, soft hyphen, zero-width space and joiners, word joiner and BOM dropped and, separately, read as spaces; other Cf characters are not handled yet (#50), every
   whitespace run one space) and `plain_text` of each line on its own. A topic counts when any reading names it, so the
-  check is never looser than matching the stored text (0.4.1). `categorize` (import-time) still reads the stored text
-  alone (issue #50).
+  check is never looser than matching the stored text (0.4.1). `categorize` (import-time) reads its supplied text with
+  field boundaries preserved. The vault migration `migration:report_search_fields_v1` joins each report's stored name,
+  conclusion and narrative with newlines and updates its search document and FTS entry in the same transaction. It
+  preserves existing sensitive categories. Older narratives retain the text as stored, including any flattened boundaries.
 - **FHIR import receipts.** `report` counts newly stored report rows. `ignored` remains the total count of
   unsupported resources; `ignored_by_type` splits it by resourceType, retaining only 1-64 ASCII letters,
   otherwise `other`. `observation_by_category` counts newly stored observation rows once per distinct category
@@ -578,7 +582,7 @@ Trend `compare`/`series` add the metric's full stored `data_range` when present,
 pivot uses the latest visible start; matching starts the policy hides add to `withheld`, never their dates.
 
 **Clinical discovery and counts:**
-- `caduceus_trend op=metrics` returns the existing wellness `metrics` plus `clinical_series`, even when wellness is hidden (`metrics: []`, counted in `withheld`). A rollup `rebuilding` note is preserved. Clinical rows pass `visible(policy, category or records, kind="observation")` before grouping; hidden rows add only their count to the top-level `withheld`/`withheld_note`.
+- `caduceus_trend op=metrics` returns the existing wellness `metrics` plus `clinical_series`, even when wellness is hidden (`metrics: []`, counted in `withheld`). A rollup `rebuilding` note is preserved. Clinical rows pass the category and word checks before grouping; hidden rows add only their count to the top-level `withheld`/`withheld_note`.
 - Clinical entries group coded rows by `(code_system, code)`, merging LOINC and systemless (null/empty system) rows with the same code into one bare-code series, and uncoded rows by lowercased, whitespace-collapsed name. A merged entry reports LOINC as `code_system` when any visible row explicitly uses it; its name still comes from the newest visible row. Fields: newest `name`, `code`, `code_system`, sorted distinct non-null `units`, row `count`, numeric row `numeric`, stored dates `first`/`last`, distinct `sources`, `fhir_categories`, and `query`. Entries sort by name, capped at 300 with `clinical_series_truncated` counting omitted series.
 - Use `query` with `op=labs lab=<query>`: a LOINC or systemless code, the uncoded name, or `system|code` for another code system. `observation_series` accepts `system|code` as an exact system/code match. If there are no such stored rows, it tries the whole string as an uncoded name (including names containing `|`); a hidden or out-of-window coded match does not trigger this fallback. It normalizes whitespace when matching uncoded names and includes the literal query alongside any alias codes. Lab-name fallback uses the same bare-code versus system-qualified query rule as discovery. Clinical vital signs never enter sample rollups.
 - `op=settings counts` includes `observations` (all rows), `lab_results` (FHIR `laboratory`), `vital_signs` (FHIR `vital-signs`), `observations_by_category`, and `other_observations` (neither laboratory nor vital signs). Each row counts once overall and once per distinct FHIR category. Categories come from stored `category[].coding[].code`, preferring the standard observation-category system per concept. Only `social-history`, `vital-signs`, `imaging`, `laboratory`, `procedure`, `survey`, `exam`, `therapy` and `activity` are returned literally; every other code becomes `other`, and absent readable codes count as `unspecified`. This applies both to settings counts and clinical-series category lists, so aggregate counts never expose a hidden row's local category code. These are totals, independent of visibility. Status and erase preview say "N observations (L lab results, V vital signs, O other)"; overlapping categories do not double-subtract from other.

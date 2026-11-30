@@ -200,14 +200,19 @@ def sensitive_categories(text: str, *, among: Iterable[Category] = SENSITIVE) ->
                      if cat in selected and any(pattern.search(reading) for reading in readings))
 
 
+def hidden_sensitive(policy: Policy) -> frozenset[Category]:
+    hidden = SENSITIVE & policy.hidden
+    if policy.level != "open":
+        hidden |= SENSITIVE - policy.unlocked
+    return hidden
+
+
 def text_visible(policy: Policy, *texts: str) -> bool:
     """Check only hidden sensitive topics; when none are hidden, do not scan the text.
 
     Each argument is checked on its own, so one field's last word never reaches into the next field.
     """
-    hidden = SENSITIVE & policy.hidden
-    if policy.level != "open":
-        hidden |= SENSITIVE - policy.unlocked
+    hidden = hidden_sensitive(policy)
     return not hidden or not any(sensitive_categories(text, among=hidden) for text in texts)
 
 

@@ -10,7 +10,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 
-from .policy import Category, Policy, text_visible, visible
+from .policy import Category, Policy, hidden_sensitive, text_visible, visible
 
 _TOKEN = re.compile(r"[\w][\w.'*-]*", re.UNICODE)
 KINDS = ("annotation", "assertion", "research", "observation", "condition", "medication", "report", "journal", "finding", "pgx", "phenotype")
@@ -38,14 +38,21 @@ def _visible(conn, policy, row, resolver):
     kind = row["kind"]
     if not visible(policy, row["category"], kind="observation" if kind == "report" else kind):
         return False
+    if kind == "observation" and hidden_sensitive(policy):
+        from ..health.fhir import observation_visible
+
+        observation = conn.execute("SELECT name,value_text,raw_json,category FROM observation WHERE id=?",
+                                   (row["ref"],)).fetchone()
+        # Standalone index documents have no stored observation fields to recheck.
+        return observation is None or observation_visible(policy, observation)
     if kind in {"journal", "phenotype", "medication", "report"} and not text_visible(
-            policy, f"{row['title']} {row['body']}"):
+            policy, f"{row['title']}\n{row['body']}"):
         return False
     if kind != "report":
         return True
-    report = conn.execute("SELECT status, json_extract(raw_json,'$._caduceus') AS metadata FROM clinical_report WHERE id=?",
+    report = conn.execute("SELECT category,status,json_extract(raw_json,'$._caduceus') AS metadata FROM clinical_report WHERE id=?",
                           (row["ref"],)).fetchone()
-    if report is None:
+    if report is None or not visible(policy, report["category"], kind="observation"):
         return False
     metadata = json.loads(report["metadata"] or "{}")
     # Fetch returns the report's status and its stored attachment metadata whole, and none of those is in the search
@@ -87,7 +94,7 @@ def medication_text(conn, row) -> str:
     """All stored medication words, including FHIR note/reason text kept only in the index."""
     ref = f"user:{row['id']}" if row["source"] == "user" else str(row["id"])
     doc = conn.execute("SELECT body FROM search_doc WHERE kind='medication' AND ref=?", (ref,)).fetchone()
-    return " ".join([*(row[key] or "" for key in ("drug", "brand", "note")), doc["body"] if doc else ""])
+    return "\n".join([*(row[key] or "" for key in ("drug", "brand", "note")), doc["body"] if doc else ""])
 
 
 def _query(conn, match: str, kinds, limit: int):
@@ -187,17 +194,20 @@ def _browse(conn: sqlite3.Connection, *, policy: Policy, kinds, limit: int = 8, 
 
 
 def _linked_rows(conn, references, *, source_ids, full_url, resource_type, policy, resolver):
+    from ..health.fhir import observation_visible
 
     results, withheld = [], 0
     linked = resolver.resolve(references, source_ids=source_ids, full_url=full_url, resource_type=resource_type)
     table = {"Observation": "observation", "ImagingStudy": "clinical_report"}[resource_type]
     rows = [conn.execute(f"SELECT * FROM {table} WHERE id=?", (row["id"],)).fetchone() for row in linked]
     for row in sorted((row for row in rows if row is not None), key=lambda row: (row["effective_at"] or "", row["id"])):
-        document = json.loads(row["raw_json"] or "{}")
         kind = "observation" if resource_type == "Observation" else "report"
-        if not visible(policy, row["category"], kind="observation"):
+        shown = (observation_visible(policy, row) if kind == "observation"
+                 else visible(policy, row["category"], kind="observation"))
+        if not shown:
             withheld += 1
             continue
+        document = json.loads(row["raw_json"] or "{}")
         # Imaging rows also return their stored status, modalities, body sites and counts: check every word in those.
         meta = document.get("_caduceus", {})
         if kind == "report" and not text_visible(

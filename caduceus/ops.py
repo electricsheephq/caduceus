@@ -340,7 +340,7 @@ def _phenotype_visible(vault, policy, row, *, categories=None):
     # The stored category is the marker's when it is sensitive; every topic named in the note's own words
     # is checked here too, and the marker itself must still be visible.
     return (visible(policy, row["category"], kind="phenotype")
-            and text_visible(policy, f"{row['trait'] or ''} {row['text'] or ''}")
+            and text_visible(policy, row["trait"] or "", row["text"] or "")
             and all(_marker_visible(vault, policy, marker, categories=categories)
                     for marker in _phenotype_markers(vault, row["marker"])))
 
@@ -729,8 +729,7 @@ def trend_tool(ctx, args: dict) -> dict:
             return lab_series(store.vault, lab, policy, start=_date(args.get("start"), "start"),
                               end=_date(args.get("end"), "end"))
         if op == "metrics":
-            result = _lane(_need("health.fhir", "clinical_series"), store.vault,
-                           allow=lambda category: visible(policy, category or Category.RECORDS, kind="observation"))
+            result = _lane(_need("health.fhir", "clinical_series"), store.vault, policy=policy)
             withheld = result.pop("withheld", 0)
             note = None
             if allowed(policy, Category.WELLNESS):
@@ -814,11 +813,8 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
     """A lab result over time, with points the policy hides removed and counted (shared with the brief)."""
     series = _need("health.fhir", "observation_series")
 
-    def allow(category):
-        return visible(policy, category or Category.RECORDS, kind="observation")
-
     extra = {"include_other_units": True} if include_other_units else {}
-    result = _lane(series, vault, lab, start=start, end=end, allow=allow, **extra)
+    result = _lane(series, vault, lab, start=start, end=end, policy=policy, **extra)
     if not result.get("points") and not result.get("withheld") and not _LOINC.match(lab) and "|" not in lab:
         # A word from the lab's own name ("A1c", "creatinine") finds its code; the most common match wins.
         like = "%" + lab.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -826,7 +822,7 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
                             "GROUP BY code_system,code ORDER BY count(*) DESC LIMIT 1", (like,)).fetchone()
         if row:
             query = _need("health.fhir", "observation_query")(row["code_system"], row["code"], lab)
-            result = {**_lane(series, vault, query, start=start, end=end, allow=allow, **extra), "name": lab}
+            result = {**_lane(series, vault, query, start=start, end=end, policy=policy, **extra), "name": lab}
     withheld = int(result.pop("withheld", 0) or 0)
     points = list(result.get("points") or [])
     if withheld and not points and not result.get("unplotted_points"):
@@ -1010,7 +1006,7 @@ def _medication(ctx, args: dict) -> dict:
     if args.get("confirm") is not True:
         return {"needs_confirmation": True, "preview": preview,
                 "instruction": "Show these details to the user. Call again with confirm=true only after they agree."}
-    category = medication_category(" ".join(str(x) for x in (generic, brand, drug_in) if x))
+    category = medication_category("\n".join(str(x) for x in (generic, brand, drug_in) if x))
     now = sources.now_iso()
     with _Store() as store, write_txn(store.vault):
         vault = store.vault
@@ -1052,7 +1048,7 @@ def _medication(ctx, args: dict) -> dict:
                 "note": (f"Recorded. Your privacy settings hide {category.value} items, so this medication and "
                          "anything already stored about it stay out of searches, the brief and this reply until the "
                          "user unlocks it with /caduceus.")}
-    if not medication_visible(policy_for(ctx), category, text=f"{stored_text} {previous_dose or ''}"):
+    if not medication_visible(policy_for(ctx), category, text=f"{stored_text}\n{previous_dose or ''}"):
         return {"saved": True, "note": "Recorded. Your privacy settings hide this medication; only the user can "
                 "change visibility with /caduceus."}
     out = {"recorded": outcome == "recorded", "already_recorded": outcome == "already_recorded",
@@ -1132,7 +1128,7 @@ def _phenotype(ctx, args: dict) -> dict:
         categories = [Category(_marker_category(store.vault, name)) for name in markers]
         category = next((c for c in categories if c in SENSITIVE),
                         categories[0] if categories else Category.TRAIT)
-        sensitive = categorize(text=trait + " " + text)
+        sensitive = categorize(text=trait + "\n" + text)
         if category not in SENSITIVE:
             if sensitive in SENSITIVE:
                 category = sensitive

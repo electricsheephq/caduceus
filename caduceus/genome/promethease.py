@@ -286,9 +286,7 @@ def _genes(record):
     return [str(g) for g in genes] if isinstance(genes, list) else [str(genes)]
 
 
-def _string(value):
-    if value is None:
-        return None
+def _text_parts(value):
     parts = []
     stack = [(iter((value,)), 0)]
     while stack:
@@ -303,7 +301,11 @@ def _string(value):
                 stack.append((iter(node.values() if isinstance(node, dict) else node), depth + 1))
         elif node is not None:
             parts.append(str(node))
-    return " ".join(parts)
+    return parts
+
+
+def _string(value):
+    return None if value is None else " ".join(_text_parts(value))
 
 
 def _marker(record):
@@ -347,7 +349,7 @@ def _body(record):
     keys = ("title", "summary", "genosummary", "genobody", "rstext", "topic", "cond", "med")
     values = [record[k] for k in keys if k in record]
     values.extend(value for key, value in record.items() if key not in keys)
-    return " ".join(_plain(_string(value)) for value in values if value is not None)
+    return "\n".join(_plain(part) for value in values for part in _text_parts(value))
 
 
 def _category(record, text=None):
@@ -386,7 +388,7 @@ def _snapshot_rows(decoded):
         related = by_marker.get(marker, [])
         # Its own text counts too: unknown content in a map must fail closed, not open.
         category = categorize(genes=[g for r, _, _ in related for g in _genes(r)], markers=[marker],
-                              text=" ".join([text for _, text, _ in related] + [_string(info["genotypes"]) or ""]),
+                              text="\n".join([text for _, text, _ in related] + _text_parts(info["genotypes"])),
                               default=Category.PGX if any(cat == Category.PGX for _, _, cat in related) else Category.GENERAL)
         yield (ordinal, "genotype_info", marker, None, None, None, None, None, "[]", category.value, _json(info), None, "")
 
