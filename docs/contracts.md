@@ -302,10 +302,16 @@ scopes=None)` reads the approved collections. A nonempty scope list limits the c
 scopes, the sync tries every collection and skips those that Oura denies.
 The client starts with one refresh allowance per run, and uses it only on a collection's HTTP 401.
 Date windows are 90 days and timestamp windows are seven days. A completely read dated collection advances its
-own cursor to two days before the last day read. A skipped document holds the collection cursor and prevents
-deletion in its window while readable documents are upserted. A sync checks `personal_info` first when it can
-request it. Deletion requires the account ID to match `oura_account_id` in samples settings, which disconnect
-retains and erase removes. The first legacy sync seeds only collections with stored
+own cursor to two days before the last day read. The first backfill window commits the original start with its
+data so an interruption preserves the retry boundary. Future-dated documents are ignored. A skipped document
+holds the cursor and prevents reconciliation from deleting stored documents in its window. A held cursor advances
+only after a complete retry with the recorded account verified on the credential used for the read. Readable
+documents are upserted and derived samples are rebuilt from all retained documents in each read window. A sync checks
+`personal_info` first when it can request it. An account mismatch stops the sync after reading the profile,
+reports failure, and leaves Oura documents, samples, rollups, and cursors untouched. Reconcile deletion requires
+the account ID to match `oura_account_id`. If an existing Oura vault lacks a saved profile and account ID, the first verified account
+sets `oura_account_since` and reconciliation can delete only documents fetched at or after that time.
+Disconnect retains both settings and erase removes them. The first legacy sync seeds only collections with stored
 0.5.x documents from the last successful watermark. Opening samples.db re-derives the new daily metrics, HRV,
 and event day totals from stored documents once, with its marker committed alongside the samples.
 Both migrations are additive and retryable.

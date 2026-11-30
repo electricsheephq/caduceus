@@ -1,8 +1,9 @@
 """Offline regression coverage for Oura v2 collection shapes and vault upgrades."""
 import json
 from contextlib import closing
-from datetime import timedelta
+from datetime import date, timedelta
 from io import BytesIO
+from threading import Event
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -44,7 +45,7 @@ def sleep_with_hrv():
 
 
 def stored_samples(samples):
-    return [tuple(row) for row in samples.execute("SELECT * FROM sample WHERE provider='oura' ORDER BY id")]
+    return [tuple(row)[1:] for row in samples.execute("SELECT * FROM sample WHERE provider='oura' ORDER BY dedupe_key")]
 
 
 @pytest.mark.parametrize("skipped", ["missing-id", "oversized", "not-an-object", "unreadable"])
@@ -77,7 +78,7 @@ def test_skipped_session_preserves_window_until_clean_retry(samples, vault, skip
     assert cursors(samples)["session"] == (tomorrow - timedelta(days=2)).isoformat()
 
 
-def test_oversized_sleep_preserves_intervals_and_hrv(samples, vault):
+def test_oversized_sleep_rebuilds_intervals_and_hrv_from_stored_document(samples, vault):
     profile, original = {"id": "account-a"}, sleep_with_hrv()
     scopes = ["daily", "personal"]
     assert sync(wire_client(personal_info=profile, sleep=[original]), samples, vault, scopes=scopes).status == "succeeded"
@@ -88,10 +89,27 @@ def test_oversized_sleep_preserves_intervals_and_hrv(samples, vault):
     tomorrow = TODAY + timedelta(days=1)
     result = sync(wire_client(personal_info=profile, sleep=[oversized]), samples, vault, scopes=scopes, today=tomorrow)
     assert stored_samples(samples) == before
+    assert result.counts["samples_replaced"] == result.counts["samples"] == len(before)
     assert cursors(samples)["sleep"] == previous["sleep"]
     assert cursors(samples)["daily_sleep"] != previous["daily_sleep"]
     assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
     assert sum("sleep" in warning and "skipped 1 document" in warning for warning in result.warnings) == 1
+
+
+def test_unknown_account_rebuilds_revised_sleep(samples, vault):
+    profile, original = {"id": "account-a"}, sleep_with_hrv()
+    assert sync(wire_client(personal_info=profile, sleep=[original]), samples, vault,
+                scopes=["daily", "personal"]).status == "succeeded"
+    revised = single_sleep(seconds=1800, hrv={"interval": 300, "timestamp": f"{DAY}T05:00:00Z", "items": [38]})
+    result = sync(wire_client(sleep=[revised]), samples, vault, scopes=["daily"])
+    assert result.status == "succeeded"
+    assert "Oura deletions were skipped because the account could not be checked." in result.warnings
+    intervals = samples.execute("SELECT start_utc FROM sample WHERE provider='oura' AND type=?",
+                                (trends.type_id("sleep_hours"),))
+    assert [row[0] for row in intervals] == [f"{DAY}T04:00:00Z"]
+    assert values(samples)["sleep_hours"] == 0.5
+    hrv = samples.execute("SELECT start_utc,value FROM sample WHERE type='oura:hrv_rmssd'")
+    assert [tuple(row) for row in hrv] == [(f"{DAY}T05:00:00Z", 38)]
 
 
 def test_initial_skipped_window_retries_from_original_start(samples, vault):
@@ -100,6 +118,133 @@ def test_initial_skipped_window_retries_from_original_start(samples, vault):
     assert first.counts["documents_skipped"] == 1
     retry = sync(wire_client(personal_info=profile), samples, vault, scopes=scopes, today=TODAY + timedelta(days=1))
     assert retry.status == "succeeded" and retry.counts["since"] == first.counts["since"]
+
+
+def test_mismatched_account_stores_nothing(samples, vault):
+    profile, scopes = {"id": "account-a"}, ["session", "personal"]
+    first = sync(wire_client(personal_info=profile, session=[session("original")]), samples, vault, scopes=scopes)
+    assert first.status == "succeeded"
+    before = samples.total_changes
+    tomorrow = TODAY + timedelta(days=1)
+    other = CollectionClient(personal_info=[{"id": "account-b"}], session=[session("other-account")])
+    result = sync(other, samples, vault, scopes=scopes, today=tomorrow)
+    assert result.status == "failed"
+    assert other.calls == [("personal_info", None, None)]
+    assert samples.total_changes == before
+    assert values(samples) == {"session_minutes": 30, "session_count": 1}
+    assert {row[0] for row in samples.execute("SELECT document_id FROM oura_document")} == {"account-a", "original"}
+    assert result.warnings.count(oura._ACCOUNT_MISMATCH) == 1
+
+    clean = sync(wire_client(personal_info=profile), samples, vault, scopes=scopes, today=tomorrow)
+    assert clean.status == "succeeded"
+    assert [row[0] for row in samples.execute("SELECT document_id FROM oura_document")] == ["account-a"]
+    assert values(samples) == {}
+
+
+@pytest.mark.parametrize(("unverified", "page_failure"),
+                         [("no-scope", False), ("403", False), ("refresh", False), ("no-scope", True)])
+def test_only_verified_retry_advances_held_cursor(samples, vault, unverified, page_failure):
+    profile, scopes = {"id": "account-a"}, ["session", "workout", "personal"]
+    start = "2026-01-24"
+    today = date(2026, 3, 10)
+    event = doc("repaired", day=start, start_datetime=f"{start}T10:00:00Z", end_datetime=f"{start}T10:30:00Z")
+    malformed = {key: value for key, value in event.items() if key != "id"}
+
+    def first_reply(request, **_):
+        url = urlsplit(request.full_url)
+        if url.path.endswith("/personal_info"):
+            return reply(profile)
+        if not url.path.endswith("/session"):
+            return reply({"data": []})
+        if "next_token" in parse_qs(url.query):
+            raise error(400)
+        if page_failure:
+            return reply({"data": [{**event, "detail": "x" * oura.MAX_DOCUMENT}], "next_token": "second-page"})
+        return reply({"data": [malformed]})
+
+    initial = oura.OuraClient(lambda: "synthetic-access", opener=first_reply)
+    first = sync(initial, samples, vault, scopes=scopes, today=today, days=45)
+    assert first.status == ("failed" if page_failure else "succeeded")
+    assert first.counts["documents_skipped"] == 1 and cursors(samples)["session"] == start
+
+    def opener(request, **_):
+        collection = urlsplit(request.full_url).path.rsplit("/", 1)[-1]
+        if collection == "personal_info":
+            if unverified == "403":
+                raise error(403)
+            return reply(profile)
+        if collection == "session" and unverified == "refresh" and request.get_header("Authorization") == "Bearer initial":
+            raise error(401)
+        return reply({"data": []})
+
+    def access(*, rejected=None):
+        return "refreshed" if rejected else "initial"
+
+    tomorrow = today + timedelta(days=1)
+    retry_scopes = scopes[:-1] if unverified == "no-scope" else scopes
+    retry = sync(oura.OuraClient(access, opener=opener), samples, vault, scopes=retry_scopes, today=tomorrow)
+    assert retry.status == "succeeded"
+    assert cursors(samples) == {"session": start, "workout": "2026-03-09"}
+    assert "session" not in retry.counts["collections_read"]
+
+    class DateFilteredClient(CollectionClient):
+        def list(self, collection, first, last):
+            docs = super().list(collection, first, last)
+            return [record for record in docs if first <= record["day"] <= last] if collection == "session" else docs
+
+    owner = DateFilteredClient(personal_info=[profile], session=[event])
+    clean = sync(owner, samples, vault, scopes=scopes, today=tomorrow + timedelta(days=1))
+    assert clean.status == "succeeded" and "session" in clean.counts["collections_read"]
+    assert ("session", "2026-01-23", "2026-03-14") in owner.calls
+    assert values(samples, start) == {"session_minutes": 30, "session_count": 1}
+    assert cursors(samples)["session"] == "2026-03-10"
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+def test_cancelled_first_backfill_retries_from_committed_start(samples, vault, skipped):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    start = "2025-11-30"
+    today = date(2026, 3, 10)
+    event = doc("repaired", day=start, steps=42)
+    sibling = doc("readable", day="2025-12-01", steps=100)
+    cancel = Event()
+    initial = [{key: value for key, value in event.items() if key != "id"}, sibling] if skipped else [sibling]
+
+    class BackfillClient(CollectionClient):
+        def list(self, collection, first, last):
+            docs = super().list(collection, first, last)
+            if collection != "daily_activity":
+                return docs
+            if first != start and self is interrupted:
+                cancel.set()
+            return [record for record in docs if first <= record["day"] < last]
+
+    interrupted = BackfillClient(personal_info=[profile], daily_activity=initial)
+    result = sync(interrupted, samples, vault, days=100, today=today, scopes=scopes, cancel=cancel)
+    assert result.status == "cancelled" and result.counts["documents_skipped"] == int(skipped)
+    assert samples.execute("SELECT 1 FROM oura_document WHERE document_id='readable'").fetchone()
+    assert cursors(samples)["daily_activity"] == start
+
+    owner = BackfillClient(personal_info=[profile], daily_activity=[event, sibling])
+    clean = sync(owner, samples, vault, days=100, today=today + timedelta(days=1), scopes=scopes)
+    assert clean.status == "succeeded" and ("daily_activity", start, "2026-02-28") in owner.calls
+    assert values(samples, start) == {"steps": 42}
+
+
+def test_partial_revised_night_uses_only_the_revised_interval_and_hrv(samples, vault):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    original = single_sleep(seconds=3600, average_hrv=42,
+                            hrv={"interval": 300, "timestamp": f"{DAY}T04:00:00Z", "items": [42]})
+    revised = single_sleep(start=f"{DAY}T06:00:00Z", seconds=3600, average_hrv=66,
+                           hrv={"interval": 300, "timestamp": f"{DAY}T06:00:00Z", "items": [66]})
+    assert sync(wire_client(personal_info=profile, sleep=[original]), samples, vault, scopes=scopes).status == "succeeded"
+    for _ in range(2):
+        result = sync(wire_client(personal_info=profile, sleep=[revised, {}]), samples, vault, scopes=scopes)
+        assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
+        assert [json.loads(row[0]) for row in samples.execute(
+            "SELECT record_json FROM oura_document WHERE collection='sleep'")] == [revised]
+        rollups = values(samples)
+        assert (rollups["sleep_hours"], rollups["hrv_rmssd"], rollups["hrv_rmssd_sleep"]) == (1, 66, 66)
 
 
 @pytest.mark.parametrize("account", ["account-a", "account-b", None, "no-personal-scope"])
@@ -117,18 +262,20 @@ def test_empty_reread_only_deletes_for_the_recorded_account(samples, vault, fake
     client = CollectionClient(personal_info=[{"id": account}] if account != "no-personal-scope" else
                               oura.OuraForbidden())
     result = sync(client, samples, vault, scopes=scopes)
-    assert result.status == "succeeded", result.warnings
+    assert result.status == ("failed" if account == "account-b" else "succeeded"), result.warnings
     event = samples.execute("SELECT record_json FROM oura_document WHERE collection='session'").fetchone()
     if account == "account-a":
         assert event is None
-        assert {"sleep_hours", "hrv_rmssd", "session_minutes", "session_count"}.isdisjoint(values(samples))
+        assert {"sleep_hours", "hrv_rmssd"} <= values(samples).keys()
+        assert {"session_minutes", "session_count"}.isdisjoint(values(samples))
     else:
         assert event is not None and json.loads(event[0]) == original
         assert stored_samples(samples) == before
     if account == "account-b":
         warning = ("This Oura account is not the one the stored data came from; Caduceus kept all stored Oura data. "
-                   "Run /caduceus erase or disconnect first to start over.")
+                   "Run /caduceus erase to start over.")
         assert result.warnings.count(warning) == 1
+        assert all("disconnect" not in entry for entry in result.warnings)
     elif account != "account-a":
         assert sum("deletions were skipped" in warning and "account could not be checked" in warning
                    for warning in result.warnings) == 1
@@ -144,12 +291,13 @@ def test_saved_profile_guards_first_sync_after_upgrade(samples, vault):
     scopes = ["session", "personal"]
     sync(wire_client(personal_info={"id": "account-a"}, session=[session("original")]), samples, vault, scopes=scopes)
     with write_txn(samples):
-        samples.execute("DELETE FROM settings WHERE key='oura_account_id'")
+        samples.execute("DELETE FROM settings WHERE key IN ('oura_account_id','migration:oura_cursors_v060')")
+    before = samples.total_changes
     result = sync(wire_client(personal_info={"id": "account-b"}), samples, vault, scopes=scopes)
-    assert result.status == "succeeded"
+    assert result.status == "failed"
     assert values(samples) == {"session_minutes": 30, "session_count": 1}
     assert any("is not the one" in warning for warning in result.warnings)
-    assert json.loads(samples.execute("SELECT value_json FROM settings WHERE key='oura_account_id'").fetchone()[0]) == "account-a"
+    assert samples.total_changes == before
 
 
 def test_token_refresh_after_account_check_disables_deletion(samples, vault):
@@ -174,14 +322,14 @@ def test_token_refresh_after_account_check_disables_deletion(samples, vault):
     assert sum("deletions were skipped" in warning for warning in result.warnings) == 1
 
 
-def test_unverified_account_keeps_samples_for_missing_metrics(samples, vault):
+def test_unverified_account_clears_metrics_missing_from_revised_document(samples, vault):
     profile = {"id": "account-a"}
     assert sync(wire_client(personal_info=profile, daily_activity=[doc("activity", steps=100)]),
                 samples, vault, scopes=["daily", "personal"]).status == "succeeded"
     updated = doc("activity", score=90)
     result = sync(wire_client(daily_activity=[updated]), samples, vault, scopes=["daily"])
     assert result.status == "succeeded"
-    assert values(samples) == {"steps": 100, "activity_score": 90}
+    assert values(samples) == {"activity_score": 90}
     assert json.loads(samples.execute("SELECT record_json FROM oura_document WHERE collection='daily_activity'")
                       .fetchone()[0]) == updated
 
@@ -349,6 +497,22 @@ def test_empty_tag_reread_removes_tag_from_views(samples, vault, fake_ctx, colle
     assert tags["comparison"]["untagged"] == {"mean": 100, "n": 1}
 
 
+def test_future_dated_tag_does_not_block_reconcile_or_cursor(samples, vault):
+    profile, scopes = {"id": "account-a"}, ["tag", "personal"]
+    original = {"id": "original", "start_day": DAY, "tag_type_code": "tea"}
+    assert sync(wire_client(personal_info=profile, enhanced_tag=[original]), samples, vault,
+                scopes=scopes).status == "succeeded"
+    tomorrow = TODAY + timedelta(days=1)
+    future = {"id": "future", "start_day": (tomorrow + timedelta(days=1)).isoformat(), "tag_type_code": "tea"}
+    result = sync(wire_client(personal_info=profile, enhanced_tag=[future]), samples, vault,
+                  scopes=scopes, today=tomorrow)
+    assert result.status == "succeeded" and result.counts["documents_skipped"] == 0
+    assert result.counts["documents"]["enhanced_tag"] == 0
+    assert not any("skipped" in warning for warning in result.warnings)
+    assert cursors(samples)["enhanced_tag"] == (tomorrow - timedelta(days=2)).isoformat()
+    assert not samples.execute("SELECT 1 FROM oura_document WHERE collection='enhanced_tag'").fetchall()
+
+
 def test_partial_tag_reread_keeps_stored_tag(samples, vault):
     tag = {"id": "stored", "start_day": DAY, "tag_type_code": "tea"}
     profile, scopes = {"id": "account-a"}, ["tag", "personal"]
@@ -504,6 +668,38 @@ def _legacy_events(path, vault, entries):
                 "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?)",
                 ((source.id, collection, document["id"], document["day"], json.dumps(document), DAY)
                  for collection, document in entries))
+
+
+def test_upgrade_without_profile_protects_legacy_workouts(tmp_path, vault):
+    path = tmp_path / "legacy-workouts.db"
+    legacy = doc("old", calories=30)
+    _legacy_events(path, vault, [("workout", legacy)])
+    profile, scopes = {"id": "account-b"}, ["workout", "personal"]
+    query = "SELECT document_id,fetched_at FROM oura_document WHERE collection='workout' ORDER BY document_id"
+
+    with closing(open_samples(path)) as upgraded:
+        for _ in range(2):
+            assert sync(wire_client(personal_info=profile), upgraded, vault, scopes=scopes).status == "succeeded"
+            assert [tuple(row) for row in upgraded.execute(query)] == [("old", DAY)]
+            assert values(upgraded)["workout_calories"] == 30
+
+        assert json.loads(upgraded.execute(
+            "SELECT value_json FROM settings WHERE key='oura_account_id'").fetchone()[0]) == "account-b"
+        baseline = json.loads(upgraded.execute(
+            "SELECT value_json FROM settings WHERE key='oura_account_since'").fetchone()[0])
+        assert DAY < baseline
+
+        current = doc("new", calories=70)
+        assert sync(wire_client(personal_info=profile, workout=[legacy, current]), upgraded, vault,
+                    scopes=scopes).status == "succeeded"
+        new_row, old_row = upgraded.execute(query).fetchall()
+        assert new_row[0] == "new" and new_row[1] >= baseline
+        assert tuple(old_row) == ("old", DAY)
+        assert values(upgraded)["workout_calories"] == 100
+
+        assert sync(wire_client(personal_info=profile), upgraded, vault, scopes=scopes).status == "succeeded"
+        assert [tuple(row) for row in upgraded.execute(query)] == [("old", DAY)]
+        assert values(upgraded)["workout_calories"] == 30
 
 
 def test_upgrade_rederives_year_of_event_totals(tmp_path, vault):

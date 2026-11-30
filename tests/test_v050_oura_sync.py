@@ -115,7 +115,7 @@ def test_reissued_document_replaces_same_day_and_resync_updates_raw_json(samples
     assert second.counts["samples_replaced"] == 3
 
 
-def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(samples, vault):
+def test_sleep_phases_and_fallback_rebuild_from_stored_documents(samples, vault):
     initial = single_sleep(seconds=2400, sleep_phase_5_min="11223444")
     profile, scopes = {"id": "account-a"}, ["daily", "personal"]
     assert sync(CollectionClient(personal_info=[profile], sleep=[initial]), samples, vault, scopes=scopes).status == "succeeded"
@@ -132,7 +132,7 @@ def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(sa
         samples.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
                         "local_day,value_text,dedupe_key) SELECT source_id,'apple',type,'Apple',unit,start_utc,end_utc,"
                         "tz_offset_min,local_day,value_text,'synthetic-apple' FROM sample LIMIT 1")
-    replacement = single_sleep("replacement", start="2024-03-09T22:00:00-07:00", seconds=1800)
+    replacement = single_sleep(start="2024-03-09T22:00:00-07:00", seconds=1800)
 
     def partial(request, **kwargs):
         url = urlsplit(request.full_url)
@@ -147,7 +147,8 @@ def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(sa
     client = oura.OuraClient(lambda: "at-1", opener=partial, sleep=lambda _: None)
     assert sync(client, samples, vault, scopes=scopes).counts["windows_failed"] == 1
     assert [tuple(row) for row in samples.execute(query)] == old
-    assert samples.execute("SELECT count(*) FROM oura_document WHERE document_id='replacement'").fetchone()[0] == 0
+    raw = samples.execute("SELECT record_json FROM oura_document WHERE collection='sleep'").fetchone()[0]
+    assert json.loads(raw) == initial
     assert sync(CollectionClient(personal_info=[profile], sleep=[replacement]), samples, vault,
                 scopes=scopes).status == "succeeded"
     new = [tuple(row) for row in samples.execute(query)]
@@ -155,7 +156,7 @@ def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(sa
                                             "HKCategoryValueSleepAnalysisAsleepUnspecified", DAY)
     assert values(samples)["sleep_hours"] == 0.5
     assert sync(CollectionClient(personal_info=[profile]), samples, vault, scopes=scopes).status == "succeeded"
-    assert not samples.execute(query).fetchall()
+    assert [tuple(row) for row in samples.execute(query)] == new
     assert samples.execute("SELECT count(*) FROM sample WHERE provider='apple'").fetchone()[0] == 1
 
 
