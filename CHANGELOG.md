@@ -2,6 +2,20 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.4.4 — 2026-11-30
+
+### Changed
+- **No disclaimer line in replies.** The agent no longer ends health answers with "this is information, not medical advice". The line is gone from every place that steers a reply:
+  - the vault note added to a chat's first health question;
+  - the `caduceus_genome` and `caduceus_trend` tool descriptions;
+  - the `limits` lists and the `guidance` and `disclaimer` fields in tool results;
+  - the research-watch and daily-check scheduled prompts;
+  - the guide, research, session and setup skills.
+- **Unchanged: the medication-safety rule.** Its wording is the same in each of those places: never suggest starting, stopping or changing a medication or its dose, and for any medication decision say to talk to the prescriber. Medication answers still end with "Talk to your prescriber before changing anything."
+- **Unchanged: the accuracy limits.** These still come with every result: the consumer-chip caveat, each gene–drug entry's own limits and evidence level, and the labels for unconfirmed and ambiguous calls.
+- **Unchanged: documents.** The rebuilt variant report and the doctor brief keep their printed notes, as do the README and the plugin listing.
+- **Already scheduled jobs keep their old prompt.** A research-watch or daily-check schedule you created before 0.4.4 still ends with the old line. To change it, remove the schedule and arm the blueprint again.
+
 ## 0.4.3 — 2026-11-24
 
 ### Fixed

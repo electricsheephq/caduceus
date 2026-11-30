@@ -58,7 +58,7 @@ def session_plan(ctx, args):
     by_key = {a["key"]: a for a in areas}
     by_key["gene_drug"]["ask_current_medications"] = True
     by_key["traits"]["invite"] = "Ask the user to confirm or refute each one."
-    result = {"areas": areas, "limits": [ops.CHIP_LIMITS, ops.LIMITS, "Information with limits, not medical advice."]}
+    result = {"areas": areas, "limits": [ops.CHIP_LIMITS]}
     with ops._Store() as store:
         vault, samples = store.vault, store.samples
         result = {**ops._callset_warning(vault), **result}

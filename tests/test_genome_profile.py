@@ -220,6 +220,9 @@ def test_sensitive_pack_genes_are_filtered_before_aggregation(vault, tmp_path, f
     assert sum(result["gene_drug_profile"]["counts"].values()) == len(pack.entries) - 1
 
 
+DISCLAIMER_043 = "Information with limits, not a diagnosis or a dosing recommendation. " + knowledge.DISCLAIMER
+
+
 @pytest.mark.parametrize("drug,digest", [
     ("Ozempic", "a9422b6217d99c652c865db6fec1c49c4dcf6c51719132e7c6c692c9a74c7363"),
     ("Plavix", "fc4b129e55230619fc391f6252bf9bb544549915631c40e2428f23ec3fa267a4"),
@@ -233,7 +236,13 @@ def test_profile_shares_statuses_without_changing_base_pgx(drug, digest):
     pack = knowledge.load_pack()
     result = knowledge.profile(pack, calls)
     pgx = knowledge.pgx_check(pack, drug, calls)
-    assert hashlib.sha256(json.dumps(pgx, sort_keys=True).encode()).hexdigest() == digest
+    # 0.4.4 dropped the disclaimer sentence from the "disclaimer" fields and changed nothing else:
+    # put the 0.4.3 text back before hashing, so the pinned digests still cover the rest unchanged.
+    assert "not a diagnosis" not in knowledge.DISCLAIMER
+    assert {pgx["disclaimer"], *(e["disclaimer"] for e in pgx["entries"])} == {knowledge.DISCLAIMER}
+    pinned = dict(pgx, disclaimer=DISCLAIMER_043,
+                  entries=[dict(e, disclaimer=DISCLAIMER_043) for e in pgx["entries"]])
+    assert hashlib.sha256(json.dumps(pinned, sort_keys=True).encode()).hexdigest() == digest
     statuses = {"flag": 0, "no_flag": 0, "not_assessed": 0}
     for entry in pack.entries:
         assessed = next(r for r in knowledge.pgx_check(pack, entry["drugs"][0], calls)["entries"]

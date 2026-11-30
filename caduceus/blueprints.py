@@ -24,8 +24,8 @@ BLUEPRINTS = (
             "items, reply with exactly [SILENT]. Otherwise follow the caduceus:caduceus-research skill: for each "
             "new item say in plain words what was found and how it relates to the user's own genotypes or "
             "medications (from the tool result, never guessed), cite title, journal, year and PMID or DOI, and "
-            "state the limits. End with: information, not medical advice; talk to your clinician before "
-            "changing anything."
+            "state the limits. Never suggest starting, stopping or changing a medication or its dose; for any "
+            "medication decision, say to talk to the prescriber. Add no disclaimer line."
         ),
         "slots": [
             _TIME("09:00"),
@@ -47,7 +47,7 @@ BLUEPRINTS = (
         "prompt_template": (
             "Call caduceus_trend with op=check. If it returns no signals, reply with exactly [SILENT]. Otherwise "
             "list each signal in one plain sentence with its numbers, units and dates exactly as the tool gave "
-            "them, add one line on what could explain it, and end with: information, not medical advice."
+            "them and add one line on what could explain it. Add no disclaimer line."
         ),
         "slots": [_TIME("08:30"), _DELIVER],
         "skills": ["caduceus:caduceus-guide"],

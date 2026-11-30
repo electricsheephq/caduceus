@@ -32,6 +32,6 @@ The watch sends only gene, drug and topic words and public marker and article ID
   - **The limits:** say a preprint has not been peer reviewed. Name the study type and population when the item gives them. One study rarely settles anything.
 - **ClinVar changes:** "ClinVar now classifies <variant> as <new> (was <old>), reviewed <date>". Then say whether the user carries it, from the match data only.
 - **Hidden items:** if `withheld` is present, add "Some items are hidden by your privacy settings."
-- **End with:** "This is information, not medical advice. Talk to your clinician before changing anything."
+- **Medications:** never suggest starting, stopping or changing one. If an item bears on a medication the user takes, end with: "Talk to your prescriber before changing anything." Add no disclaimer line.
 
 Keep the digest short enough to read on a phone. Never include their raw genotype list or any data beyond what each item needs.

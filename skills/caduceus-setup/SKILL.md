@@ -103,4 +103,3 @@ Call `caduceus_genome op=summary` and `caduceus_capture op=settings`, then tell 
 - that `caduceus_genome op=report` rebuilds their variant report as a local page;
 - that `caduceus_capture op=brief` writes a one-page health brief with charts to bring to a doctor.
 
-Results are information with limits, not medical advice.

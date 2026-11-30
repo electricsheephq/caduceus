@@ -21,8 +21,7 @@ DERIVED_MARKERS = [
 ]
 DATA = Path(__file__).with_name("data")
 DISCLAIMER = (
-    "Information with limits, not a diagnosis or a dosing recommendation. Chip data do not replace "
-    "clinical pharmacogenetic testing. Do not start, stop, switch or dose a drug from this result; "
+    "Chip data do not replace clinical pharmacogenetic testing. Do not start, stop, switch or dose a drug from this result; "
     "talk to your prescriber."
 )
 

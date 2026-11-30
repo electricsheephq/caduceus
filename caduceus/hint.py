@@ -30,8 +30,8 @@ HINT = (
     "[Caduceus] This user keeps a private health vault on this machine (DNA, Apple Health, health records). "
     "Before answering about their genes, medications, labs or health trends, call the caduceus_* tools (the "
     "caduceus:caduceus-guide skill explains them) and cite what they return; do not answer from general "
-    "knowledge alone. Information with limits, not medical advice: never suggest starting, stopping, switching "
-    "or changing a medication, its form or its dose; for any medication decision, say to talk to the prescriber."
+    "knowledge alone. Never suggest starting, stopping, switching or changing a medication, its form or its dose; "
+    "for any medication decision, say to talk to the prescriber. Add no disclaimer line to replies."
 )
 # How an earlier note is recognised in the history: its opening words, which a user would not type.
 NOTE_ID = HINT[:64]
