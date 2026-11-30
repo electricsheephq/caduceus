@@ -3,6 +3,7 @@ blocked for every test; each test gets its own data directory; real-file checks 
 import importlib.util
 import os
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -85,6 +86,34 @@ def no_network(monkeypatch, request):
         monkeypatch.setattr(socket.socket, attr, refused)
     monkeypatch.setattr(socket, "create_connection", refused)
     monkeypatch.setattr(socket, "getaddrinfo", refused)
+
+
+@pytest.fixture(autouse=True)
+def no_keychain(monkeypatch):
+    for key in tuple(os.environ):
+        if key.startswith("OURA_"):
+            monkeypatch.delenv(key)
+
+    def check(argv):
+        command = argv[0] if isinstance(argv, (list, tuple)) and argv else argv
+        if isinstance(command, (str, bytes, os.PathLike)) and os.fsdecode(command).endswith("security"):
+            raise AssertionError("tests must never read the Keychain")
+
+    def guarded(call):
+        def invoke(*args, **kwargs):
+            check(args[0] if args else kwargs.get("args"))
+            return call(*args, **kwargs)
+
+        return invoke
+
+    class GuardedPopen(subprocess.Popen):
+        def __init__(self, args, *other, **kwargs):
+            check(args)
+            super().__init__(args, *other, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", guarded(subprocess.run))
+    monkeypatch.setattr(subprocess, "check_output", guarded(subprocess.check_output))
+    monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
 
 
 @pytest.fixture(autouse=True)

@@ -26,7 +26,8 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. Includes a report-a-problem skill: the agent drafts a bug report, asks you to
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
 
@@ -37,7 +38,7 @@ The same disclosure appears in the README and the manifest.
 **Storage**
 - Everything lives in the profile's `plugin-data/caduceus/` directory:
   - `vault.db`: genome, records, research and the search index;
-  - `samples.db`: Apple Health samples, from an export or Health Auto Export;
+  - `samples.db`: Apple Health samples, from an export, Conduit or Health Auto Export;
   - `sources/`: one copy of each imported file, by SHA-256, never overwritten;
   - `reports/`: rebuilt variant reports and health briefs;
   - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`.

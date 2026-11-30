@@ -41,6 +41,8 @@ and `no_flag` does not mean normal.
 
 Health Auto Export data answers the same trend questions as Apple Health data. If `caduceus_capture op=sync` returns
 `previous_sync`, tell the user that an earlier sync failed and give its error.
+Conduit supplies daily health metrics, sleep nights and workouts. Use `caduceus_trend op=metrics` to see which trends are ready.
+Use `caduceus_capture op=sync source=conduit` in the main conversation to sync Conduit alone.
 
 ## Which tool for what
 

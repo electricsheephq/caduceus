@@ -141,7 +141,7 @@ plugins:
       mcp_allowlist: [health-auto-export]
 ```
 
-Then call `caduceus_capture op=sync`. `/blueprint caduceus:hae-sync` keeps it current daily and stays silent unless a
+Then call `caduceus_capture op=sync source=hae`. `/blueprint caduceus:hae-sync` uses your configured health sources daily and stays silent unless a
 sync fails, including one that failed in the background after its call returned. The `hae_mcp_server` setting
 defaults to `health-auto-export`. If your server has another name, put that name in the allowlist and set
 `hae_mcp_server` to it too: the allowlist grants access, and the setting picks the server. `hae_backfill_days`
@@ -153,6 +153,21 @@ The sync asks for whole days in the phone's own time zone. If no entry of one ki
 workouts) can be read, the sync fails, says which kind, and the next one reads those days again.
 If a file holds a night's sleep summary and that night's stages from the same source, the summary is used, so the
 night counts once.
+
+### Conduit
+
+Install the `conduit_push` plugin in the same Hermes profile. Turn on Health sharing in the Conduit app on your
+iPhone and let it sync. In the main conversation, ask for `caduceus_capture op=sync source=conduit`. The first sync
+reads 365 days by default (`conduit_backfill_days`). Later syncs start two days before the last synced day.
+Caduceus reads the data already in Hermes, so the phone can be offline during this step.
+
+Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
+settings govern who can read the data. Conduit's subagent restriction applies to the sync call itself.
+
+The Health sync blueprint keeps its `caduceus:hae-sync` key. By default it uses Conduit when available and Health Auto
+Export otherwise. Set `sync_sources: [conduit, hae]` to use both. For each trend metric and day, Caduceus prefers Apple
+Health export data, then Conduit, then Health Auto Export. To change a metric's order, add a `source_preference` entry
+such as `steps:conduit,apple,hae`.
 
 ## Tools
 
@@ -193,7 +208,8 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. Includes a report-a-problem skill: the agent drafts a bug report, asks you to
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
 

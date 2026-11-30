@@ -95,8 +95,9 @@ TOOLS = (
             "Add to or manage the user's Caduceus vault. op=import copies a file into the vault and imports it in "
             "the background: 23andMe or AncestryDNA raw data (.zip or .txt), a Promethease report (.zip), an "
             "Apple Health export.zip (including its clinical records), FHIR JSON, or a Health Auto Export JSON export; pass its absolute path. "
-            "op=sync reads new data from the Health Auto Export app's MCP server once the operator has allowed it "
-            "in Hermes config, and returns counts only. op=status shows import progress. op=medication records a medication start, dose change or stop: show "
+            "op=sync reads new data from Conduit or Health Auto Export (when its MCP server is allowed), and returns "
+            "counts only. Use source to choose one or sync all configured sources. op=status shows import progress. "
+            "op=medication records a medication start, dose change or stop: show "
             "the user the details and set confirm=true only after they agree. op=journal stores a note. "
             "op=consent records only an answer the user gave in this conversation; never infer one. "
             "It never changes visibility; omit answer to read remembered answers. op=phenotype records the user's "
@@ -111,6 +112,8 @@ TOOLS = (
                 "consent", "phenotype", "session_plan", "replay"]},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
             "path": {"type": "string", "description": "Absolute path of the file to import."},
+            "source": {"type": "string", "enum": ["hae", "conduit", "all"],
+                       "description": "For op=sync. Omit or use all to use your configured health sources."},
             "run_id": {"type": "integer"},
             "drug": STR,
             "brand": STR,
@@ -137,11 +140,11 @@ class ToolError(Exception):
 
 
 def make_handler(name: str, ctx):
-    def handle(args, **_kw) -> str:
+    def handle(args, session_id=None, **_kw) -> str:
         try:
             from . import ops
 
-            payload = ops.dispatch(ctx, name, args if isinstance(args, dict) else {})
+            payload = ops.dispatch(ctx, name, args if isinstance(args, dict) else {}, session_id=session_id)
         except ToolError as exc:
             payload = {"error": str(exc)}
         except Exception as exc:  # never crash the agent loop

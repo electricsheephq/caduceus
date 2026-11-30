@@ -27,7 +27,8 @@ from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy
                           medication_category, text_visible, visible)
 from .tools import MEDICATION_RULE, ToolError
 
-_CONFIG_DEFAULTS = {**DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90}
+_CONFIG_DEFAULTS = {**DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90,
+                    "conduit_backfill_days": 365, "sync_sources": ["auto"], "source_preference": []}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
@@ -66,6 +67,10 @@ def _cfg(ctx, key, default=None):
 
 def policy_for(ctx) -> Policy:
     return Policy.from_settings(lambda key, default: _cfg(ctx, key, default))
+
+
+def _preference(ctx):
+    return _need("health.trends", "parse_preference")(_cfg(ctx, "source_preference"))
 
 
 class _Store:
@@ -196,13 +201,15 @@ def _count(conn, sql: str):
 
 # ---------------------------------------------------------------- dispatch
 
-def dispatch(ctx, tool: str, args: dict) -> dict:
+def dispatch(ctx, tool: str, args: dict, *, session_id=None) -> dict:
     handlers = {
         "caduceus_search": search_tool, "caduceus_genome": genome_tool,
         "caduceus_trend": trend_tool, "caduceus_capture": capture_tool,
     }
     if tool not in handlers:
         raise ToolError(f"unknown tool {tool}")
+    if tool == "caduceus_capture" and args.get("op") == "sync":
+        return _sync(ctx, args, session_id)
     return handlers[tool](ctx, args)
 
 
@@ -678,7 +685,7 @@ def _drug_start(vault, drug: str, policy) -> tuple[date | None, int]:
     raise ToolError(f"no start date recorded for {drug}: record it with caduceus_capture op=medication")
 
 
-def _refresh_rollups(store) -> str | None:
+def _refresh_rollups(store, ctx=None) -> str | None:
     """Start the one-time rebuild when the stored rollups predate this calculation. It runs as a background job, so
     erase waits for it; its scan holds no writer lock, so other requests carry on and reads see the old rollups until
     the swap. Returns a note while it runs, or when it failed and waits before trying again."""
@@ -689,9 +696,10 @@ def _refresh_rollups(store) -> str | None:
     try:
         stale = _need("health.trends", "rollups_stale")
         rebuild = _need("health.trends", "rebuild_rollups")
+        preference, _ = _preference(ctx)
     except ToolError:  # no trends lane: nothing to rebuild (the brief leaves its trends out)
         return None
-    if not stale(store.samples):
+    if not stale(store.samples, preference):
         return None
     if _rebuild_failed_at is not None and time.monotonic() - _rebuild_failed_at < REBUILD_RETRY_S:
         return _REBUILD_FAILED  # the stored rollups stay in use; no rescan on every call
@@ -701,8 +709,8 @@ def _refresh_rollups(store) -> str | None:
         try:
             samples = open_samples()
             try:
-                if stale(samples):  # another call's rebuild may have finished first
-                    rebuild(samples)
+                if stale(samples, preference):  # another call's rebuild may have finished first
+                    rebuild(samples, preference)
             finally:
                 samples.close()
         except Exception:
@@ -734,7 +742,7 @@ def trend_tool(ctx, args: dict) -> dict:
             withheld = result.pop("withheld", 0)
             note = None
             if allowed(policy, Category.WELLNESS):
-                note = _refresh_rollups(store)
+                note = _refresh_rollups(store, ctx)
                 result["metrics"] = _lane(_need("health.trends", "metrics"), store.samples)
             else:
                 result["metrics"] = []
@@ -744,7 +752,7 @@ def trend_tool(ctx, args: dict) -> dict:
             return {**result, **_withheld(withheld)}
         if not allowed(policy, Category.WELLNESS):
             return _withheld(1)
-        note = _refresh_rollups(store)
+        note = _refresh_rollups(store, ctx)
         if op == "check":
             return _lane(_need("health.trends", "daily_check"), store.samples)
         metric = str(args.get("metric") or "").strip()
@@ -849,7 +857,7 @@ _IMPORTERS = {
 }
 
 
-def _import(args: dict) -> dict:
+def _import(args: dict, *, ctx=None) -> dict:
     try:
         path = check_user_path(args.get("path"))
     except ValueError as exc:
@@ -861,6 +869,7 @@ def _import(args: dict) -> dict:
                         "an Apple Health export.zip, Health Auto Export JSON or FHIR JSON. Whole-genome VCF files are not supported yet.")
     module, name, dbs = _IMPORTERS[kind]
     importer = _need(module, name)
+    preference = _preference(ctx)[0] if dbs == "both" else None
 
     def run():
         vault = open_vault()
@@ -868,7 +877,7 @@ def _import(args: dict) -> dict:
             if dbs == "both":
                 samples = open_samples()
                 try:
-                    return importer(samples, vault, src).as_dict()
+                    return importer(samples, vault, src, preference=preference).as_dict()
                 finally:
                     samples.close()
             return importer(vault, src).as_dict()
@@ -938,40 +947,39 @@ def _replay() -> dict:
     return running()
 
 
+def _backfill_days(ctx, source) -> int:
+    key = f"{source}_backfill_days"
+    value = _cfg(ctx, key)
+    return value if type(value) is int and 1 <= value <= 3650 else _CONFIG_DEFAULTS[key]
+
+
 def _hae_backfill_days(ctx) -> int:
-    value = _cfg(ctx, "hae_backfill_days")
-    return value if not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= 3650 else 90
+    return _backfill_days(ctx, "hae")
 
 
-def _sync(ctx) -> dict:
-    call_mcp = getattr(ctx, "call_mcp", None)
-    if not callable(call_mcp):
-        raise ToolError("This Hermes cannot give plugins MCP access; Health Auto Export sync needs Hermes 0.23.0 or newer.")
+def _hae_server(ctx) -> str:
     server = _cfg(ctx, "hae_mcp_server")
-    if not isinstance(server, str) or not server.strip():
-        server = _CONFIG_DEFAULTS["hae_mcp_server"]
-    backfill = _hae_backfill_days(ctx)
-    sync = _need("health.hae", "sync_hae")
+    return server if isinstance(server, str) and server.strip() else _CONFIG_DEFAULTS["hae_mcp_server"]
 
+
+def _sync_job(parser, prepare_source, sync, label):
     def run():
         with closing(open_vault()) as vault, closing(open_samples()) as samples:
-            return sync(lambda tool, args: call_mcp(server, tool, args, timeout=120), samples, vault,
-                        server=server, backfill_days=backfill, today=date.today()).as_dict()
+            return sync(samples, vault).as_dict()
 
     with jobs.preparing():
         with _Store() as store:
-            src = sources.virtual_source(store.vault, "hae_sync", server,
-                                         f"Health Auto Export (MCP server {server})")
+            src, key = prepare_source(store.vault)
             previous = store.vault.execute(
-                "SELECT id,status,errors_json,progress_json FROM import_run WHERE source_id=? AND parser='hae_sync' "
-                "AND status<>'running' ORDER BY id DESC LIMIT 1", (src.id,)).fetchone()
+                "SELECT id,status,errors_json,progress_json FROM import_run WHERE source_id=? AND parser=? "
+                "AND status<>'running' ORDER BY id DESC LIMIT 1", (src.id, parser)).fetchone()
             base = {"file": src.original_name, "kind": src.kind, "source_id": src.id}
             if (previous is not None and previous["status"] in ("failed", "interrupted") and
                     not json.loads(previous["progress_json"] or "{}").get("reported")):
                 errors = json.loads(previous["errors_json"] or "[]")
                 base["previous_sync"] = {"import_run_id": previous["id"], "status": previous["status"],
                                          "error": errors[-1] if errors else None}
-        outcome = jobs.submit("hae-sync:" + server, run, wait_s=IMPORT_WAIT_S)
+        outcome = jobs.submit(parser.replace("_", "-") + ":" + key, run, wait_s=IMPORT_WAIT_S)
     if outcome["state"] == "done":
         with _Store() as store, write_txn(store.vault):
             store.vault.execute(
@@ -979,10 +987,91 @@ def _sync(ctx) -> dict:
                 (outcome["result"]["run_id"],))
         return {**base, **outcome["result"]}
     if outcome["state"] == "error":
-        raise ToolError("Health Auto Export sync failed")
+        raise ToolError(f"{label} sync failed")
     with _Store() as store:
         run_id = sources.running_run_for(store.vault, src.id)
     return {**base, "status": "busy" if outcome["state"] == "busy" else "running", "import_run_id": run_id}
+
+
+def _sync_hae(ctx, preference, _session_id):
+    call_mcp = getattr(ctx, "call_mcp", None)
+    if not callable(call_mcp):
+        raise ToolError("This Hermes cannot give plugins MCP access; Health Auto Export sync needs Hermes 0.23.0 or newer.")
+    server = _hae_server(ctx)
+    backfill = _hae_backfill_days(ctx)
+    sync = _need("health.hae", "sync_hae")
+
+    def prepare(vault):
+        return sources.virtual_source(vault, "hae_sync", server, f"Health Auto Export (MCP server {server})"), server
+
+    def run(samples, vault):
+        return sync(lambda tool, args: call_mcp(server, tool, args, timeout=120), samples, vault,
+                    server=server, backfill_days=backfill, today=date.today(), preference=preference)
+
+    return _sync_job("hae_sync", prepare, run, "Health Auto Export")
+
+
+def _sync_conduit(ctx, preference, session_id):
+    from .health import conduit
+
+    if not conduit.conduit_available():
+        raise ToolError(conduit.MISSING)
+    backfill = _backfill_days(ctx, "conduit")
+    # Resolve the device before job admission and give the worker the same overview.
+    overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+
+    def call(args):
+        if args["action"] == "overview":
+            return overview
+        return conduit.dispatch_conduit(args, session_id=session_id)
+
+    def run(samples, vault):
+        return conduit.sync_conduit(call, samples, vault, backfill_days=backfill, today=date.today(),
+                                    preference=preference)
+
+    return _sync_job(conduit.PARSER, lambda vault: conduit.source_for(vault, overview), run, "Conduit")
+
+
+def _sync_sources(ctx) -> list:
+    configured = _cfg(ctx, "sync_sources")
+    return configured if isinstance(configured, list) else _CONFIG_DEFAULTS["sync_sources"]
+
+
+def _sync(ctx, args, session_id=None) -> dict:
+    from .health.conduit import conduit_available
+
+    syncers = {"hae": _sync_hae, "conduit": _sync_conduit}
+    source = args.get("source", "all")
+    explicit = source != "all"
+    if explicit and source not in tuple(syncers):
+        raise ToolError("source must be one of hae, conduit or all")
+    names = []
+    for name in ([source] if explicit else _sync_sources(ctx)):
+        if name == "auto":
+            name = "conduit" if conduit_available() else "hae"
+        if name in tuple(syncers) and name not in names:
+            names.append(name)
+    preference, warnings = _preference(ctx)
+    results = {}
+    for name in names:
+        try:
+            results[name] = syncers[name](ctx, preference, session_id)
+        except ToolError as exc:
+            if explicit:
+                raise
+            results[name] = {"status": "failed", "error": str(exc)}
+    if len(results) == 1:
+        result = next(iter(results.values()))
+    else:
+        statuses = {"failed": 2, "running": 1, "busy": 1, "succeeded": 0}
+        states = [r["status"] if r["status"] in statuses else "failed" for r in results.values()]
+        result = {"status": max(states, key=statuses.get, default="succeeded"), "sources": results}
+        previous = next((r["previous_sync"] for r in results.values() if "previous_sync" in r), None)
+        if previous is not None:
+            result["previous_sync"] = previous
+    if warnings:
+        result.setdefault("warnings", []).extend(warnings)
+    return result
 
 
 # ---------------------------------------------------------------- caduceus_capture: records
@@ -1246,6 +1335,8 @@ def _watch_run(ctx, args: dict) -> dict:
 # ---------------------------------------------------------------- caduceus_capture: settings and the rest
 
 def _settings(ctx) -> dict:
+    from .health.conduit import conduit_available
+
     policy = policy_for(ctx)
     with _Store() as store:
         v = store.vault
@@ -1264,6 +1355,8 @@ def _settings(ctx) -> dict:
     return {**policy.describe(), "research_watch": _cfg(ctx, "research_watch", True),
             "research_topics": _cfg(ctx, "research_topics", []), "vault_hint": _cfg(ctx, "vault_hint", True),
             "data_dir": str(data_dir()), "counts": counts, "clinical_replay": clinical_replay,
+            "health_sources": {"conduit": {"available": conduit_available()}, "hae": {"server": _hae_server(ctx)},
+                               "sync_sources": _sync_sources(ctx), "source_preference": _preference(ctx)[0]},
             "note": ("The vault stays on this machine; tools return only slices of it. Only the user can change "
                      "privacy settings, with /caduceus privacy, hide, show, unlock or lock.")}
 
@@ -1281,9 +1374,9 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "replay":
         return _replay()
     if op == "import":
-        return _import(args)
+        return _import(args, ctx=ctx)
     if op == "sync":
-        return _sync(ctx)
+        return _sync(ctx, args)
     if op == "medication":
         return _medication(ctx, args)
     if op == "journal":
@@ -1299,7 +1392,7 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "brief":
         policy = policy_for(ctx)
         with _Store() as store:
-            note = _refresh_rollups(store) if allowed(policy, Category.WELLNESS) else None
+            note = _refresh_rollups(store, ctx) if allowed(policy, Category.WELLNESS) else None
             path = _need("brief", "write_brief")(store.vault, store.samples, reports_dir(), policy=policy,
                                                 specialty=args.get("specialty", "general"),
                                                 questions=args.get("questions", []))

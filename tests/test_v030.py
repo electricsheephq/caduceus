@@ -368,9 +368,9 @@ def test_apple_only_rollups_byte_identical_to_pre_hae(tmp_path, vault, samples):
     import_apple_health(samples, vault, src)
     before, old_warnings = legacy_rollup_rows(samples)
     after, new_warnings = trends._rollup_rows(samples)
-    assert json.dumps(before).encode() == json.dumps(after).encode()
+    assert json.dumps([row[:-1] for row in before]).encode() == json.dumps([row[:-1] for row in after]).encode()
     assert old_warnings == new_warnings
-    assert trends.CALC_VERSION == "trend/2"
+    assert trends.CALC_VERSION == "trend/3"
 
 
 def test_old_samples_database_migration(tmp_path):
@@ -466,7 +466,7 @@ def test_workouts_keep_only_safe_statistics(tmp_path, samples, vault):
 
 def test_sync_missing_hermes_api(plugin):
     _, call = plugin
-    assert call(op="sync") == {"error": "This Hermes cannot give plugins MCP access; Health Auto Export sync needs Hermes 0.23.0 or newer."}
+    assert call(op="sync", source="hae") == {"error": "This Hermes cannot give plugins MCP access; Health Auto Export sync needs Hermes 0.23.0 or newer."}
 
 
 def test_sync_permission_failure_leaves_empty_vault_and_allows_demo(plugin, vault, monkeypatch):
@@ -676,13 +676,13 @@ def test_erase_includes_hae_and_virtual_sources(plugin, data_dir, tmp_path):
 def test_registration_blueprint_schema_and_settings(plugin):
     ctx, _ = plugin
     blueprint = ctx.blueprints["hae-sync"]
-    assert blueprint["title"] == "Health Auto Export sync"
+    assert blueprint["title"] == "Health sync"
     assert blueprint["slots"][0]["default"] == "06:30"
     assert blueprint["schedule_template"] == "{minute} {hour} * * *"
     assert "[SILENT]" in blueprint["prompt_template"]
     assert "previous_sync" in blueprint["prompt_template"]
     assert blueprint["prompt_template"].endswith(
-        "for previous_sync, say that an earlier sync failed and give its error.")
+        "failed and give its error as the tool gave it.")
     assert "sync" in ctx.tools["caduceus_capture"]["schema"]["parameters"]["properties"]["op"]["enum"]
     manifest = (Path(__file__).resolve().parents[1] / "plugin.yaml").read_text()
     assert "  hae_mcp_server:\n    type: str\n    default: \"health-auto-export\"" in manifest

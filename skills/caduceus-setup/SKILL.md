@@ -61,9 +61,15 @@ For each file:
 - **Live sync:** if the HAE app's MCP server is running and configured in Hermes, the operator adds its server name
   to `plugins.entries.caduceus.mcp_allowlist` in `config.yaml`. If that name is not `health-auto-export`, also set
   the Caduceus setting `hae_mcp_server` to the same name: the allowlist grants access, the setting picks the server.
-  Then call `caduceus_capture op=sync`;
+  Then call `caduceus_capture op=sync source=hae`;
   `/blueprint caduceus:hae-sync` keeps it current.
 - `.hae` AutoSync files are HAE's private format and cannot be imported.
+
+### Conduit
+
+If `caduceus_capture op=settings` shows `health_sources.conduit.available`, offer a sync. Ask the user to turn on
+Health sharing in Conduit's iPhone app and let it sync to this Hermes profile. Then call
+`caduceus_capture op=sync source=conduit` in the main conversation and report the counts.
 
 ## 2. Their medications
 

@@ -2,6 +2,12 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.5.0 (unreleased)
+
+- **Conduit sync.** Read daily health metrics, sleep nights and workouts already in this Hermes profile into the local vault.
+- **Health sync.** The existing daily blueprint uses Conduit when available, or Health Auto Export otherwise. You can configure both.
+- **Provider preference.** Daily trends pick the best available provider for each metric. Change the order in `source_preference`.
+
 ## 0.4.4 — 2026-11-30
 
 ### Changed
