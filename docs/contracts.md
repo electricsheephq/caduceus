@@ -302,7 +302,10 @@ scopes=None)` reads the approved collections. A nonempty scope list limits the c
 scopes, the sync tries every collection and skips those that Oura denies.
 The client starts with one refresh allowance per run, and uses it only on a collection's HTTP 401.
 Date windows are 90 days and timestamp windows are seven days. A completely read dated collection advances its
-own cursor to two days before the last day read. The first legacy sync seeds only collections with stored
+own cursor to two days before the last day read. A skipped document holds the collection cursor and prevents
+deletion in its window while readable documents are upserted. A sync checks `personal_info` first when it can
+request it. Deletion requires the account ID to match `oura_account_id` in samples settings, which disconnect
+retains and erase removes. The first legacy sync seeds only collections with stored
 0.5.x documents from the last successful watermark. Opening samples.db re-derives the new daily metrics, HRV,
 and event day totals from stored documents once, with its marker committed alongside the samples.
 Both migrations are additive and retryable.

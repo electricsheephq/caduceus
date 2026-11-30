@@ -97,11 +97,17 @@ def test_all_collections_day_metrics_and_main_sleep_period(samples, vault):
 
 
 def test_reissued_document_replaces_same_day_and_resync_updates_raw_json(samples, vault):
-    first = sync(CollectionClient(daily_activity=[doc("old", score=80, steps=5100, active_calories=211)]), samples, vault)
-    second = sync(CollectionClient(daily_activity=[doc("new", score=81, steps=5300)]), samples, vault)
-    third = sync(CollectionClient(daily_activity=[doc("new", score=82, steps=5400)]), samples, vault)
+    profile, scopes = [{"id": "account-a"}], ["daily", "personal"]
+    first = sync(CollectionClient(personal_info=profile,
+                                  daily_activity=[doc("old", score=80, steps=5100, active_calories=211)]),
+                 samples, vault, scopes=scopes)
+    second = sync(CollectionClient(personal_info=profile, daily_activity=[doc("new", score=81, steps=5300)]),
+                  samples, vault, scopes=scopes)
+    third = sync(CollectionClient(personal_info=profile, daily_activity=[doc("new", score=82, steps=5400)]),
+                 samples, vault, scopes=scopes)
     assert first.status == second.status == third.status == "succeeded"
-    docs = samples.execute("SELECT document_id,record_json FROM oura_document ORDER BY id").fetchall()
+    docs = samples.execute("SELECT document_id,record_json FROM oura_document WHERE collection='daily_activity' "
+                           "ORDER BY id").fetchall()
     assert [(row[0], json.loads(row[1])["score"]) for row in docs] == [("old", 80), ("new", 82)]
     assert values(samples) == {"activity_score": 82, "steps": 5400}
     existing = samples.execute("SELECT dedupe_key,tz_offset_min FROM sample WHERE type=?", (trends.type_id("steps"),)).fetchone()
@@ -111,7 +117,8 @@ def test_reissued_document_replaces_same_day_and_resync_updates_raw_json(samples
 
 def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(samples, vault):
     initial = single_sleep(seconds=2400, sleep_phase_5_min="11223444")
-    assert sync(CollectionClient(sleep=[initial]), samples, vault).status == "succeeded"
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    assert sync(CollectionClient(personal_info=[profile], sleep=[initial]), samples, vault, scopes=scopes).status == "succeeded"
     query = ("SELECT start_utc,end_utc,value_text,local_day,dedupe_key FROM sample WHERE provider='oura' "
              "AND type='HKCategoryTypeIdentifierSleepAnalysis' ORDER BY start_utc")
     old = [tuple(row) for row in samples.execute(query)]
@@ -129,6 +136,8 @@ def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(sa
 
     def partial(request, **kwargs):
         url = urlsplit(request.full_url)
+        if url.path.endswith("/personal_info"):
+            return BytesIO(json.dumps(profile).encode())
         if url.path.endswith("/sleep"):
             if "next_token" in parse_qs(url.query):
                 raise HTTPError(request.full_url, 503, "ignored", {}, BytesIO())
@@ -136,15 +145,16 @@ def test_sleep_phases_and_fallback_replace_only_oura_in_the_successful_window(sa
         return BytesIO(b'{"data": []}')
 
     client = oura.OuraClient(lambda: "at-1", opener=partial, sleep=lambda _: None)
-    assert sync(client, samples, vault).counts["windows_failed"] == 1
+    assert sync(client, samples, vault, scopes=scopes).counts["windows_failed"] == 1
     assert [tuple(row) for row in samples.execute(query)] == old
     assert samples.execute("SELECT count(*) FROM oura_document WHERE document_id='replacement'").fetchone()[0] == 0
-    assert sync(CollectionClient(sleep=[replacement]), samples, vault).status == "succeeded"
+    assert sync(CollectionClient(personal_info=[profile], sleep=[replacement]), samples, vault,
+                scopes=scopes).status == "succeeded"
     new = [tuple(row) for row in samples.execute(query)]
     assert len(new) == 1 and new[0][:4] == ("2024-03-10T05:00:00Z", "2024-03-10T05:30:00Z",
                                             "HKCategoryValueSleepAnalysisAsleepUnspecified", DAY)
     assert values(samples)["sleep_hours"] == 0.5
-    assert sync(CollectionClient(), samples, vault).status == "succeeded"
+    assert sync(CollectionClient(personal_info=[profile]), samples, vault, scopes=scopes).status == "succeeded"
     assert not samples.execute(query).fetchall()
     assert samples.execute("SELECT count(*) FROM sample WHERE provider='apple'").fetchone()[0] == 1
 
@@ -192,10 +202,10 @@ def test_date_windows_and_failed_collections_without_cursors(samples, vault):
 
 def test_missing_connection_still_fails_at_once(samples, vault):
     error = oura_auth.OuraReconnect(oura_auth.RECONNECT)
-    client = CollectionClient(sleep=error)
+    client = CollectionClient(personal_info=error)
     result = sync(client, samples, vault)
     assert result.status == "failed" and len(client.calls) == 1
-    assert result.warnings == [str(error)]
+    assert result.warnings == [oura._ACCOUNT_UNKNOWN, str(error)]
 
 
 def test_scores_latest_docs_and_wellness_privacy(samples, vault, fake_ctx):
@@ -270,7 +280,8 @@ def test_sync_skips_collections_without_granted_scope(fake_ctx, monkeypatch):
     assert result["counts"]["windows"] == len(expected)
     assert result["warnings"] == [
         f"Oura collections {', '.join(restricted)} were not approved on Oura's consent page; "
-        "run /caduceus oura connect again to approve it."
+        "run /caduceus oura connect again to approve it.",
+        oura._ACCOUNT_UNKNOWN,
     ]
 
 
@@ -291,7 +302,8 @@ def test_scheduled_sync_reports_unreadable_client_secret(fake_ctx, monkeypatch):
     assert result["status"] == "failed"
     assert calls == ["OURA_CLIENT_SECRET"]
     assert result["warnings"] == [
-        "The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)"
+        oura._ACCOUNT_UNKNOWN,
+        "The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)",
     ]
 
 

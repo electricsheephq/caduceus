@@ -220,7 +220,8 @@ def test_oura_scope_exchange_limits_sync_to_daily(allow_loopback, credentials, s
     assert result.warnings == [
         "Oura collections daily_stress, daily_resilience, daily_spo2, daily_cardiovascular_age, vO2_max, workout, heartrate, "
         "enhanced_tag, tag, session, ring_battery_level, ring_configuration, personal_info "
-        "were not approved on Oura's consent page; run /caduceus oura connect again to approve it."
+        "were not approved on Oura's consent page; run /caduceus oura connect again to approve it.",
+        "Oura deletions were skipped because the account could not be checked.",
     ]
 
 

@@ -2,6 +2,11 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.6.1 — 2026-12-01
+
+- **The Oura sync never deletes on an incomplete read.** If Oura returns a record Caduceus has to skip (no id, too large or unreadable), that window counts as incomplete. Stored records, sleep intervals, HRV readings and day totals stay as they were, and the window is read again on the next sync.
+- **No deletes across Oura accounts.** Caduceus records which Oura account the stored data came from. If you connect a different account, or the account cannot be checked, it keeps all stored Oura data, removes nothing, and says why.
+
 ## 0.6.0 — 2026-12-01
 
 - **Every Oura collection.** Caduceus now reads all of Oura's API data collections. New ones:

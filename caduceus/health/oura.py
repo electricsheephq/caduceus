@@ -59,6 +59,12 @@ _SERIES = {"heartrate": ("heart_rate_oura", "bpm"), "ring_battery_level": ("ring
 _OVERLAP = timedelta(days=2)
 _REDERIVED = "migration:oura_day_metrics_v060"
 _CURSORS_SEEDED = "migration:oura_cursors_v060"
+_ACCOUNT_KEY = "oura_account_id"
+_ACCOUNT_UNKNOWN = "Oura deletions were skipped because the account could not be checked."
+_ACCOUNT_MISMATCH = (
+    "This Oura account is not the one the stored data came from; Caduceus kept all stored Oura data. "
+    "Run /caduceus erase or disconnect first to start over."
+)
 _UPSERT_SAMPLE = (
     "INSERT INTO sample(source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,"
     "value,value_text,dedupe_key,provider) VALUES (?,?,'Oura',?,?,?,?,?,?,?,?,'oura') "
@@ -163,7 +169,6 @@ class OuraClient:
                 raise OuraError("The Oura API request could not be read.") from None
 
     def list(self, collection, start_date, end_date):
-        self._skipped_event_ids = set()
         if collection not in COLLECTIONS:
             raise OuraError("Unsupported Oura collection.")
         if self._access is None:
@@ -186,10 +191,6 @@ class OuraClient:
                     size = None
                 if size is None or size > MAX_DOCUMENT:
                     self.skipped_documents += 1
-                    if collection in _EVENT_COLLECTIONS and isinstance(doc, dict):
-                        ident = doc.get("id")
-                        if isinstance(ident, str) and ident:
-                            self._skipped_event_ids.add(ident)
                 else:
                     documents.append(doc)
             cursor = None if singleton else page.get("next_token")
@@ -404,12 +405,12 @@ def _clear_window(samples, kinds, first, last, counts):
         "AND local_day BETWEEN ? AND ?", (*kinds, first.isoformat(), last.isoformat())).rowcount
 
 
-def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *, skipped_event_ids):
+def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *, allow_delete):
     if collection in _SERIES:
         _store_series(samples, collection, docs, src.id, first, last, offset, counts, cancel)
         return
     documents = {}
-    skipped_ids = set(skipped_event_ids)
+    skipped = counts["documents_skipped"]
     for doc in docs:
         _check_cancel(cancel)
         ident = doc.get("id") if isinstance(doc, dict) else None
@@ -418,9 +419,10 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             continue
         day = _day(doc)
         if day is not None and day > today:
-            skipped_ids.add(ident)
+            counts["documents_skipped"] += 1
             continue
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
+    allow_delete = allow_delete and counts["documents_skipped"] == skipped
     in_window = [(day, doc, src.id) for day, doc in documents.values()
                  if day is not None and first is not None and first <= day <= last]
     with write_txn(samples):
@@ -432,33 +434,41 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched)
              for ident, (day, doc) in documents.items()))
         _check_cancel(cancel)
-        if collection in _EVENT_COLLECTIONS:
-            # A fully paged reply defines which event IDs still exist in this window.
+        if allow_delete and collection in _EVENT_COLLECTIONS:
             stored = samples.execute(
                 "SELECT id,document_id FROM oura_document WHERE collection=? AND day BETWEEN ? AND ?",
                 (collection, first.isoformat(), last.isoformat())).fetchall()
             samples.executemany("DELETE FROM oura_document WHERE id=?",
-                                ((row_id,) for row_id, ident in stored if ident not in documents and ident not in skipped_ids))
+                                ((row_id,) for row_id, ident in stored if ident not in documents))
         if collection == "sleep":
-            # Fully paged sleep replies replace their intervals and HRV series atomically.
-            _clear_window(samples, (type_id("sleep_hours"), type_id("hrv_rmssd")), first, last, counts)
+            if allow_delete:
+                _clear_window(samples, (type_id("sleep_hours"), type_id("hrv_rmssd")), first, last, counts)
             for _, doc in documents.values():
                 _check_cancel(cancel)
                 if _period_type(doc) is not None:
                     _store_samples(samples, _sleep_samples(doc, src.id, first, last), counts)
         if collection in ("session", "workout"):
-            kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
-            _clear_window(samples, kinds, first, last, counts)
+            if allow_delete:
+                kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
+                _clear_window(samples, kinds, first, last, counts)
             events = {}
             for day, doc, _ in in_window:
                 events.setdefault(day, []).append(doc)
             for day, day_docs in events.items():
-                _store_samples(samples, _event_totals(collection, day_docs, day, src.id, offset), counts)
+                if not allow_delete:
+                    # Preserve the contribution of retained events when recomputing a touched day.
+                    stored = samples.execute(
+                        "SELECT record_json FROM oura_document WHERE collection=? AND day=? ORDER BY id",
+                        (collection, day.isoformat()))
+                    day_docs = (json.loads(row[0]) for row in stored)
+                _store_samples(samples, _event_totals(collection, day_docs, day, src.id, offset), counts,
+                               allow_delete=allow_delete)
         elif collection in _DAY_FIELDS:
             offset = _recent_sleep_offset(samples) if collection == "sleep" else offset
             for day, (doc, source_id) in _main_day_documents(collection, in_window).items():
                 _check_cancel(cancel)
-                _store_samples(samples, _day_samples(collection, doc, day, source_id, offset), counts)
+                _store_samples(samples, _day_samples(collection, doc, day, source_id, offset), counts,
+                               allow_delete=allow_delete)
     counts["documents"][collection] += len(documents)
 
 
@@ -502,11 +512,12 @@ def _store_series(samples, collection, docs, source_id, first, last, offset, cou
             counts["samples"] += len(batch)
 
 
-def _store_samples(samples, rows, counts):
+def _store_samples(samples, rows, counts, *, allow_delete=True):
     for row in rows:
         *_, value, text, key = row
         if value is None and text is None:
-            counts["samples_replaced"] += samples.execute("DELETE FROM sample WHERE dedupe_key=?", (key,)).rowcount
+            if allow_delete:
+                counts["samples_replaced"] += samples.execute("DELETE FROM sample WHERE dedupe_key=?", (key,)).rowcount
             continue
         if samples.execute("SELECT 1 FROM sample WHERE dedupe_key=?", (key,)).fetchone():
             counts["samples_replaced"] += 1
@@ -559,6 +570,25 @@ def source_for(vault):
     return sources.virtual_source(vault, PARSER, "oura", "Oura Ring (Oura API)")
 
 
+def _account_warning(samples, docs):
+    current = docs[0].get("id") if len(docs) == 1 and isinstance(docs[0], dict) else None
+    if not isinstance(current, str) or not current.strip():
+        return _ACCOUNT_UNKNOWN
+    row = samples.execute("SELECT value_json FROM settings WHERE key=?", (_ACCOUNT_KEY,)).fetchone()
+    if row is not None:
+        recorded = json.loads(row[0])
+    else:
+        # A vault upgraded from 0.6.0 may already have a saved profile.
+        profiles = samples.execute("SELECT document_id FROM oura_document WHERE collection='personal_info' LIMIT 2").fetchall()
+        if len(profiles) > 1:
+            return _ACCOUNT_UNKNOWN
+        recorded = profiles[0][0] if profiles else current
+        with write_txn(samples):
+            samples.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?)",
+                            (_ACCOUNT_KEY, _json(recorded), datetime.now(timezone.utc).isoformat()))
+    return None if current == recorded else _ACCOUNT_MISMATCH
+
+
 def _set_cursor(samples, collection, day):
     samples.execute(
         "INSERT INTO oura_cursor(collection,next_day,updated_at) VALUES (?,?,?) "
@@ -609,7 +639,8 @@ def _request_bounds(collection, first, last, offset):
     return start.isoformat(), stop.isoformat()
 
 
-def _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings, cancel):
+def _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings, cancel,
+                  skipped_by_collection):
     _seed_cursors(samples, vault, src.id)
     floor = today - timedelta(days=3650)
     cursors = dict(samples.execute("SELECT collection,next_day FROM oura_cursor"))
@@ -620,11 +651,16 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
     total = sum(map(len, windows.values()))
     denied = []
     offset = _recent_sleep_offset(samples)
+    account_warning = _ACCOUNT_UNKNOWN
+    profile_refreshed = False
+    if "personal_info" not in collections:
+        warnings.append(account_warning)
     for collection, ranges in windows.items():
         failed = False
         for first, last in ranges:
             _check_cancel(cancel)
             skipped = getattr(client, "skipped_documents", 0)
+            skipped_before = counts["documents_skipped"]
             try:
                 docs = client.list(collection, *_request_bounds(collection, first, last, offset))
             except (OuraUnauthorized, OuraForbidden) as exc:
@@ -639,10 +675,24 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                 warnings.append(f"Oura {collection}{window}: the request could not be read.")
             else:
                 _check_cancel(cancel)
+                client_skipped = getattr(client, "skipped_documents", 0) - skipped
+                refreshed = getattr(client, "_refreshed", False)
+                if collection == "personal_info" and not client_skipped:
+                    account_warning = _account_warning(samples, docs)
+                    profile_refreshed = refreshed
+                elif account_warning is None and refreshed != profile_refreshed:
+                    # A reconnect can replace the credential on a 401. The old check no longer covers this reply.
+                    account_warning = _ACCOUNT_UNKNOWN
+                    warnings.append(account_warning)
                 _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
-                                  skipped_event_ids=getattr(client, "_skipped_event_ids", ()))
+                                  allow_delete=account_warning is None and not client_skipped)
             finally:
                 counts["documents_skipped"] += getattr(client, "skipped_documents", 0) - skipped
+                window_skipped = counts["documents_skipped"] - skipped_before
+                if window_skipped:
+                    skipped_by_collection[collection] = skipped_by_collection.get(collection, 0) + window_skipped
+                if collection == "personal_info" and account_warning:
+                    warnings.append(account_warning)
                 counts["windows"] += 1
                 sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
         else:
@@ -650,12 +700,19 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                 counts["collections_skipped"][collection] = "cursor is after today"
             elif failed:
                 counts["collections_skipped"][collection] = "one or more requests could not be read"
+            elif collection in skipped_by_collection:
+                counts["collections_skipped"][collection] = "one or more replies contained skipped documents"
             else:
                 _check_cancel(cancel)
                 if collection not in _UNDATED:
                     with write_txn(samples):
                         _set_cursor(samples, collection, today - _OVERLAP)
                 counts["collections_read"].append(collection)
+        if collection in skipped_by_collection and collection in starts and collection not in cursors:
+            # Retain the original backfill start so a retry on a later day reaches the skipped window.
+            _check_cancel(cancel)
+            with write_txn(samples):
+                _set_cursor(samples, collection, starts[collection])
         if collection == "sleep":
             offset = _recent_sleep_offset(samples)
     if denied and len(denied) == sum(bool(ranges) for ranges in windows.values()):
@@ -670,8 +727,12 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
               "samples_replaced": 0, "windows": 0, "windows_failed": 0,
               "collections_read": [], "collections_skipped": {}}
     warnings, status = [], "succeeded"
+    skipped_by_collection = {}
     unapproved = [name for name, scope in _COLLECTION_SCOPES.items() if scopes and scope not in scopes]
     collections = [name for name in COLLECTIONS if name not in unapproved]
+    if "personal_info" in collections:
+        collections.remove("personal_info")
+        collections.insert(0, "personal_info")
     if unapproved:
         counts["collections_skipped"].update(dict.fromkeys(unapproved, "scope not approved"))
         warnings.append(f"Oura collections {', '.join(unapproved)} were not approved on Oura's consent page; "
@@ -682,7 +743,8 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
             if begin_sync is not None:
                 begin_sync()
             try:
-                _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings, cancel)
+                _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings,
+                              cancel, skipped_by_collection)
             finally:
                 _check_cancel(cancel)
                 warnings.extend(recompute_rollups(samples, preference))
@@ -698,6 +760,10 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
     except Exception:
         status = "failed"
         warnings.append("Oura sync failed. The next sync reads these days again.")
+    if skipped_by_collection:
+        detail = ", ".join(f"{name} skipped {num} document{'s' if num != 1 else ''}"
+                           for name, num in skipped_by_collection.items())
+        warnings.append(f"Oura {detail}. Incomplete windows were kept for retry.")
     if status != "succeeded":
         for name in collections:
             if name not in counts["collections_read"]:
