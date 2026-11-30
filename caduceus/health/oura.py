@@ -54,6 +54,7 @@ _COLLECTION_SCOPES = {
 }
 COLLECTIONS = tuple(_COLLECTION_SCOPES)
 _UNDATED = frozenset(("personal_info", "ring_configuration"))
+_EVENT_COLLECTIONS = frozenset(("enhanced_tag", "tag", "session", "workout"))
 _SERIES = {"heartrate": ("heart_rate_oura", "bpm"), "ring_battery_level": ("ring_battery", "level")}
 _OVERLAP = timedelta(days=2)
 _REDERIVED = "migration:oura_day_metrics_v060"
@@ -162,6 +163,7 @@ class OuraClient:
                 raise OuraError("The Oura API request could not be read.") from None
 
     def list(self, collection, start_date, end_date):
+        self._skipped_event_ids = set()
         if collection not in COLLECTIONS:
             raise OuraError("Unsupported Oura collection.")
         if self._access is None:
@@ -181,10 +183,13 @@ class OuraClient:
                 try:
                     size = len(_json(doc).encode())
                 except (ValueError, RecursionError):
+                    size = None
+                if size is None or size > MAX_DOCUMENT:
                     self.skipped_documents += 1
-                    continue
-                if size > MAX_DOCUMENT:
-                    self.skipped_documents += 1
+                    if collection in _EVENT_COLLECTIONS and isinstance(doc, dict):
+                        ident = doc.get("id")
+                        if isinstance(ident, str) and ident:
+                            self._skipped_event_ids.add(ident)
                 else:
                     documents.append(doc)
             cursor = None if singleton else page.get("next_token")
@@ -399,11 +404,12 @@ def _clear_window(samples, kinds, first, last, counts):
         "AND local_day BETWEEN ? AND ?", (*kinds, first.isoformat(), last.isoformat())).rowcount
 
 
-def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset):
+def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *, skipped_event_ids):
     if collection in _SERIES:
         _store_series(samples, collection, docs, src.id, first, last, offset, counts, cancel)
         return
     documents = {}
+    skipped_ids = set(skipped_event_ids)
     for doc in docs:
         _check_cancel(cancel)
         ident = doc.get("id") if isinstance(doc, dict) else None
@@ -412,6 +418,7 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             continue
         day = _day(doc)
         if day is not None and day > today:
+            skipped_ids.add(ident)
             continue
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
     in_window = [(day, doc, src.id) for day, doc in documents.values()
@@ -425,6 +432,13 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched)
              for ident, (day, doc) in documents.items()))
         _check_cancel(cancel)
+        if collection in _EVENT_COLLECTIONS:
+            # A fully paged reply defines which event IDs still exist in this window.
+            stored = samples.execute(
+                "SELECT id,document_id FROM oura_document WHERE collection=? AND day BETWEEN ? AND ?",
+                (collection, first.isoformat(), last.isoformat())).fetchall()
+            samples.executemany("DELETE FROM oura_document WHERE id=?",
+                                ((row_id,) for row_id, ident in stored if ident not in documents and ident not in skipped_ids))
         if collection == "sleep":
             # Fully paged sleep replies replace their intervals and HRV series atomically.
             _clear_window(samples, (type_id("sleep_hours"), type_id("hrv_rmssd")), first, last, counts)
@@ -587,6 +601,10 @@ def _request_bounds(collection, first, last, offset):
     if collection in _SERIES:
         zone = timezone(offset)
         return tuple(_utc(datetime.combine(day, clock_time.min, zone)) for day in (first, stop))
+    if collection in _EVENT_COLLECTIONS:
+        # One spare day on each side: Oura's date filter for events may use another date than the stored day, and
+        # a complete read deletes absent events inside first..last.
+        return (first - timedelta(days=1)).isoformat(), (stop + timedelta(days=1)).isoformat()
     start = first - timedelta(days=1) if collection == "sleep" else first
     return start.isoformat(), stop.isoformat()
 
@@ -621,7 +639,8 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                 warnings.append(f"Oura {collection}{window}: the request could not be read.")
             else:
                 _check_cancel(cancel)
-                _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset)
+                _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
+                                  skipped_event_ids=getattr(client, "_skipped_event_ids", ()))
             finally:
                 counts["documents_skipped"] += getattr(client, "skipped_documents", 0) - skipped
                 counts["windows"] += 1

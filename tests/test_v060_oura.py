@@ -3,6 +3,7 @@ import json
 from contextlib import closing
 from datetime import timedelta
 from io import BytesIO
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -55,8 +56,6 @@ def test_complete_sync_and_query(samples, vault, fake_ctx, data_dir):
     calls = []
 
     def opener(request, **_):
-        from urllib.parse import parse_qs, urlsplit
-
         url = urlsplit(request.full_url)
         name = url.path.rsplit("/", 1)[-1]
         params = parse_qs(url.query)
@@ -145,14 +144,81 @@ def test_empty_event_reread_clears_totals_at_window_start(samples, vault, collec
                 end_datetime=f"{first}T10:30:00+07:00", calories=100, distance=800)
     populated = CollectionClient(**{collection: [event]})
     assert sync(populated, samples, vault, days=2, scopes=[collection]).status == "succeeded"
-    assert populated.calls[0][:2] == (collection, first)
+    assert populated.calls[0][:2] == (collection, (TODAY - timedelta(days=3)).isoformat())  # one spare day
     assert values(samples, first) == totals
+    stored = "SELECT document_id FROM oura_document WHERE collection=?"
+    assert samples.execute(stored, (collection,)).fetchone()[0] == "event"
 
     empty = CollectionClient()
     assert sync(empty, samples, vault, days=2, scopes=[collection]).status == "succeeded"
     assert empty.calls == populated.calls
     assert not samples.execute("SELECT 1 FROM sample WHERE provider='oura' AND local_day=?", (first,)).fetchone()
     assert values(samples, first) == {}
+    assert samples.execute(stored, (collection,)).fetchall() == []
+
+
+@pytest.mark.parametrize("collection, event", [
+    ("enhanced_tag", {"id": "event", "start_day": DAY, "tag_type_code": "tea"}),
+    ("tag", doc("event", tags=["tea"])),
+])
+def test_empty_tag_reread_removes_tag_from_views(samples, vault, fake_ctx, collection, event):
+    older = (TODAY - timedelta(days=3)).isoformat()
+    older_event = {**event, "id": "older", "start_day" if collection == "enhanced_tag" else "day": older}
+    populated = CollectionClient(daily_activity=[doc("activity", steps=100)], **{collection: [event, older_event]})
+    assert sync(populated, samples, vault, days=3, scopes=["tag", "daily"]).status == "succeeded"
+    trend = make_handler("caduceus_trend", fake_ctx)
+    query = {"from": DAY, "to": DAY}
+    assert json.loads(trend({"op": "scores", **query}))["days"][0]["tags"]
+    tags = json.loads(trend({"op": "tags", "metric": "steps", **query}))
+    assert len(tags["tags"]) == 1 and tags["comparison"]["tagged"] == {"mean": 100, "n": 1}
+
+    empty = CollectionClient()
+    assert sync(empty, samples, vault, scopes=["tag"]).status == "succeeded"
+    assert (collection, (TODAY - timedelta(days=3)).isoformat(), (TODAY + timedelta(days=2)).isoformat()) in empty.calls
+    assert dict(samples.execute("SELECT document_id, day FROM oura_document WHERE collection=?", (collection,))) == {
+        "older": older,
+    }
+    assert all(not day.get("tags") for day in json.loads(trend({"op": "scores", **query}))["days"])
+    tags = json.loads(trend({"op": "tags", "metric": "steps", **query}))
+    assert tags["tags"] == []
+    assert tags["comparison"]["tagged"]["n"] == 0
+    assert tags["comparison"]["untagged"] == {"mean": 100, "n": 1}
+
+
+def test_partial_tag_reread_keeps_stored_tag(samples, vault):
+    tag = {"id": "stored", "start_day": DAY, "tag_type_code": "tea"}
+    assert sync(CollectionClient(enhanced_tag=[tag]), samples, vault, scopes=["tag"]).status == "succeeded"
+
+    def opener(request, **_):
+        url = urlsplit(request.full_url)
+        if url.path.endswith("/enhanced_tag"):
+            if "next_token" in parse_qs(url.query):
+                raise error(503)
+            return reply({"data": [{**tag, "id": "new"}], "next_token": "second-page"})
+        return reply({"data": []})
+
+    client = oura.OuraClient(lambda: "synthetic-access", opener=opener, sleep=lambda _: None)
+    result = sync(client, samples, vault, scopes=["tag"])
+    assert result.status == "failed" and result.counts["windows_failed"] == 1
+    assert dict(samples.execute("SELECT document_id, day FROM oura_document")) == {"stored": DAY}
+
+
+def test_paged_tag_reread_keeps_returned_ids(samples, vault):
+    tags = [{"id": ident, "start_day": DAY, "tag_type_code": "tea"} for ident in ("oversized", "last", "removed")]
+    assert sync(CollectionClient(enhanced_tag=tags), samples, vault, scopes=["tag"]).status == "succeeded"
+
+    def opener(request, **_):
+        url = urlsplit(request.full_url)
+        if url.path.endswith("/enhanced_tag"):
+            if "next_token" in parse_qs(url.query):
+                return reply({"data": [tags[1]]})
+            oversized = {**tags[0], "comment": "x" * oura.MAX_DOCUMENT}
+            return reply({"data": [oversized], "next_token": "second-page"})
+        return reply({"data": []})
+
+    result = sync(oura.OuraClient(lambda: "synthetic-access", opener=opener), samples, vault, scopes=["tag"])
+    assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
+    assert dict(samples.execute("SELECT document_id, day FROM oura_document")) == {"oversized": DAY, "last": DAY}
 
 
 @pytest.mark.parametrize("failure", [oura.OuraReconnect, oura.OuraCredentialsError])
@@ -250,7 +316,7 @@ def test_upgrade_rederives_stored_docs_and_seeds_old_collections(tmp_path, vault
         assert result.status == "succeeded"
         starts = {name: first for name, first, _ in client.calls}
         assert starts["daily_activity"] == "2024-03-08" and starts["sleep"] == "2024-03-07"
-        assert starts["tag"] == "2024-02-09"
+        assert starts["tag"] == "2024-02-08"  # one spare day before the window
         assert "workout" not in cursors(upgraded)
         assert {"heartrate", "ring_battery_level", "daily_stress", "daily_resilience"}.isdisjoint(cursors(upgraded))
 
@@ -589,3 +655,12 @@ def test_email_scope_is_filtered_even_if_configured():
 
     assert oura_auth._scopes("daily email personal") == ["daily", "personal"]
     assert oura_auth._scopes("extapi:email extapi:session", granted=True) == ["session"]
+
+
+def test_event_requests_have_a_spare_day_each_side():
+    from datetime import date, timedelta as td
+    first, last = date(2026, 3, 10), date(2026, 3, 20)
+    for collection in ("enhanced_tag", "tag", "session", "workout"):
+        assert oura._request_bounds(collection, first, last, td(hours=7)) == ("2026-03-09", "2026-03-22")
+    assert oura._request_bounds("daily_sleep", first, last, td(hours=7)) == ("2026-03-10", "2026-03-21")
+    assert oura._request_bounds("sleep", first, last, td(hours=7)) == ("2026-03-09", "2026-03-21")
