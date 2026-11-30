@@ -14,7 +14,7 @@ import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
-from .core.policy import Category, allowed, categorize, text_visible, visible
+from .core.policy import Category, allowed, categorize, text_visible
 from .core.search import medication_text
 
 BRIEF_VERSION = "brief/1"
@@ -237,11 +237,11 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         fhir = _module("health.fhir")
         selected = {}
         for row in vault.execute(
-                "SELECT code_system,code,name,category FROM observation "
+                "SELECT code_system,code,name,value_text,raw_json,category,interpretation,unit FROM observation "
                 f"WHERE code IN ({','.join('?' * len(lab_codes))}) ORDER BY effective_at,id", lab_codes):
             query = fhir.observation_query(row["code_system"], row["code"], row["name"])
             selected.setdefault(query, row["code"])
-            if visible(policy, row["category"], kind="observation"):
+            if fhir.observation_visible(policy, row):
                 selected[query] = row["name"]
         labs = sorted(selected.items(), key=lambda item: item[1])
     for lab, label in labs:
@@ -276,13 +276,9 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
 
 
 def _point_range(point) -> str:
-    ref = point.get("reference_range") or {}
-    text = next(iter(point.get("reference_ranges") or []), {}).get("text") or ""
     if point.get("reference_range_mismatch"):
-        return f"{text} (different units)" if text else "not comparable: different units"
-    if ref.get("low") is None and ref.get("high") is None:
-        return f"{text} (in {point['converted_from']})" if text and point.get("converted_from") else text
-    return _range(ref)
+        return "not comparable: different units"
+    return _range(point.get("reference_range"))
 
 
 def _range(ref) -> str:

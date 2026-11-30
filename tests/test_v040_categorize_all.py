@@ -187,15 +187,19 @@ def test_search_checks_full_document_not_snippet(vault, kind, surface):
         assert found["results"] == [] and found["withheld"] == 1
 
 
-@pytest.mark.parametrize("kind", ["annotation", "assertion", "finding", "observation", "condition", "research"])
-def test_curated_and_coded_kinds_keep_existing_visibility(vault, kind):
-    # This control is deliberately green on the base: free-text filtering must not spread to coded kinds.
+@pytest.mark.parametrize("kind,withheld", [("annotation", False), ("assertion", False), ("finding", False),
+                                         ("observation", True), ("condition", True), ("research", True)])
+def test_coded_kinds_use_their_specific_visibility_rule(vault, kind, withheld):
     with write_txn(vault):
         search.index_doc(vault, kind=kind, ref="synthetic", title="Synthetic finding", body=WORDS,
                          category="general", ts=DAY)
-    assert search.search(vault, "pregnancy", kinds=kind, policy=HIDDEN)["results"]
-    assert search.browse(vault, kinds=kind, policy=HIDDEN)["results"]
-    assert search.fetch(vault, f"{kind}:synthetic", policy=HIDDEN)["body"] == WORDS
+    assert bool(search.search(vault, "pregnancy", kinds=kind, policy=HIDDEN)["results"]) is not withheld
+    assert bool(search.browse(vault, kinds=kind, policy=HIDDEN)["results"]) is not withheld
+    fetched = search.fetch(vault, f"{kind}:synthetic", policy=HIDDEN)
+    if withheld:
+        assert fetched["withheld"] is True and "body" not in fetched
+    else:
+        assert fetched["body"] == WORDS
 
 
 def test_variant_report_keeps_existing_category_rule(vault, tmp_path):

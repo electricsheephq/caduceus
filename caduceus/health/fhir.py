@@ -16,7 +16,8 @@ from urllib.parse import urlsplit, urlunsplit
 from ..core import search, sources
 from ..core.contracts import ImportResult
 from ..core.db import write_txn
-from ..core.policy import Category, SENSITIVE, categorize, medication_category
+from ..core.policy import (Category, SENSITIVE, categorize, hidden_sensitive, medication_category, text_checker,
+                           text_visible, visible)
 
 PARSER = "fhir"
 PARSER_VERSION = "1"
@@ -58,8 +59,8 @@ def _concept(value, *, loinc=False):
 
 
 def _category(concepts, default):
-    text = " ".join(str(text) for concept in concepts for text in
-                    [concept.get("text", ""), *[c.get("display", "") for c in concept.get("coding", [])]])
+    text = "\n".join(str(text) for concept in concepts for text in
+                     [concept.get("text", ""), *[c.get("display", "") for c in concept.get("coding", [])]])
     category = categorize(text=text, default=default)
     if category in SENSITIVE:
         return category
@@ -397,7 +398,7 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                         kept = json.dumps(document, sort_keys=True, separators=(",", ":"))
                         vault.execute("UPDATE observation SET raw_json=? WHERE id=?", (kept, row["id"]))
                         vault.execute("UPDATE search_doc SET body=? WHERE kind='observation' AND ref=?",
-                                      (kept, str(row["id"])))
+                                      (search.observation_search_body(kept), str(row["id"])))
                         continue
                     # A correction replaces every identical copy, but only the correcting resource asserts the new
                     # value: the others are remembered as superseded, so a retraction of the correction removes it.
@@ -469,7 +470,8 @@ def _withdraw_row(vault, table, row, identity):
         document.setdefault("_caduceus", {})["resource_ids"] = sorted(others)
         raw = json.dumps(document, sort_keys=True, separators=(",", ":"))
         vault.execute(f"UPDATE {table} SET raw_json=? WHERE id=?", (raw, row["id"]))
-        vault.execute("UPDATE search_doc SET body=? WHERE kind=? AND ref=?", (raw, table, str(row["id"])))
+        body = search.observation_search_body(raw) if table == "observation" else raw
+        vault.execute("UPDATE search_doc SET body=? WHERE kind=? AND ref=?", (body, table, str(row["id"])))
         return False
     search.remove_doc(vault, kind=table, ref=str(row["id"]))
     vault.execute(f"DELETE FROM {table} WHERE id=?", (row["id"],))
@@ -677,7 +679,7 @@ def _report_text(value, *, html=False):
         parser.feed(value)
         parser.close()
         value = "".join(parser.parts)
-    return " ".join(value.split())
+    return "\n".join(" ".join(line.split()) for line in value.splitlines()).strip()
 
 
 def _report_label(value):
@@ -835,6 +837,13 @@ def report_source_ids(metadata, source_id):
     return set(values if isinstance(values, list) else [source_id]) - {None}
 
 
+def _report_media_type(content_type):
+    return str(content_type or "").split(";", 1)[0].strip().lower()
+
+
+_REPORT_TEXT_MEDIA = frozenset({"text/plain", "text/html", "application/xhtml+xml", "text/markdown"})
+
+
 def _report_attachments(document, counts):
     """Decode bounded inline text only. Strip all inline bytes from the stored resource copy."""
     attachments = _read_objects(document.get("presentedForm"))
@@ -844,11 +853,11 @@ def _report_attachments(document, counts):
     for attachment in attachments:
         data = attachment.pop("data", None)
         content_type = attachment.get("contentType")
-        media_type = str(content_type or "").split(";", 1)[0].strip().lower()
+        media_type = _report_media_type(content_type)
         metadata.append({"content_type": content_type, "size": attachment.get("size"),
                          "title": attachment.get("title"), "has_inline_data": data is not None,
                          "has_url": bool(attachment.get("url"))})
-        if data is None or media_type not in ("text/plain", "text/html", "application/xhtml+xml", "text/markdown"):
+        if data is None or media_type not in _REPORT_TEXT_MEDIA:
             continue
         # Reject oversize text before decoding, even if the declared size is missing or misleading.
         if isinstance(data, str):
@@ -893,6 +902,40 @@ def _section_text(sections):
     return texts
 
 
+def report_conclusion(resource):
+    field = "description" if resource.get("resourceType") == "DocumentReference" else "conclusion"
+    return _report_text(resource.get(field))
+
+
+def report_narrative(resource, attachment_texts=()):
+    texts = list(attachment_texts)
+    kind = resource.get("resourceType")
+    if kind == "DiagnosticReport":
+        if not texts:
+            texts.append(_report_text(_report_object(resource.get("text")).get("div"), html=True))
+        texts.extend(_concept(_report_concept(c))[2] for c in _read_objects(resource.get("conclusionCode")))
+    elif kind == "Composition":
+        texts.extend([_report_text(resource.get("title")), *_section_text(resource.get("section"))])
+    return "\n".join(text for text in texts if text)
+
+
+def report_has_stripped_text(attachments):
+    return any(a.get("has_inline_data") and _report_media_type(a.get("content_type")) in _REPORT_TEXT_MEDIA
+               for a in _read_objects(attachments))
+
+
+def report_search_body(name, conclusion, narrative):
+    return "\n".join(text for text in (name, conclusion, narrative) if text)
+
+
+def report_privacy_category(name, conclusion, narrative, resource, attachments):
+    conclusion_codes = [_report_concept(c) for c in _read_objects(resource.get("conclusionCode"))]
+    privacy_text = "\n".join([name, conclusion or "", narrative or "", _report_text(resource.get("description")),
+                              *[_concept(c)[2] for c in conclusion_codes],
+                              *[_report_text(a.get("title")) for a in _read_objects(attachments)]])
+    return categorize(text=privacy_text, default=Category.RECORDS)
+
+
 def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     kind = resource["resourceType"]
     when, precision = next((parsed for value in _report_dates(resource)
@@ -911,20 +954,11 @@ def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     document = copy.deepcopy(resource)
     attachments, texts = _report_attachments(document, counts)
     conclusion_codes = [_report_concept(c) for c in _read_objects(resource.get("conclusionCode"))]
-    conclusion = _report_text(resource.get("description") if kind == "DocumentReference" else resource.get("conclusion"))
-    if kind == "DiagnosticReport":
-        if not texts:
-            texts.append(_report_text(_report_object(resource.get("text")).get("div"), html=True))
-        texts.extend(_concept(c)[2] for c in conclusion_codes)
-    elif kind == "Composition":
-        texts.extend([_report_text(resource.get("title")), *_section_text(resource.get("section"))])
-    narrative = " ".join(t for t in texts if t)
+    conclusion = report_conclusion(resource)
+    narrative = report_narrative(resource, texts)
     category = _category([concept, *conclusion_codes,
                           *[_report_concept(c) for c in _read_objects(resource.get("category"))]], Category.RECORDS)
-    privacy_text = " ".join([name, conclusion, narrative, _report_text(resource.get("description")),
-                             *[_concept(c)[2] for c in conclusion_codes],
-                             *[_report_text(a.get("title")) for a in attachments]])
-    sensitive = categorize(text=privacy_text, default=Category.RECORDS)
+    sensitive = report_privacy_category(name, conclusion, narrative, resource, attachments)
     if sensitive in SENSITIVE:
         category = sensitive
     linked_rows = [*resolver.resolve(resource.get("result"), broad=True),
@@ -1027,7 +1061,7 @@ def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     if kind == "ImagingStudy":
         resolver.refresh(kind, ref)
     search.index_doc(vault, kind="report", ref=str(ref), title=name,
-                     body=" ".join(t for t in (name, conclusion, narrative) if t), category=category, ts=when)
+                     body=report_search_body(name, conclusion, narrative), category=category, ts=when)
 
 
 def _retract_report(vault, resource, counts, full_url=None, resolver=None):
@@ -1184,16 +1218,6 @@ def _read_objects(value):
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _read_label(value):
-    for concept in _read_objects(value):
-        coding = _read_objects(concept.get("coding"))
-        labels = [concept.get("text"), *[c.get("display") for c in coding], *[c.get("code") for c in coding]]
-        label = next((s for s in labels if isinstance(s, str) and s), None)
-        if label is not None:
-            return label
-    return None
-
-
 def _read_quantity(value):
     for quantity in _read_objects(value):
         result = {key: quantity[key] for key in ("unit", "code", "system") if isinstance(quantity.get(key), str)}
@@ -1221,6 +1245,28 @@ def _stored_part(document):
     return document
 
 
+def _observation_texts(row, document):
+    texts = {row[key] for key in ("name", "value_text", "interpretation", "unit", "code", "code_system")}
+    if document is None:
+        return texts
+    part = _stored_part(document)
+    fields = [part.get(key) for key in ("code", "valueCodeableConcept", "note", "interpretation")]
+    if part is not document:
+        fields.append(document.get("code"))
+    texts.update(search._strings([document.get("status"), fields, _reference_ranges(document)]))
+    return texts
+
+
+def observation_visible(policy, row):
+    """Check the row's category and each displayed text field before using it."""
+    if not visible(policy, row["category"], kind="observation"):
+        return False
+    if not hidden_sensitive(policy):
+        return True
+    document = json.loads(row["raw_json"] or "{}")
+    return text_visible(policy, *_observation_texts(row, document))
+
+
 def _stored_quantity(document):
     """The quantity a stored row was read from: its own component's, for a row cut from a panel."""
     return _read_quantity(_stored_part(document).get("valueQuantity"))
@@ -1244,11 +1290,17 @@ def observation_query(system, code, name):
     return f"{system}|{code}" if system not in (None, "", LOINC) and code else code or name
 
 
-def clinical_series(vault, *, allow):
+def clinical_series(vault, *, allow=None, policy=None):
     """Discover visible observations before aggregation; no hidden metadata enters a group."""
     groups, withheld = {}, 0
+    check_text = text_checker(policy) if policy is not None else None
     for row in vault.execute("SELECT * FROM observation ORDER BY effective_at,id"):
-        if not allow(row["category"]):
+        if ((allow is not None and not allow(row["category"]))
+                or (policy is not None and not visible(policy, row["category"], kind="observation"))):
+            withheld += 1
+            continue
+        document = json.loads(row["raw_json"] or "{}")
+        if check_text is not None and not all(map(check_text, _observation_texts(row, document))):
             withheld += 1
             continue
         code, system = row["code"], row["code_system"]
@@ -1266,7 +1318,7 @@ def clinical_series(vault, *, allow):
         if row["unit"] is not None:
             group["units"].add(row["unit"])
         group["sources"].add(row["source"])
-        group["fhir_categories"].update(observation_categories(json.loads(row["raw_json"] or "{}")))
+        group["fhir_categories"].update(observation_categories(document))
     entries = sorted(groups.values(), key=lambda g: g["name"])
     for group in entries:
         for field in ("units", "sources", "fhir_categories"):
@@ -1293,24 +1345,18 @@ def _reference_ranges(document):
     result = []
     for ref in _read_objects(_stored_part(document).get("referenceRange")):
         entry = _read_bounds(ref)
-        if isinstance(ref.get("text"), str):
-            entry["text"] = ref["text"]
-        if (label := _read_label(ref.get("type"))) is not None:
-            entry["type"] = label
-        applies = [label for c in _read_objects(ref.get("appliesTo")) if (label := _read_label(c)) is not None]
-        if applies or ref.get("appliesTo") == []:
-            entry["applies_to"] = applies
         if age := _read_bounds(ref.get("age")):
             entry["age"] = age
         result.append(entry)
     return result
 
 
-def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False) -> dict:
+def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
+                       policy=None) -> dict:
     """Return one compatible unit per series, with explicit conversions/exclusions.
 
-    With *allow* (a category predicate), hidden results are removed before anything else is computed from them, so
-    units, coverage and unplotted results describe visible results only; ``withheld`` counts the rest."""
+    With *allow* (a category predicate) or *policy*, hidden results are removed before computing units, coverage
+    and unplotted results; ``withheld`` counts the rest."""
     from .trends import _bound, coverage
 
     name = str(name_or_code).strip()
@@ -1328,7 +1374,8 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                                         [*codes, LOINC]) if r["code"] or _normalized_name(r["name"]) == _normalized_name(name)]
     points = []
     for r in rows:
-        if allow is not None and not allow(r["category"]):
+        if ((allow is not None and not allow(r["category"]))
+                or (policy is not None and not observation_visible(policy, r))):
             # Retain only what is needed to count hidden rows within the requested date window.
             points.append({"date": r["effective_at"], "category": r["category"], "_hidden": True})
             continue
@@ -1348,7 +1395,8 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
               (low is None or _bound(p["date"], end=True) >= low) and
               (high is None or _bound(p["date"]) <= high)]
     withheld = 0
-    if allow is not None:
+    filtered = allow is not None or policy is not None
+    if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
     for point in points:
@@ -1398,4 +1446,4 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     return {"name": name, "points": points, "unplotted_points": unplotted, "unit": unit, "other_units": other_units,
             "source_policy": "individual clinical observations; most common unit after known conversions",
             "coverage": coverage([p["date"] for p in points], start, end), "calc_version": "trend/1",
-            **({"withheld": withheld} if allow is not None else {})}
+            **({"withheld": withheld} if filtered else {})}

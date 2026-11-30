@@ -170,7 +170,7 @@ def _clinvar(row):
 
 
 def _match(item, terms, calls, marker_genes):
-    text = item["title"] + " " + item["summary"]
+    text = item["title"] + "\n" + item["summary"]
     rsids = set(re.findall(r"\brs\d+\b", text)) | set(item.pop("matched_rsids", []))
     genes = set(item.pop("genes", [])) | {g for g in terms.get("genes", [])
                                                if re.search(r"\b" + re.escape(g) + r"\b", text, re.I)}
@@ -197,7 +197,7 @@ def _store(conn, item, watch_id, stamp):
         for key in ("rsids", "genes"):
             item["matched"][key] = sorted(set(item["matched"][key]) | set(matched.get(key, [])))
         item["matched"]["calls"] = {**matched.get("calls", {}), **item["matched"]["calls"]}
-        item["category"] = categorize(genes=item["matched"]["genes"], text=item["title"] + " " + item["summary"],
+        item["category"] = categorize(genes=item["matched"]["genes"], text=item["title"] + "\n" + item["summary"],
                                       default=Category.RESEARCH).value
         conn.execute("UPDATE research_item SET last_seen=?, matched_json=?, category=?, "
                      "pmid=coalesce(pmid,?), doi=coalesce(doi,?), pmcid=coalesce(pmcid,?) WHERE id=?",

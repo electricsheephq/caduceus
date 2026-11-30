@@ -87,6 +87,15 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
 
         if not conn.execute("SELECT 1 FROM settings WHERE key='clinical_replay'").fetchone() and not inventory(conn):
             mark(conn, [])
+        if not conn.execute("SELECT 1 FROM settings WHERE key='migration:report_search_fields_v2'").fetchone():
+            skipped = _reindex_reports(conn)
+            conn.execute("INSERT INTO settings(key,value_json,updated_at) "
+                         "VALUES ('migration:report_search_fields_v2',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+                         (json.dumps({"skipped_invalid_json": skipped}),))
+        if not conn.execute("SELECT 1 FROM settings WHERE key='migration:observation_search_ranges_v1'").fetchone():
+            _reindex_observation_ranges(conn)
+            conn.execute("INSERT INTO settings(key,value_json,updated_at) "
+                         "VALUES ('migration:observation_search_ranges_v1','true',strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
 
     def has_column():
         return "category" in {row[1] for row in conn.execute("PRAGMA table_info(medication_event)")}
@@ -101,7 +110,7 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
             return
         conn.execute("ALTER TABLE medication_event ADD COLUMN category TEXT NOT NULL DEFAULT 'medication'")
         for row in conn.execute("SELECT id, drug, brand, source FROM medication_event").fetchall():
-            category = medication_category(" ".join(str(x) for x in (row[1], row[2]) if x)).value
+            category = medication_category("\n".join(str(x) for x in (row[1], row[2]) if x)).value
             ref = f"user:{row[0]}" if row[3] == "user" else str(row[0])
             indexed = conn.execute("SELECT category FROM search_doc WHERE kind='medication' AND ref=?", (ref,)).fetchone()
             if indexed and indexed[0] in sensitive:
@@ -109,6 +118,59 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE medication_event SET category=? WHERE id=?", (category, row[0]))
             if indexed and indexed[0] != category:  # the search index follows, so search and fetch agree
                 conn.execute("UPDATE search_doc SET category=? WHERE kind='medication' AND ref=?", (category, ref))
+
+
+def _reindex_reports(conn):
+    from .policy import Category, SENSITIVE
+    from .search import index_doc
+    from ..health.fhir import (MAX_NARRATIVE, report_conclusion, report_has_stripped_text, report_narrative,
+                               report_privacy_category, report_search_body)
+
+    skipped = 0
+    rows = conn.execute(
+            "SELECT r.id,r.name,r.conclusion,r.narrative,r.effective_at,r.category,r.raw_json,d.category AS indexed "
+            "FROM clinical_report r LEFT JOIN search_doc d ON d.kind='report' AND d.ref=CAST(r.id AS TEXT)").fetchall()
+    for row in rows:
+        try:
+            resource = json.loads(row["raw_json"])
+        except (TypeError, ValueError, RecursionError):
+            resource = None
+        if not isinstance(resource, dict):
+            skipped += 1
+            continue
+        metadata = resource.get("_caduceus")
+        attachments = metadata.get("attachments") if isinstance(metadata, dict) else None
+        rebuild = not report_has_stripped_text(attachments)
+        conclusion = report_conclusion(resource)
+        narrative = report_narrative(resource) if rebuild else row["narrative"]
+        candidate = report_privacy_category(row["name"], conclusion, narrative, resource, attachments)
+        if rebuild:
+            narrative = narrative[:MAX_NARRATIVE]
+        category = row["category"]
+        if category == Category.RECORDS:
+            if row["indexed"] in SENSITIVE:
+                category = row["indexed"]
+            elif candidate in SENSITIVE:
+                category = candidate.value
+        if (category, conclusion, narrative) != (row["category"], row["conclusion"], row["narrative"]):
+            conn.execute("UPDATE clinical_report SET category=?,conclusion=?,narrative=? WHERE id=?",
+                         (category, conclusion, narrative, row["id"]))
+        # Preserve a prior sensitive index category, even if the stored row has a different one.
+        indexed = row["indexed"] if row["indexed"] in SENSITIVE else category
+        index_doc(conn, kind="report", ref=str(row["id"]), title=row["name"],
+                  body=report_search_body(row["name"], conclusion, narrative), category=indexed, ts=row["effective_at"])
+    return skipped
+
+
+def _reindex_observation_ranges(conn):
+    from .search import observation_search_body
+
+    rows = conn.execute("SELECT id,body FROM search_doc WHERE kind='observation' AND instr(body,?) > 0",
+                        ('"referenceRange"',)).fetchall()
+    for row in rows:
+        body = observation_search_body(row["body"])
+        if body != row["body"]:
+            conn.execute("UPDATE search_doc SET body=? WHERE id=?", (body, row["id"]))
 
 
 def open_samples(path=None) -> sqlite3.Connection:

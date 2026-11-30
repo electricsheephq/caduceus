@@ -117,10 +117,9 @@ def test_ranges_as_recorded_and_matching_bounds(vault, tmp_path):
     p = fhir.observation_series(vault, "1234-5")["points"][0]
     assert p["reference_ranges"] == [
         {"low": {"value": 4, "unit": "mg/dL", "code": "mg/dL", "system": "http://unitsofmeasure.org"},
-         "high": {"value": 9, "unit": "mg/dL"}, "text": "Synthetic recorded range <adult>",
-         "type": "Normal", "applies_to": ["synthetic-adult"],
+         "high": {"value": 9, "unit": "mg/dL"},
          "age": {"low": {"value": 18, "unit": "years"}, "high": {"value": 90, "code": "a"}}},
-        {"text": "Synthetic second range", "type": "therapeutic"}]
+        {}]
     assert p["reference_range"] == {"low": 4, "high": 9} and not p.get("reference_range_mismatch")
     assert vault.execute("SELECT raw_json FROM observation").fetchone()[0] == before
 
@@ -158,14 +157,15 @@ def test_component_ranges_and_quantity_code_match(vault, tmp_path):
 
 
 @pytest.mark.parametrize("range_value,expected", [
-    (_ranges("mmol/L"), "Synthetic recorded range &lt;adult&gt;"),
+    (_ranges("mmol/L"), "not comparable: different units"),
     ([{"low": {"value": 9876, "unit": "mmol/L"}}], "not comparable: different units"),
-    ([{"text": "Synthetic text only"}], "Synthetic text only"),
+    ([{"text": "Synthetic text only"}], ""),
 ])
-def test_brief_shows_range_text_without_incomparable_numbers(vault, tmp_path, range_value, expected):
+def test_brief_omits_range_labels_and_incomparable_numbers(vault, tmp_path, range_value, expected):
     _import(vault, tmp_path, _obs(code="4548-4", unit="%", referenceRange=range_value))
     html, withheld = brief._labs_section(vault, Policy())
-    assert expected in html and withheld == 0
+    assert f"<td>{expected}</td><td></td>" in html and withheld == 0
+    assert "Synthetic recorded range" not in html and "Synthetic text only" not in html
     assert "4 to 9" not in html and "9876" not in html
 
 
@@ -211,17 +211,17 @@ def test_fix1_name_fallback_includes_systemless_loinc_rows(vault, tmp_path, fake
 
 
 @pytest.mark.parametrize("unit,ranges,expected", [
-    ("mmol/mol", [{"text": "31 to 42"}], "31 to 42 (in mmol/mol)"),
+    ("mmol/mol", [{"text": "31 to 42"}], ""),
     ("%", [{"low": {"value": 31, "unit": "mmol/mol"}, "text": "31 to 42"}],
-     "31 to 42 (different units)"),
+     "not comparable: different units"),
     ("mmol/mol", [{"low": {"value": 4, "unit": "%"}, "text": "4 to 5.6"}],
-     "4 to 5.6 (different units)"),
+     "not comparable: different units"),
 ], ids=["converted-text", "mismatched-text", "converted-mismatched-text"])
-def test_fix1_brief_qualifies_recorded_range_text(vault, tmp_path, unit, ranges, expected):
+def test_fix1_brief_omits_range_labels_after_conversion(vault, tmp_path, unit, ranges, expected):
     _import(vault, tmp_path, _obs(code="17856-6", value=45, unit=unit, referenceRange=ranges))
     html, withheld = brief._labs_section(vault, Policy())
-    assert f"<td>{expected}</td>" in html and withheld == 0
-    assert f"<td>{ranges[0]['text']}</td>" not in html
+    assert f"<td>{expected}</td><td></td>" in html and withheld == 0
+    assert ranges[0]["text"] not in html
 
 
 def test_fix1_category_outputs_never_expose_local_codes(vault, tmp_path, fake_ctx):
@@ -272,20 +272,19 @@ def test_fix1_loinc_and_systemless_share_discovery_entry(vault, tmp_path, fake_c
 
 @pytest.mark.parametrize("extra,expected", [
     ({"appliesTo": 7}, {}),
-    ({"type": [None, {"coding": [False, {"code": "normal"}]}]}, {"type": "normal"}),
+    ({"type": [None, {"coding": [False, {"code": "normal"}]}]}, {}),
     ({"age": [False, {"low": [None, {"value": 18, "unit": "years"}], "high": "invalid"}]},
      {"age": {"low": {"value": 18, "unit": "years"}}}),
-    ({"appliesTo": {"coding": {"code": "adult"}}}, {"applies_to": ["adult"]}),
+    ({"appliesTo": {"coding": {"code": "adult"}}}, {}),
     ({"type": 7, "age": 7}, {}),
-    ({"appliesTo": [False, {"coding": [None, {"display": "Synthetic adult"}]}, "invalid"]},
-     {"applies_to": ["Synthetic adult"]}),
+    ({"appliesTo": [False, {"coding": [None, {"display": "Synthetic adult"}]}, "invalid"]}, {}),
 ], ids=["bad-applies", "type-list", "age-list", "applies-object", "bad-type-age", "mixed-applies"])
 def test_fix1_second_range_skips_unreadable_metadata(vault, tmp_path, fake_ctx, extra, expected):
     _import(vault, tmp_path, _obs(referenceRange=[{"low": {"value": 4}},
                                                 {"text": "Synthetic second", **extra}]))
     before = vault.execute("SELECT raw_json FROM observation").fetchone()[0]
     point = ops.trend_tool(fake_ctx, {"op": "labs", "lab": "1234-5"})["points"][0]
-    assert point["reference_ranges"] == [{"low": {"value": 4}}, {"text": "Synthetic second", **expected}]
+    assert point["reference_ranges"] == [{"low": {"value": 4}}, expected]
     assert point["reference_range"] == {"low": 4, "high": None}
     assert vault.execute("SELECT raw_json FROM observation").fetchone()[0] == before
 
@@ -304,6 +303,5 @@ def test_fix1_stored_range_shapes_are_read_without_ingest_changes(vault, tmp_pat
         vault.execute("UPDATE observation SET raw_json=?", (json.dumps(document),))
     before = vault.execute("SELECT raw_json FROM observation").fetchone()[0]
     point = ops.trend_tool(fake_ctx, {"op": "labs", "lab": "1234-5"})["points"][0]
-    assert point["reference_ranges"] == [{"low": {"value": 4, "unit": "mg/dL"},
-                                           "text": "Synthetic stored", "type": "normal"}]
+    assert point["reference_ranges"] == [{"low": {"value": 4, "unit": "mg/dL"}}]
     assert vault.execute("SELECT raw_json FROM observation").fetchone()[0] == before
