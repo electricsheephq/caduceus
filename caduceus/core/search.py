@@ -33,24 +33,61 @@ def _strings(value) -> list[str]:
     return found
 
 
+def _document_strings(body):
+    try:
+        return _strings(json.loads(body))
+    except (ValueError, RecursionError):
+        return [body]
+
+
+def observation_search_body(body):
+    """Omit range labels from a copy, including ranges nested in component rows."""
+    if '"referenceRange"' not in body:
+        return body
+    try:
+        document = json.loads(body)
+    except (ValueError, RecursionError):
+        return body
+    pending, changed = [document], False
+    while pending:
+        part = pending.pop()
+        if isinstance(part, dict):
+            ranges = part.get("referenceRange")
+            for bounds in ranges if isinstance(ranges, list) else [ranges]:
+                if isinstance(bounds, dict):
+                    for key in ("text", "type", "appliesTo"):
+                        if key in bounds:
+                            del bounds[key]
+                            changed = True
+            pending.extend(part.values())
+        elif isinstance(part, list):
+            pending.extend(part)
+    return json.dumps(document, sort_keys=True, separators=(",", ":")) if changed else body
+
+
 def _visible(conn, policy, row, resolver):
     # Reports share the records base category, and cannot repeat any currently hidden linked result or study.
     kind = row["kind"]
     if not visible(policy, row["category"], kind="observation" if kind == "report" else kind):
         return False
-    if kind == "observation" and hidden_sensitive(policy):
+    if kind in {"observation", "condition"} and hidden_sensitive(policy):
+        if not text_visible(policy, row["title"], *_document_strings(row["body"])):
+            return False
+        if kind == "condition":
+            return True
         from ..health.fhir import observation_visible
 
-        observation = conn.execute("SELECT name,value_text,raw_json,category FROM observation WHERE id=?",
-                                   (row["ref"],)).fetchone()
-        # Standalone index documents have no stored observation fields to recheck.
+        observation = conn.execute("SELECT * FROM observation WHERE id=?", (row["ref"],)).fetchone()
+        # A standalone document has already passed its title and body check.
         return observation is None or observation_visible(policy, observation)
-    if kind in {"journal", "phenotype", "medication", "report"} and not text_visible(
-            policy, f"{row['title']}\n{row['body']}"):
+    if kind in {"journal", "phenotype", "medication", "report", "research"} and not text_visible(
+            policy, row["body"], row["title"]):
         return False
     if kind != "report":
         return True
-    report = conn.execute("SELECT category,status,json_extract(raw_json,'$._caduceus') AS metadata FROM clinical_report WHERE id=?",
+    report = conn.execute("SELECT category,status,json_extract(raw_json,'$._caduceus') AS metadata "
+                          "FROM clinical_report WHERE id=? "
+                          "AND CASE WHEN json_valid(raw_json) THEN json_type(raw_json)='object' ELSE 0 END",
                           (row["ref"],)).fetchone()
     if report is None or not visible(policy, report["category"], kind="observation"):
         return False
@@ -78,11 +115,14 @@ def index_doc(conn: sqlite3.Connection, *, kind: str, ref: str, title: str, body
     if kind not in KINDS:
         raise ValueError(f"unknown search kind {kind!r}")
     category = Category(category).value
+    body = body or ""
+    if kind == "observation":
+        body = observation_search_body(body)
     conn.execute(
         "INSERT INTO search_doc(kind, ref, title, body, category, ts) VALUES (?,?,?,?,?,?) "
         "ON CONFLICT(kind, ref) DO UPDATE SET title=excluded.title, body=excluded.body, "
         "category=excluded.category, ts=excluded.ts",
-        (kind, ref, title or "", body or "", category, ts),
+        (kind, ref, title or "", body, category, ts),
     )
 
 
@@ -265,6 +305,8 @@ def fetch(conn: sqlite3.Connection, ref: str, *, policy: Policy, allow=None) -> 
             return {"ref": ref, "withheld": True, "reason": "hidden by your privacy settings"}
         result = {"ref": ref, "kind": row["kind"], "title": row["title"], "body": row["body"],
                   "category": row["category"], "date": row["ts"]}
+        if kind == "observation":
+            result["body"] = observation_search_body(result["body"])
         if kind == "report":
             report = _fetch_report(conn, key, policy=policy, resolver=resolver)
             if report is None:

@@ -26,7 +26,7 @@ duplicates.
 | `policy.medication_category(text)` | The category of one of the user's own medications: sensitive when its text says so or when the drug is prescribed mainly for a sensitive condition (an SSRI, a contraceptive). Never used for gene–drug records, which stay drug-response items. |
 | `contracts.ImportResult`, `contracts.Call`, `contracts.CallState`, `contracts.SourceKind` | Shared types. |
 
-**Free-text privacy on read (#43, #50):** `journal`, `phenotype`, `medication` and clinical `report` items
+**Free-text privacy on read (#43, #50):** `journal`, `phenotype`, `medication`, `condition`, `research` and clinical `report` items
 must also pass `allowed` for **every** category in `sensitive_categories` of their words. Search query,
 browse and fetch check the full search document title and body, never just its snippet. Other readers check
 the stored text: journal text, phenotype trait/text, and report name/conclusion/narrative. Medication readers
@@ -36,10 +36,12 @@ chart markers, trend drug-start dates and research-watch terms/reasons all use t
 Lookup/gene phenotype notes use the same visibility rule; hidden
 captures return only `saved` and a note, without names, text or dates. Hidden read items are counted without
 their details. Brief questions likewise check every named category. Existing marker, linked-report and base-kind
-checks still apply. Observations also check the name, free value text and notes separately in search, browse, fetch,
-linked report results, lab discovery, trends, the brief and the session plan. Annotations, assertions, findings,
-conditions and research keep their curated or coded read-time category checks. Read-time scans run only patterns
-for currently hidden sensitive categories and do no scanning when none are hidden.
+checks still apply. Search, browse and fetch check each JSON key and string separately for Conditions and
+Observations. Linked observations, lab discovery, trends, the brief and the session plan also check the stored name,
+free value text, notes, interpretation, code and value coding labels, and the parent panel's code. The research
+digest checks all returned strings, including its explanations and metadata. Annotations, assertions and findings
+keep their curated or coded read-time category checks. Read-time scans run only patterns for currently hidden
+sensitive categories and do no scanning when none are hidden.
 
 **Importer error handling:** catch exceptions, call `finish_import(status="failed", errors=[...])`, and return the result. Check
 an optional `cancel: threading.Event` between batches, and finish `cancelled` when it is set.
@@ -298,9 +300,9 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.
 - **`observation_series` points** carry `date`, `value`, `unit`, `reference_range`, `reference_ranges`, `interpretation`, `source` and `category`. HbA1c is converted to % (NGSP); other mixed units are never pooled in `points`.
-  - `reference_ranges` preserves every range on the stored row's own part (its component for panel rows), without conversion. Present keys only: `low`/`high` quantities (`value`, `unit`, `code`, `system`), `text`, `type` (display or code), `applies_to` (display or code list), and `age` with `low`/`high` quantities.
-  - Compatibility `reference_range` keeps the first range's numeric bounds. If a bound supplies a unit or code matching neither the result's original unit nor its quantity code, `reference_range_mismatch: true` nulls both bounds. Unitless bounds keep existing behavior; known HbA1c/glucose conversions apply only to comparable bounds. The brief shows the first range's text for mismatches or text-only ranges. Mismatches append "(different units)", or use "not comparable: different units" without text. When a converted point displays recorded text without a mismatch, it appends "(in <original unit>)" using `converted_from`. Unit comparison stays exact and case-sensitive; recorded text is never converted. Stored JSON is unchanged.
-  - Read helpers accept an object or an array for categories, coding, reference ranges, type, appliesTo, age and quantity bounds, skipping non-object entries and unreadable fields. Singular output fields use the first readable object; missing labels are omitted rather than invented. Ingest behavior is unchanged.
+  - `reference_ranges` preserves every range on the stored row's own part (its component for panel rows), without conversion. Present keys only: `low`/`high` quantities (`value`, `unit`, `code`, `system`) and `age` with `low`/`high` quantities. Range `text`, `type`, and `appliesTo` labels are excluded from word checks, search indexing, browse snippets, fetch JSON, trends, the brief and the session plan. The `migration:observation_search_ranges_v1` migration updates old search documents without changing stored observation rows.
+  - Compatibility `reference_range` keeps the first range's numeric bounds. If a bound supplies a unit or code matching neither the result's original unit nor its quantity code, `reference_range_mismatch: true` nulls both bounds. Unitless bounds keep existing behavior; known HbA1c/glucose conversions apply only to comparable bounds. The brief displays the comparable bounds or "not comparable: different units" for mismatches. Unit comparison stays exact and case-sensitive.
+  - Read helpers accept an object or an array for categories, coding, reference ranges, age and quantity bounds, skipping non-object entries and unreadable fields. Singular output fields use the first readable object. Ingest behavior is unchanged.
   - With `allow` (a category predicate), hidden results are removed **before** anything else is computed, so `unit`, `other_units`, `coverage` and `unplotted_points` describe visible results only, and `withheld` counts the rest. Callers that show results always pass it.
 
 **Records semantics:**
@@ -398,9 +400,11 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   stored, `plain_text` of it (NFKC, soft hyphen, zero-width space and joiners, word joiner and BOM dropped and, separately, read as spaces; other Cf characters are not handled yet (#50), every
   whitespace run one space) and `plain_text` of each line on its own. A topic counts when any reading names it, so the
   check is never looser than matching the stored text (0.4.1). `categorize` (import-time) reads its supplied text with
-  field boundaries preserved. The vault migration `migration:report_search_fields_v1` joins each report's stored name,
-  conclusion and narrative with newlines and updates its search document and FTS entry in the same transaction. It
-  preserves existing sensitive categories. Older narratives retain the text as stored, including any flattened boundaries.
+  field and line boundaries preserved. The vault migration `migration:report_search_fields_v2` rebuilds narratives
+  from stored FHIR JSON using the importer's text extraction. It retains older narratives when stripped inline text
+  attachments prevent reconstruction. It joins each report's name, conclusion and narrative with newlines and
+  updates the report and its search document and FTS entry in one transaction while preserving sensitive categories.
+  The migration marker records the count of skipped invalid JSON rows.
 - **FHIR import receipts.** `report` counts newly stored report rows. `ignored` remains the total count of
   unsupported resources; `ignored_by_type` splits it by resourceType, retaining only 1-64 ASCII letters,
   otherwise `other`. `observation_by_category` counts newly stored observation rows once per distinct category
@@ -544,7 +548,8 @@ markers supplied by the pack or derived definitions that have no report row. APO
   medication selection does no text scan.
 - **Matching** to the user's genotypes happens locally.
 - **Dedupe:** by PMID, DOI or ClinVar id.
-- **Digests:** the first run gives a top-3 seed digest; later runs give only new items.
+- **Digests:** the first run gives a top-3 seed digest; later runs give only new items. The tool filters both
+  immediate and background deliveries using the current item's category and all displayed text, and counts withheld items.
 - **Pair-first seed:** allowed current drugs select public pack genes/rsids and all pack drug aliases. Pair genes
   supplement the primary query. After primary/ClinVar work, each linked drug gets one relevance-ranked Europe PMC
   page (25, five years, genetics terms), with genes/rsids, drug aliases and genetics terms each restricted to

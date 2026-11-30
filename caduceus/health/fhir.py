@@ -397,7 +397,7 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                         kept = json.dumps(document, sort_keys=True, separators=(",", ":"))
                         vault.execute("UPDATE observation SET raw_json=? WHERE id=?", (kept, row["id"]))
                         vault.execute("UPDATE search_doc SET body=? WHERE kind='observation' AND ref=?",
-                                      (kept, str(row["id"])))
+                                      (search.observation_search_body(kept), str(row["id"])))
                         continue
                     # A correction replaces every identical copy, but only the correcting resource asserts the new
                     # value: the others are remembered as superseded, so a retraction of the correction removes it.
@@ -469,7 +469,8 @@ def _withdraw_row(vault, table, row, identity):
         document.setdefault("_caduceus", {})["resource_ids"] = sorted(others)
         raw = json.dumps(document, sort_keys=True, separators=(",", ":"))
         vault.execute(f"UPDATE {table} SET raw_json=? WHERE id=?", (raw, row["id"]))
-        vault.execute("UPDATE search_doc SET body=? WHERE kind=? AND ref=?", (raw, table, str(row["id"])))
+        body = search.observation_search_body(raw) if table == "observation" else raw
+        vault.execute("UPDATE search_doc SET body=? WHERE kind=? AND ref=?", (body, table, str(row["id"])))
         return False
     search.remove_doc(vault, kind=table, ref=str(row["id"]))
     vault.execute(f"DELETE FROM {table} WHERE id=?", (row["id"],))
@@ -671,7 +672,7 @@ def _report_text(value, *, html=False):
         parser.feed(value)
         parser.close()
         value = "".join(parser.parts)
-    return " ".join(value.split())
+    return "\n".join(" ".join(line.split()) for line in value.splitlines()).strip()
 
 
 def _report_label(value):
@@ -829,6 +830,13 @@ def report_source_ids(metadata, source_id):
     return set(values if isinstance(values, list) else [source_id]) - {None}
 
 
+def _report_media_type(content_type):
+    return str(content_type or "").split(";", 1)[0].strip().lower()
+
+
+_REPORT_TEXT_MEDIA = frozenset({"text/plain", "text/html", "application/xhtml+xml", "text/markdown"})
+
+
 def _report_attachments(document, counts):
     """Decode bounded inline text only. Strip all inline bytes from the stored resource copy."""
     attachments = _read_objects(document.get("presentedForm"))
@@ -838,11 +846,11 @@ def _report_attachments(document, counts):
     for attachment in attachments:
         data = attachment.pop("data", None)
         content_type = attachment.get("contentType")
-        media_type = str(content_type or "").split(";", 1)[0].strip().lower()
+        media_type = _report_media_type(content_type)
         metadata.append({"content_type": content_type, "size": attachment.get("size"),
                          "title": attachment.get("title"), "has_inline_data": data is not None,
                          "has_url": bool(attachment.get("url"))})
-        if data is None or media_type not in ("text/plain", "text/html", "application/xhtml+xml", "text/markdown"):
+        if data is None or media_type not in _REPORT_TEXT_MEDIA:
             continue
         # Reject oversize text before decoding, even if the declared size is missing or misleading.
         if isinstance(data, str):
@@ -887,6 +895,23 @@ def _section_text(sections):
     return texts
 
 
+def report_narrative(resource, attachment_texts=()):
+    texts = list(attachment_texts)
+    kind = resource.get("resourceType")
+    if kind == "DiagnosticReport":
+        if not texts:
+            texts.append(_report_text(_report_object(resource.get("text")).get("div"), html=True))
+        texts.extend(_concept(_report_concept(c))[2] for c in _read_objects(resource.get("conclusionCode")))
+    elif kind == "Composition":
+        texts.extend([_report_text(resource.get("title")), *_section_text(resource.get("section"))])
+    return "\n".join(text for text in texts if text)
+
+
+def report_has_stripped_text(attachments):
+    return any(a.get("has_inline_data") and _report_media_type(a.get("content_type")) in _REPORT_TEXT_MEDIA
+               for a in _read_objects(attachments))
+
+
 def report_search_body(name, conclusion, narrative):
     return "\n".join(text for text in (name, conclusion, narrative) if text)
 
@@ -918,13 +943,7 @@ def _report(vault, resource, source_id, counts, full_url=None, resolver=None):
     attachments, texts = _report_attachments(document, counts)
     conclusion_codes = [_report_concept(c) for c in _read_objects(resource.get("conclusionCode"))]
     conclusion = _report_text(resource.get("description") if kind == "DocumentReference" else resource.get("conclusion"))
-    if kind == "DiagnosticReport":
-        if not texts:
-            texts.append(_report_text(_report_object(resource.get("text")).get("div"), html=True))
-        texts.extend(_concept(c)[2] for c in conclusion_codes)
-    elif kind == "Composition":
-        texts.extend([_report_text(resource.get("title")), *_section_text(resource.get("section"))])
-    narrative = "\n".join(t for t in texts if t)
+    narrative = report_narrative(resource, texts)
     category = _category([concept, *conclusion_codes,
                           *[_report_concept(c) for c in _read_objects(resource.get("category"))]], Category.RECORDS)
     sensitive = report_privacy_category(name, conclusion, narrative, resource, attachments)
@@ -1187,16 +1206,6 @@ def _read_objects(value):
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
-def _read_label(value):
-    for concept in _read_objects(value):
-        coding = _read_objects(concept.get("coding"))
-        labels = [concept.get("text"), *[c.get("display") for c in coding], *[c.get("code") for c in coding]]
-        label = next((s for s in labels if isinstance(s, str) and s), None)
-        if label is not None:
-            return label
-    return None
-
-
 def _read_quantity(value):
     for quantity in _read_objects(value):
         result = {key: quantity[key] for key in ("unit", "code", "system") if isinstance(quantity.get(key), str)}
@@ -1231,8 +1240,13 @@ def observation_visible(policy, row):
     if not hidden_sensitive(policy):
         return True
     document = json.loads(row["raw_json"] or "{}")
-    notes = search._strings(_stored_part(document).get("note"))
-    return text_visible(policy, row["name"], row["value_text"] or "", *notes)
+    part = _stored_part(document)
+    fields = [part.get(key) for key in ("code", "valueCodeableConcept", "note", "interpretation")]
+    if part is not document:
+        fields.append(document.get("code"))
+    return text_visible(policy, row["name"], row["value_text"], row["interpretation"], row["unit"],
+                        row["code"], row["code_system"],
+                        *search._strings([document.get("status"), fields, _reference_ranges(document)]))
 
 
 def _stored_quantity(document):
@@ -1308,13 +1322,6 @@ def _reference_ranges(document):
     result = []
     for ref in _read_objects(_stored_part(document).get("referenceRange")):
         entry = _read_bounds(ref)
-        if isinstance(ref.get("text"), str):
-            entry["text"] = ref["text"]
-        if (label := _read_label(ref.get("type"))) is not None:
-            entry["type"] = label
-        applies = [label for c in _read_objects(ref.get("appliesTo")) if (label := _read_label(c)) is not None]
-        if applies or ref.get("appliesTo") == []:
-            entry["applies_to"] = applies
         if age := _read_bounds(ref.get("age")):
             entry["age"] = age
         result.append(entry)

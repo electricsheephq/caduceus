@@ -24,7 +24,7 @@ from .core.contracts import SourceKind
 from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
-                          medication_category, text_visible, visible)
+                          hidden_sensitive, medication_category, text_visible, visible)
 from .tools import MEDICATION_RULE, ToolError
 
 _CONFIG_DEFAULTS = {**DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90}
@@ -1167,7 +1167,9 @@ _WATCH_PENDING: list[dict] = []   # holders for runs that finished after their t
 
 def _filter_watch(result: dict, policy) -> dict:
     items = list(result.get("new_items") or [])
-    shown = [i for i in items if visible(policy, i.get("category", Category.RESEARCH), kind="research")]
+    check_words = bool(hidden_sensitive(policy))
+    shown = [i for i in items if visible(policy, i.get("category", Category.RESEARCH), kind="research")
+             and (not check_words or text_visible(policy, *search_index._strings(i)))]
     return {**result, "new_items": shown, **_withheld(len(items) - len(shown))}
 
 
