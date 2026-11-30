@@ -11,10 +11,10 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
   - the `limits` lists and the `guidance` and `disclaimer` fields in tool results;
   - the research-watch and daily-check scheduled prompts;
   - the guide, research, session and setup skills.
-- **Unchanged: the medication-safety rule.** Its wording is the same in each of those places: never suggest starting, stopping or changing a medication or its dose, and for any medication decision say to talk to the prescriber. Medication answers still end with "Talk to your prescriber before changing anything."
+- **Unchanged: the medication-safety rule.** Its wording is the same in each of those places: never suggest starting, stopping or changing a medication or its dose, and for any medication decision say to talk to the prescriber. Medication answers still end with "Talk to your prescriber before changing anything." Other health answers (labs, trends, research items that touch no medication) now end without a closing line.
 - **Unchanged: the accuracy limits.** These still come with every result: the consumer-chip caveat, each gene–drug entry's own limits and evidence level, and the labels for unconfirmed and ambiguous calls.
-- **Unchanged: documents.** The rebuilt variant report and the doctor brief keep their printed notes, as do the README and the plugin listing.
-- **Already scheduled jobs keep their old prompt.** A research-watch or daily-check schedule you created before 0.4.4 still ends with the old line. To change it, remove the schedule and arm the blueprint again.
+- **Unchanged: documents.** The rebuilt variant report and the doctor brief keep their printed notes word for word, as do the README and the plugin listing.
+- **Already scheduled jobs keep their old prompt.** Hermes stores the prompt text in each scheduled job, so a research-watch or daily-check schedule you created before 0.4.4 still ends with the old line. To change it, remove the schedule and arm the blueprint again.
 
 ## 0.4.3 — 2026-11-24
 

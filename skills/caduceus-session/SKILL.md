@@ -5,7 +5,7 @@ description: Walk someone through their DNA and health data for the first time, 
 
 # A first guided session with Caduceus
 
-Use this when the user asks you to go through their results: "walk me through my DNA", "what does my data say", or the first conversation after they import their files. Every caduceus-guide rule still applies: answer from the tools, cite each claim, give the limits line, and never give medication advice.
+Use this when the user asks you to go through their results: "walk me through my DNA", "what does my data say", or the first conversation after they import their files. Every caduceus-guide rule still applies: answer from the tools, cite each claim, give the chip caveats, and never give medication advice.
 
 Cover one area per turn and let the user set the pace. Before each area, ask whether to go on.
 

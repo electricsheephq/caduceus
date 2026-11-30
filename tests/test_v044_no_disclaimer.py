@@ -7,7 +7,7 @@ from caduceus.knowledge import pack
 from caduceus.tools import MEDICATION_RULE, TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
-GONE = ("not medical advice", "information with limits", "information, not medical")
+GONE = ("not medical advice", "information with limits", "information, not medical", "limits line")
 RULE = ("Never suggest starting, stopping or changing a medication or its dose; for any medication decision, "
         "say to talk to the prescriber.")
 
@@ -60,3 +60,12 @@ def test_skills_ask_for_no_disclaimer_and_keep_the_prescriber_line():
     guide = (ROOT / "skills" / "caduceus-guide" / "SKILL.md").read_text(encoding="utf-8")
     assert 'End every answer about a medication with: "Talk to your prescriber before changing anything."' in guide
     assert "Add no disclaimer line to any answer." in guide
+
+
+def test_the_printed_brief_keeps_its_0_4_3_note():
+    assert pack.PRINTED_NOTE == (
+        "Information with limits, not a diagnosis or a dosing recommendation. Chip data do not replace "
+        "clinical pharmacogenetic testing. Do not start, stop, switch or dose a drug from this result; "
+        "talk to your prescriber.")
+    source = (ROOT / "caduceus" / "brief.py").read_text(encoding="utf-8")
+    assert "from .knowledge.pack import PRINTED_NOTE as disclaimer" in source

@@ -339,7 +339,7 @@ def _genes_section(vault, meds, policy, genes=None) -> tuple[str, int]:
                       f"<th>Status</th><th>What it means</th></tr>{''.join(rows)}</table></div>")
     disclaimer = ""
     try:
-        from .knowledge.pack import DISCLAIMER as disclaimer
+        from .knowledge.pack import PRINTED_NOTE as disclaimer
     except ImportError:
         pass
     return ("<h2>Genes and your medications</h2>" + "".join(blocks)
