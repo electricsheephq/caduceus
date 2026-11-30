@@ -8,6 +8,8 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 - **Oura Ring sync.** Connect Oura to store daily health and sleep data in your local vault. Ask for trends or the scores and contributors for a date range.
 - **Health sync.** The existing daily blueprint uses Conduit when available, or Health Auto Export otherwise, and includes Oura when connected. You can choose which sources it reads.
 - **Provider preference.** Daily trends pick the best available provider for each metric. Change the order in `source_preference`.
+- **Hidden topics stay hidden in more places (#50).** Separate fields are no longer joined with spaces before the topic check, so one field's last word can't switch off a topic in the next. Observations, conditions and research items are checked on every string Caduceus shows or matches, not only by their stored category. Reports already in the vault are re-indexed once. Reference-range labels are no longer shown; the numbers stay.
+- **No duplicate Condition row after a category conflict (#39).** A later dated copy with the text Caduceus kept now updates that row instead of adding a second one.
 
 ## 0.4.4 — 2026-11-30
 
