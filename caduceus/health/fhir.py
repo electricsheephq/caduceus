@@ -561,11 +561,10 @@ def _condition(vault, resource, source_id, when, precision, counts, full_url=Non
     current = False if clinical in ("resolved", "inactive", "remission") else (
         True if clinical in ("active", "recurrence", "relapse") else None)
     identity = _identity(resource, full_url)
-    dated_copy = when is not None and row_id is None
     inherited_category = False
     if identity:
         same = [row for row in vault.execute(
-            "SELECT id,onset,name,raw_json,category FROM condition WHERE source='fhir' AND code_system IS ? AND code IS ? "
+            "SELECT id,onset,name,raw_json,category,dedupe_key FROM condition WHERE source='fhir' AND code_system IS ? AND code IS ? "
             "AND EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?) ORDER BY id",
             (system, code, identity)).fetchall()
             if system is not None or code is not None or _normalized_name(row["name"]) == _normalized_name(name)]
@@ -580,9 +579,12 @@ def _condition(vault, resource, source_id, when, precision, counts, full_url=Non
                            counts, full_url, row_id=row["id"])
             return
         if when is not None:
-            if dated_copy:
-                # A category conflict can leave the key based on text the row did not keep.
-                row_id = next((row["id"] for row in known if row["onset"] == when), None)
+            if row_id is None and not any(row["dedupe_key"] == key for row in known):
+                # #39: after a category conflict kept a row's first text, its key was built from the other copy's
+                # text. A later copy with that kept text (same identity, code and onset) must find it by id. An exact
+                # key match always wins, and a renamed copy still gets its own row.
+                row_id = next((row["id"] for row in known if row["onset"] == when
+                               and _normalized_name(row["name"]) == _normalized_name(name)), None)
             unknown = [row for row in same if row["onset"] is None]
             stored = next((row for row in unknown if row["category"] in {c.value for c in SENSITIVE}), None)
             if stored is not None:
@@ -606,7 +608,7 @@ def _condition(vault, resource, source_id, when, precision, counts, full_url=Non
         title += f" [onset unknown; recorded {recorded}]"
     column, value = ("dedupe_key", key) if row_id is None else ("id", row_id)
     previous = vault.execute(
-        f"SELECT id,name,clinical_status,raw_json,category,recorded FROM condition WHERE {column}=?", (value,)).fetchone()
+        f"SELECT id,clinical_status,raw_json,category,recorded FROM condition WHERE {column}=?", (value,)).fetchone()
     if previous is None:
         raw = _raw(resource, precision, verification_status=verification, current=current,
                    resource_ids=[identity] if identity else [], recorded_precision=recorded_precision, **scope)
@@ -623,21 +625,17 @@ def _condition(vault, resource, source_id, when, precision, counts, full_url=Non
     if conflict:  # the stored text stays under its own category; only the status moves
         document = {key: value for key, value in old.items() if key not in ("clinicalStatus", "verificationStatus")}
         document.update({key: resource[key] for key in ("clinicalStatus", "verificationStatus") if key in resource})
-        stored_name = _concept(old.get("code"))[2]
-        title = stored_name + title[len(name):]
-        name = stored_name
+        title = _concept(old.get("code"))[2] + title[len(name):]
         recorded = previous["recorded"]
         recorded_precision = old.get("_caduceus", {}).get("recorded_precision")
         if when is None:
             title = title.rsplit(" [onset unknown; recorded ", 1)[0] + f" [onset unknown; recorded {recorded}]"
     if (previous["clinical_status"] != clinical or _status(old.get("verificationStatus")) != verification
-            or previous["recorded"] != recorded or inherited_category
-            or (dated_copy and row_id is not None and previous["name"] != name)):
+            or previous["recorded"] != recorded or inherited_category):
         raw = _raw(document, precision, verification_status=verification, current=current, resource_ids=sorted(ids),
                    recorded_precision=recorded_precision, **scope)
-        vault.execute("UPDATE condition SET name=?,clinical_status=?,raw_json=?,source_id=?,category=?,recorded=? WHERE id=?",
-                      (name if dated_copy else previous["name"], clinical, raw, source_id, category.value,
-                       recorded, previous["id"]))
+        vault.execute("UPDATE condition SET clinical_status=?,raw_json=?,source_id=?,category=?,recorded=? WHERE id=?",
+                      (clinical, raw, source_id, category.value, recorded, previous["id"]))
         search.index_doc(vault, kind="condition", ref=str(previous["id"]), title=title, body=raw,
                          category=category, ts=when or recorded)
         counts["condition_updated"] = counts.get("condition_updated", 0)+1

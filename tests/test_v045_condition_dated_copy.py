@@ -66,9 +66,38 @@ def test_plain_dated_copy_updates_in_place(vault):
     after = _only_condition(vault, copy)
     assert counts["condition"] == 0 and counts["condition_updated"] == 1
     assert after["id"] == before["id"] and after["clinical_status"] == "resolved"
+    # A renamed copy keeps its own row, as before #39: the id match needs the stored text.
     renamed = _condition("Synthetic finding beta", onset="2025-01-01", clinical="resolved")
-    assert fhir.ingest(vault, renamed, None)["condition_updated"] == 1
-    assert _only_condition(vault, renamed)["id"] == before["id"]
+    assert fhir.ingest(vault, renamed, None)["condition"] == 1
+    names = [row["name"] for row in vault.execute("SELECT name FROM condition ORDER BY id")]
+    assert names == ["Synthetic finding alpha", "Synthetic finding beta"]
+
+
+def test_exact_key_wins_over_the_id_match_on_an_old_duplicate(vault):
+    # A vault from before the fix can hold two rows for one identity and onset (a plain rename).
+    fhir.ingest(vault, _condition("Synthetic finding alpha", onset="2025-01-01"), None)
+    fhir.ingest(vault, _condition("Synthetic finding beta", onset="2025-01-01"), None)
+    changes = vault.total_changes
+    counts = fhir.ingest(vault, _condition("Synthetic finding beta", onset="2025-01-01"), None)
+    assert counts["condition"] == 0 and not counts.get("condition_updated") and vault.total_changes == changes
+    fhir.ingest(vault, _condition("Synthetic finding beta", onset="2025-01-01", clinical="resolved"), None)
+    rows = {row["name"]: row["clinical_status"] for row in vault.execute("SELECT name,clinical_status FROM condition")}
+    assert rows == {"Synthetic finding alpha": "active", "Synthetic finding beta": "resolved"}
+
+
+def test_a_rename_by_one_identity_leaves_a_shared_row_alone(vault):
+    alpha = _condition("Synthetic finding alpha", onset="2025-01-01")
+    fhir.ingest(vault, alpha, None)
+    fhir.ingest(vault, {**alpha, "id": "c2"}, None)  # the same finding asserted by a second resource
+    assert vault.execute("SELECT count(*) FROM condition").fetchone()[0] == 1
+    fhir.ingest(vault, _condition("Synthetic depression beta", onset="2025-01-01"), None)
+    rows = vault.execute("SELECT name FROM condition ORDER BY id").fetchall()
+    assert [row["name"] for row in rows] == ["Synthetic finding alpha", "Synthetic depression beta"]
+    retraction = _condition("Synthetic depression beta", onset="2025-01-01")
+    retraction["verificationStatus"] = {"coding": [{"code": "entered-in-error"}]}
+    fhir.ingest(vault, retraction, None)
+    names = [row["name"] for row in vault.execute("SELECT name FROM condition")]
+    assert names == ["Synthetic finding alpha"]
 
 
 def test_dated_copy_with_different_onset_stays_separate(vault):
