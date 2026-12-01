@@ -305,20 +305,23 @@ Date windows are 90 days and timestamp windows are seven days. A completely read
 own cursor to two days before the last day read. The first backfill window commits the original start with its
 data so an interruption preserves the retry boundary. Future-dated documents are ignored. A skipped document
 holds the cursor. An incomplete document window inserts new IDs only, preserving existing contents, dates
-and fetch times. For daily collections other than `sleep`, it rebuilds just the in-window days of those
-new IDs from stored records in reader order. Sleep and event totals wait for a complete read. Series reads keep their usual
-sample upserts when allowed. An unverified non-profile read on an established account (a recorded account ID
-or a saved non-blank profile) stores no documents or samples, including ring configuration and series, and
-holds the dated collection's cursor for a verified complete retry. A vault without an established account
-can still store and derive from reads without verification. Complete document windows upsert their records.
+and fetch times. Each new daily ID rebuilds its day from stored records in reader order, including a spare
+day returned outside the window. New sleep periods add their in-window intervals and rebuild the night measurements
+and HRV series from the highest-ranked stored period on each affected night. New sessions and workouts rebuild
+their day totals from all stored events of that collection. Other nights and event days keep their samples.
+Series reads keep their usual sample upserts when allowed. An unverified read on an established account
+(a recorded account ID or a saved non-blank profile) stores no documents or samples, including profiles,
+ring configuration and series. It holds existing dated cursors for a verified complete retry. A held collection
+without a cursor gets neither a cursor nor a hold marker. Held undated collections are reported as skipped.
+A vault without an established account can derive from unverified reads and release a hold on a complete retry.
+Complete document windows upsert their records.
 Sleep and event totals replace the whole window from the reply. Complete daily reads rebuild every window day
-with a stored record or an Oura sample of the collection's kinds, plus any old day of a record that moved.
+with a stored record or an Oura sample of the collection's kinds, every returned day and the old day of each moved record.
 They clear those samples and project the same stored record that the scores reader shows: latest fetch, then
 highest row ID. Each read's fetch time is strictly later than the collection's newest stored one. Sync rebuilds
 rollups and the Oura heart-rate range only after committed sample writes or replacements, including on
 cancellation. Trend reads can still refresh rollups when source preference changes. Events deleted in Oura
-remain stored and visible in `op=tags`, `op=scores` and `op=oura`, and their derived totals follow the latest
-complete read. A document with a missing or blank id is skipped. A sync checks `personal_info`
+remain stored and visible in `op=tags`, `op=scores` and `op=oura`. A document with a missing or blank id is skipped. A sync checks `personal_info`
 first when it can request it. An account mismatch stops the sync after reading the profile, reports failure,
 and leaves Oura documents, samples, rollups, and cursors untouched. Disconnect retains the recorded account ID.
 The first legacy sync seeds only collections with stored 0.5.x documents from the last successful watermark.
@@ -327,7 +330,7 @@ with its marker committed alongside the samples.
 Both migrations are additive and retryable.
 
 Rows saved before account establishment stay in the pool until `/caduceus erase`. A 0.6.0 vault with two saved
-non-blank profiles cannot verify and holds non-profile reads until erase. A persistently skipped record pins
+non-blank profiles cannot verify and holds all reads until erase. A persistently skipped record pins
 its window. Existing records wait for a complete read to receive revisions, while new records can still be
 inserted.
 

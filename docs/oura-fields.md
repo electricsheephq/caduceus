@@ -60,12 +60,14 @@ Run `/caduceus oura connect` again to approve new permissions. Each dated collec
 so a newly approved collection can backfill independently. `/caduceus oura status` shows the ring
 details and the outcome of the last sync by collection. Caduceus keeps stored Oura documents until
 `/caduceus erase` removes them along with the rest of the vault. Events deleted in Oura remain
-stored and visible in `op=tags`, `op=scores` and `op=oura`. Their derived totals follow the latest
-complete read for the date window. A complete daily read rebuilds trends from the latest stored record for
-each day in the window with a record or samples, and for the old day of any record that moved. An incomplete
-document read can add new records. New daily records update the trends for their days within the window,
-including days that already had a score. Revisions to existing records, sleep and event totals wait for a complete retry.
-An unverified read on an established account stores no non-profile records or samples and holds dated
-collections for a verified retry. A vault with no established account can still sync without personal info.
+stored and visible in `op=tags`, `op=scores` and `op=oura`. A complete read replaces sleep and event totals
+for the date window. Complete daily reads rebuild trends for days with stored records or samples in the window,
+for every returned day and for the old day of a moved record. An incomplete read can add new records. Each new
+daily record updates its day's trends, even on a spare day returned by Oura. New sleep periods add their intervals
+within the window and update the affected nights' measurements and HRV from the main stored period. New sessions
+and workouts update day totals from the stored events. Revisions to existing records wait for a complete retry.
+On an established account, an unverified read skips profiles, records and readings, including ring configuration.
+It holds existing cursors and creates no new ones. A vault without an established account can sync without
+personal info and release a held cursor after a complete retry.
 Rollups and the Oura heart-rate range refresh when samples are written or replaced, even if the run is
 cancelled after those samples are saved.

@@ -1,20 +1,24 @@
 """Seeded offline Oura sync sequences and replay oracle."""
 import json
 import random
-from contextlib import closing
-from datetime import date, timedelta
+from contextlib import closing, ExitStack
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from threading import Event
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 SEED = 6102
 SEED_COUNT = 64
 SEEDS = range(SEED, SEED + SEED_COUNT)
 TODAY = date(2024, 3, 10)
-DAYS = tuple((TODAY - timedelta(days=offset)).isoformat() for offset in (2, 1, 0))
+BACKFILL = 93
+DAYS = tuple((TODAY - timedelta(days=offset)).isoformat() for offset in (92, 4, 3, 2, 1, 0))
 PROFILE = {"id": "account-a"}
 B_SCORE = 19
+DAILY = {"daily_activity": "activity_score", "daily_readiness": "readiness_score"}
+COLLECTIONS = (*DAILY, "sleep", "session", "workout")
 UNVERIFIED_PATHS = ("no-scope", "403", "refresh")
 READS = (("complete", "partial", "cancelled") +
          tuple(f"{path}-{reply}" for path in UNVERIFIED_PATHS for reply in ("empty", "b")))
@@ -22,59 +26,96 @@ OPERATIONS = ("add", "revise", "move", "omit", "double")
 TABLES = ("oura_document", "sample", "daily_rollup", "oura_heart_rate_range", "oura_cursor")
 
 
-def activity(ident, day, score):
-    return {"id": ident, "day": day, "score": score, "steps": score * 100, "active_calories": score * 2}
+def record(collection, ident, day, value):
+    fields = {"id": ident, "day": day}
+    if collection == "daily_activity":
+        return {**fields, "score": value, "steps": value * 100, "active_calories": value * 2}
+    if collection == "daily_readiness":
+        return {**fields, "score": value, "temperature_deviation": value / 100}
+    if collection == "sleep":
+        start = f"{day}T03:00:00Z"
+        return {**fields, "type": "long_sleep", "bedtime_start": start, "total_sleep_duration": value * 60,
+                "average_hrv": value, "hrv": {"interval": 300, "timestamp": start, "items": [value]}}
+    start = datetime.fromisoformat(f"{day}T10:00:00+00:00")
+    duration = timedelta(seconds=30) if ident.startswith("b-") else timedelta(minutes=value)
+    return {**fields, "start_datetime": start.isoformat(), "end_datetime": (start + duration).isoformat(),
+            "calories": value, "distance": value * 10}
 
 
 def seeded_sequence(seed):
     rng = random.Random(seed)
-    stream = {f"a-start-{index}": activity(f"a-start-{index}", day, 60 + index)
-              for index, day in enumerate(DAYS[:2])}
-    initial = list(stream.values())
-    steps = []
+    stream = {}
+    for coll in COLLECTIONS:
+        stream[coll] = {}
+        for index, day in enumerate((DAYS[0], DAYS[2], DAYS[-2])):
+            ident = f"a-{coll}-start-{index}"
+            stream[coll][ident] = record(coll, ident, day, 60 + index)
+    initial = {coll: list(pool.values()) for coll, pool in stream.items()}
+    steps, retries = [], []
     for index in range(rng.randint(2, 4)):
-        kind, operation = rng.choice(READS), rng.choice(OPERATIONS)
-        ident = rng.choice(tuple(stream))
-        day = rng.choice(DAYS)
-        if operation in ("add", "double"):
-            for sibling in range(2 if operation == "double" else 1):
-                new_id = f"a-{index}-{sibling}"
-                stream[new_id] = activity(new_id, day, rng.randint(40, 99))
-        elif operation == "revise":
-            score = 40 + (stream[ident]["score"] - 39) % 60
-            stream[ident] = activity(ident, stream[ident]["day"], score)
-        elif operation == "move":
-            new_day = rng.choice([day for day in DAYS if day != stream[ident]["day"]])
-            stream[ident] = {**stream[ident], "day": new_day}
-
-        records = [record for key, record in stream.items() if operation != "omit" or key != ident]
-        step = {"kind": kind, "operation": operation, "target": ident}
+        kind = rng.choice(READS)
+        step = {"kind": kind, "operations": {}, "records": {}}
+        for coll, pool in stream.items():
+            operation, ident = rng.choice(OPERATIONS), rng.choice(tuple(pool))
+            day = rng.choice(DAYS)
+            if operation in ("add", "double"):
+                for sibling in range(2 if operation == "double" else 1):
+                    new_id = f"a-{coll}-{index}-{sibling}"
+                    pool[new_id] = record(coll, new_id, day, rng.randint(40, 99))
+            elif operation in ("revise", "move"):
+                old_day = pool[ident]["day"]
+                day = rng.choice([d for d in DAYS if d != old_day]) if operation == "move" else old_day
+                pool[ident] = record(coll, ident, day, rng.randint(40, 99))
+            step["operations"][coll] = (operation, ident)
+            step["records"][coll] = [doc for key, doc in pool.items() if operation != "omit" or key != ident]
+            if coll in DAILY and index % 2:
+                # Oura can return unchanged IDs in a different order on a later read.
+                step["records"][coll].reverse()
         if kind == "partial":
-            records.append({})
-        elif kind not in ("complete", "cancelled"):
+            step["partial"] = rng.choice(COLLECTIONS)
+        elif kind == "cancelled":
+            step["cancel_after"] = rng.choice(COLLECTIONS)
+        elif kind != "complete":
             path, reply_kind = kind.rsplit("-", 1)
             step["unverified"] = path
-            records = [activity(f"b-{index}", day, B_SCORE)] if reply_kind == "b" else []
-        steps.append({**step, "records": records})
-    return {"initial": initial, "steps": steps, "final": list(stream.values())}
+            step["records"] = {coll: ([record(coll, f"b-{coll}-{index}", rng.choice(DAYS), B_SCORE)]
+                                      if reply_kind == "b" else []) for coll in COLLECTIONS}
+        steps.append(step)
+        retries.append({coll: list(pool.values()) for coll, pool in stream.items()})
+    return {"initial": initial, "steps": steps, "retries": retries, "final": retries[-1]}
 
 
-def run_step(samples, vault, step, *, established, legacy_scopes_only=False):
-    # Import from whichever source tree the caller is exercising.
+def sequence_reads(sequence):
+    initial = {"kind": "complete", "records": sequence["initial"], "initial": True}
+    final = {"kind": "complete", "records": sequence["final"]}
+    return [initial, *sequence["steps"], final]
+
+
+def run_step(samples, vault, step, *, established, inclusive, legacy_scopes_only=False, trace=None):
+    from caduceus.core import sources
     from caduceus.health import oura
 
     unverified = step.get("unverified")
     scopes = ["daily", "workout"]
-    if not legacy_scopes_only and unverified != "no-scope" and (established or unverified):
-        scopes.append("personal")
-    # A vault without an established account can see a refresh, but never a successful profile check.
+    if not legacy_scopes_only:
+        # Introduce session after setup to exercise held reads with no existing cursor.
+        if not step.get("initial"):
+            scopes.append("session")
+        if unverified != "no-scope" and (established or unverified):
+            scopes.append("personal")
     profile = PROFILE if established else {"id": ""}
     cancel = Event()
-    activity_read = False
+    read = []
+    partial = step.get("partial")
+    cancel_after = step.get("cancel_after")
+    if legacy_scopes_only:
+        # v0.5.1 exposed workout but had no session endpoint.
+        partial = "workout" if partial == "session" else partial
+        cancel_after = "workout" if cancel_after == "session" else cancel_after
 
     def opener(request, **_):
-        nonlocal activity_read
-        collection = urlsplit(request.full_url).path.rsplit("/", 1)[-1]
+        url = urlsplit(request.full_url)
+        collection = url.path.rsplit("/", 1)[-1]
         if collection == "personal_info":
             if unverified == "403":
                 raise HTTPError(request.full_url, 403, "synthetic", {}, None)
@@ -82,24 +123,39 @@ def run_step(samples, vault, step, *, established, legacy_scopes_only=False):
         else:
             if unverified == "refresh" and request.get_header("Authorization") == "Bearer initial":
                 raise HTTPError(request.full_url, 401, "synthetic", {}, None)
-            if step["kind"] == "cancelled" and activity_read and collection != "daily_activity":
-                cancel.set()
-            if collection == "daily_activity":
-                activity_read = True
-            body = {"data": step["records"] if collection == "daily_activity" else []}
+            bounds = parse_qs(url.query)
+            first, end = bounds["start_date"][0], bounds["end_date"][0]
+            docs = [doc for doc in step["records"].get(collection, [])
+                    if first <= doc["day"] and (doc["day"] <= end if inclusive else doc["day"] < end)]
+            read.append({"collection": collection, "first": first, "end": end, "records": docs,
+                         "partial": partial == collection})
+            body = {"data": docs + ([{"day": first}] if partial == collection else [])}
         return BytesIO(json.dumps(body).encode())
 
     def access(*, rejected=None):
         return "reconnected" if rejected else "initial"
 
+    # Both versions report progress after committing the window, including their last window.
+    update = sources.update_progress
+
+    def progress(*args, **kwargs):
+        update(*args, **kwargs)
+        if cancel_after and read and read[-1]["collection"] == cancel_after:
+            cancel.set()
+
     client = oura.OuraClient(access, opener=opener)
     today = TODAY + timedelta(days=1) if established and unverified else TODAY
-    result = oura.sync_oura(client, samples, vault, backfill_days=3, today=today, scopes=scopes, cancel=cancel)
-    assert result.status == ("cancelled" if step["kind"] == "cancelled" else "succeeded"), result.as_dict()
-    if step["kind"] == "partial":
-        assert result.counts["documents_skipped"] == 1
+    with patch.object(sources, "update_progress", progress):
+        result = oura.sync_oura(client, samples, vault, backfill_days=BACKFILL, today=today, scopes=scopes, cancel=cancel)
+    assert result.status == ("cancelled" if cancel_after else "succeeded"), result.as_dict()
+    if partial:
+        assert result.counts["documents_skipped"] == sum(w["partial"] for w in read) > 0
     if established and unverified:
         assert result.warnings.count(oura._ACCOUNT_HELD) == 1
+    if step.get("initial"):
+        assert len([w for w in read if w["collection"] == "daily_activity"]) > 1
+    if trace is not None:
+        trace.extend(read)
     return result
 
 
@@ -120,87 +176,111 @@ def oracle_state(samples):
 def assert_no_b_data(samples):
     assert not samples.execute("SELECT 1 FROM oura_document WHERE document_id GLOB 'b-*' "
                                "OR json_extract(record_json,'$.score')=?", (B_SCORE,)).fetchone()
-    assert not samples.execute("SELECT 1 FROM sample WHERE value IN (?,?,?)",
-                               (B_SCORE, B_SCORE * 100, B_SCORE * 2)).fetchone()
-    assert not samples.execute("SELECT 1 FROM daily_rollup WHERE value IN (?,?,?)",
-                               (B_SCORE, B_SCORE * 100, B_SCORE * 2)).fetchone()
+    for coll, metric in DAILY.items():
+        assert not samples.execute("SELECT 1 FROM sample WHERE type=? AND value=?", ("oura:" + metric, B_SCORE)).fetchone()
+        assert not samples.execute("SELECT 1 FROM daily_rollup WHERE metric=? AND value=?", (metric, B_SCORE)).fetchone()
+    assert not samples.execute("SELECT 1 FROM daily_rollup WHERE metric='hrv_rmssd_sleep' AND value=?", (B_SCORE,)).fetchone()
+    assert not samples.execute("SELECT 1 FROM daily_rollup WHERE metric IN ('session_minutes','workout_minutes') "
+                               "AND value<>CAST(value AS INTEGER)").fetchone()
+
+
+def shown_scores(scores):
+    shown = {metric: {} for metric in DAILY.values()}
+    start, last = date.fromisoformat(DAYS[0]), date.fromisoformat(DAYS[-1])
+    while start <= last:
+        end = min(last, start + timedelta(days=30))
+        days = json.loads(scores({"op": "scores", "from": start.isoformat(), "to": end.isoformat()}))["days"]
+        for day in days:
+            for collection, metric in DAILY.items():
+                if collection in day:
+                    shown[metric][day["day"]] = day[collection]["score"]
+        start = end + timedelta(days=1)
+    return shown
 
 
 def assert_scores_match(samples, scores):
-    published = dict(samples.execute("SELECT day,value FROM daily_rollup WHERE metric='activity_score'"))
-    shown = json.loads(scores({"op": "scores", "from": DAYS[0], "to": DAYS[-1]}))["days"]
-    assert published == {day["day"]: day["daily_activity"]["score"] for day in shown}
+    for metric, expected in shown_scores(scores).items():
+        assert dict(samples.execute("SELECT day,value FROM daily_rollup WHERE metric=?", (metric,))) == expected
 
 
-def activity_records(samples):
-    return {row["document_id"]: row for row in samples.execute("SELECT * FROM oura_document WHERE collection='daily_activity'")}
+def document_rows(samples, coll):
+    return {row["document_id"]: row for row in samples.execute("SELECT * FROM oura_document WHERE collection=?", (coll,))}
 
 
-def samples_outside(samples, days):
-    return [tuple(row) for row in samples.execute("SELECT * FROM sample ORDER BY id") if row["local_day"] not in days]
+def copy_and_retry(samples, vault, retry, inclusive):
+    from caduceus.core.db import connect
+
+    with closing(connect(":memory:")) as s, closing(connect(":memory:")) as v:
+        samples.backup(s)
+        vault.backup(v)
+        run_step(s, v, retry, established=True, inclusive=inclusive)
+        return oracle_state(s)
 
 
 def pytest_generate_tests(metafunc):
     metafunc.parametrize("seed", SEEDS)
     metafunc.parametrize("established", [True, False], ids=["established", "no-account"])
+    metafunc.parametrize("inclusive", [True, False], ids=["inclusive", "exclusive"])
 
 
-def test_seeded_oura_sequences(samples, vault, fake_ctx, tmp_path, seed, established):
+def test_seeded_oura_sequences(samples, vault, fake_ctx, seed, established, inclusive):
     from caduceus.core.db import open_samples, open_vault
+    from caduceus.health import oura
     from caduceus.tools import make_handler
 
     sequence = seeded_sequence(seed)
-    initial = {"kind": "complete", "records": sequence["initial"]}
-    final = {"kind": "complete", "records": sequence["final"]}
     scores = make_handler("caduceus_trend", fake_ctx)
-    keys_sql = "SELECT collection,document_id,id FROM oura_document"
-
-    try:
-        run_step(samples, vault, initial, established=established)
-        assert_scores_match(samples, scores)
-        keys = {tuple(row) for row in samples.execute(keys_sql)}
-        for step in sequence["steps"]:
-            unverified = step.get("unverified")
-            if established and unverified:
-                # The refresh path verifies the profile before the credential switches.
-                predicate = "WHERE collection<>'personal_info'" if unverified == "refresh" else ""
-                before = {table: table_rows(samples, table, predicate=predicate if table == "oura_document" else "")
-                          for table in TABLES}
-            if step["kind"] == "partial":
-                previous_records = activity_records(samples)
-                additions = {doc["id"]: doc for doc in step["records"] if "id" in doc and doc["id"] not in previous_records}
-                inserted_days = {doc["day"] for doc in additions.values()}
-                untouched = samples_outside(samples, inserted_days)
-            run_step(samples, vault, step, established=established)
-            if step["kind"] == "partial":
-                records = activity_records(samples)
-                assert previous_records.items() <= records.items()
-                assert {ident: json.loads(row["record_json"]) for ident, row in records.items()
-                        if ident not in previous_records} == additions
-                assert samples_outside(samples, inserted_days) == untouched
-            if established:
-                assert_no_b_data(samples)  # (i)
-            else:
-                assert not samples.execute("SELECT 1 FROM settings WHERE key='oura_account_id'").fetchone()
-            assert_scores_match(samples, scores)  # (ii)
-            if established and unverified:
-                after = {table: table_rows(samples, table, predicate=predicate if table == "oura_document" else "")
-                         for table in TABLES}
-                assert after == before  # (iii)
-            actual_keys = {tuple(row) for row in samples.execute(keys_sql)}
-            assert keys <= actual_keys  # (iv)
-            keys = actual_keys
+    keys = set()
+    with ExitStack() as stack:
         if established:
-            run_step(samples, vault, final, established=True)
-            assert_no_b_data(samples)
-            assert_scores_match(samples, scores)
-            assert keys <= {tuple(row) for row in samples.execute(keys_sql)}
-            with (closing(open_samples(tmp_path / "oracle-samples.db")) as oracle_samples,
-                  closing(open_vault(tmp_path / "oracle-vault.db")) as oracle_vault):
-                for step in (initial, *sequence["steps"], final):
-                    if not step.get("unverified"):
-                        run_step(oracle_samples, oracle_vault, step, established=True)
-                assert oracle_state(samples) == oracle_state(oracle_samples)  # (v)
-    except AssertionError as exc:
-        exc.add_note(f"seed={seed}, established={established}, sequence={sequence!r}")
-        raise
+            oracle_samples = stack.enter_context(closing(open_samples(":memory:")))
+            oracle_vault = stack.enter_context(closing(open_vault(":memory:")))
+        for index, step in enumerate(sequence_reads(sequence)):
+            try:
+                unverified = step.get("unverified")
+                if established and unverified:
+                    predicate = "WHERE collection<>'personal_info'" if unverified == "refresh" else ""
+                    before = {t: table_rows(samples, t, predicate=predicate if t == "oura_document" else "") for t in TABLES}
+                partial = step.get("partial")
+                if partial:
+                    prior = document_rows(samples, partial)
+                    if partial in DAILY:
+                        kinds = oura._daily_kinds(partial)
+                        prior_samples = [r for r in samples.execute("SELECT * FROM sample ORDER BY id") if r["type"] in kinds]
+                windows = []
+                run_step(samples, vault, step, established=established, inclusive=inclusive, trace=windows)
+                if partial:
+                    additions = {doc["id"]: doc for w in windows if w["collection"] == partial for doc in w["records"]
+                                 if doc["id"] not in prior}
+                    rows = document_rows(samples, partial)
+                    assert prior.items() <= rows.items()
+                    assert {ident: json.loads(row["record_json"]) for ident, row in rows.items() if ident not in prior} == additions
+                    if partial in DAILY:
+                        days = {doc["day"] for doc in additions.values()}
+                        assert [r for r in samples.execute("SELECT * FROM sample ORDER BY id")
+                                if r["type"] in kinds and r["local_day"] not in days] == [
+                                    r for r in prior_samples if r["local_day"] not in days]
+                if established:
+                    assert_no_b_data(samples)  # (i)
+                else:
+                    assert not samples.execute("SELECT 1 FROM settings WHERE key='oura_account_id'").fetchone()
+                assert_scores_match(samples, scores)  # (ii)
+                if established and unverified:
+                    assert before == {t: table_rows(samples, t, predicate=predicate if t == "oura_document" else "")
+                                      for t in TABLES}  # (iii), including missing cursors
+                current = {tuple(r) for r in samples.execute("SELECT collection,document_id,id FROM oura_document")}
+                assert keys <= current  # (iv)
+                keys = current
+                if established:
+                    if not unverified:
+                        run_step(oracle_samples, oracle_vault, step, established=True, inclusive=inclusive)
+                    if 1 <= index <= len(sequence["steps"]):
+                        retry = {"kind": "complete", "records": sequence["retries"][index - 1]}
+                        assert copy_and_retry(samples, vault, retry, inclusive) == copy_and_retry(
+                            oracle_samples, oracle_vault, retry, inclusive)  # (v) for this prefix
+                    else:
+                        assert oracle_state(samples) == oracle_state(oracle_samples)
+            except AssertionError as exc:
+                exc.add_note(f"seed={seed}, inclusive={inclusive}, established={established}, step={index}, "
+                             f"sequence={sequence['steps']!r}")
+                raise

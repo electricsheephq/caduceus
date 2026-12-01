@@ -54,7 +54,7 @@ def test_skipped_session_preserves_window_until_clean_retry(samples, vault, skip
     scopes = ["session", "personal"]
     assert sync(wire_client(personal_info=profile, session=[original]), samples, vault, scopes=scopes).status == "succeeded"
     previous = cursors(samples)
-    before = stored_samples(samples)
+    assert values(samples) == {"session_minutes": 30, "session_count": 1}
     malformed = {
         "missing-id": {key: value for key, value in original.items() if key != "id"},
         "oversized": {**original, "detail": "x" * oura.MAX_DOCUMENT},
@@ -67,7 +67,7 @@ def test_skipped_session_preserves_window_until_clean_retry(samples, vault, skip
                   scopes=scopes, today=tomorrow)
     query = "SELECT document_id,record_json FROM oura_document WHERE collection='session'"
     assert {ident: json.loads(raw) for ident, raw in samples.execute(query)} == {"original": original, "new": new}
-    assert stored_samples(samples) == before
+    assert values(samples) == {"session_minutes": 60, "session_count": 2}
     assert cursors(samples) == previous
     assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
     assert sum("session" in warning and "skipped 1 document" in warning for warning in result.warnings) == 1
