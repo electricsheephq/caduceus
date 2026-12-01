@@ -61,13 +61,13 @@ def test_skipped_session_preserves_window_until_clean_retry(samples, vault, skip
         "not-an-object": "synthetic malformed record",
         "unreadable": {**original, "detail": float("nan")},
     }[skipped]
-    new = session("new")
+    new = {**session("new"), "end_datetime": f"{DAY}T10:10:00Z"}
     tomorrow = TODAY + timedelta(days=1)
     result = sync(wire_client(personal_info=profile, session=[malformed, new]), samples, vault,
                   scopes=scopes, today=tomorrow)
     query = "SELECT document_id,record_json FROM oura_document WHERE collection='session'"
     assert {ident: json.loads(raw) for ident, raw in samples.execute(query)} == {"original": original, "new": new}
-    assert values(samples) == {"session_minutes": 60, "session_count": 2}
+    assert values(samples) == {"session_minutes": 10, "session_count": 1}
     assert cursors(samples) == previous
     assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
     assert sum("session" in warning and "skipped 1 document" in warning for warning in result.warnings) == 1
@@ -75,7 +75,7 @@ def test_skipped_session_preserves_window_until_clean_retry(samples, vault, skip
     clean = sync(wire_client(personal_info=profile, session=[new]), samples, vault, scopes=scopes, today=tomorrow)
     assert clean.status == "succeeded" and clean.counts["since"] == previous["session"]
     assert {row[0] for row in samples.execute(query)} == {"original", "new"}
-    assert values(samples) == {"session_minutes": 30, "session_count": 1}
+    assert values(samples) == {"session_minutes": 10, "session_count": 1}
     assert cursors(samples)["session"] == (tomorrow - timedelta(days=2)).isoformat()
 
 

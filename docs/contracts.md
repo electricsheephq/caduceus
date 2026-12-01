@@ -306,9 +306,11 @@ own cursor to two days before the last day read. The first backfill window commi
 data so an interruption preserves the retry boundary. Future-dated documents are ignored. A skipped document
 holds the cursor. An incomplete document window inserts new IDs only, preserving existing contents, dates
 and fetch times. Each new daily ID rebuilds its day from stored records in reader order, including a spare
-day returned outside the window. New sleep periods add their in-window intervals and rebuild the night measurements
-and HRV series from the highest-ranked stored period on each affected night. New sessions and workouts rebuild
-their day totals from all stored events of that collection. Other nights and event days keep their samples.
+day returned outside the window. On an incomplete sleep, session or workout read, projection uses the returned
+IDs and their stored versions. A new sleep period rebuilds sleep intervals on the in-window mornings its
+intervals touch, using the periods from that reply. The highest-ranked returned period supplies the affected
+night's measurements and HRV series when the night falls inside the window. A new session or workout rebuilds
+its day totals from the events in that reply. Other nights, mornings and event days keep their samples.
 Series reads keep their usual sample upserts when allowed. An unverified read on an established account
 (a recorded account ID or a saved non-blank profile) stores no documents or samples, including profiles,
 ring configuration and series. It holds existing dated cursors for a verified complete retry. A held collection

@@ -10,8 +10,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 SEED = 6102
-SEED_COUNT = 64
-SEEDS = range(SEED, SEED + SEED_COUNT)
+# The two extra seeds delete a session and a workout during partial reads.
+SEEDS = (*range(SEED, SEED + 64), 6170, 6296)
 TODAY = date(2024, 3, 10)
 BACKFILL = 93
 DAYS = tuple((TODAY - timedelta(days=offset)).isoformat() for offset in (92, 4, 3, 2, 1, 0))
@@ -22,7 +22,8 @@ COLLECTIONS = (*DAILY, "sleep", "session", "workout")
 UNVERIFIED_PATHS = ("no-scope", "403", "refresh")
 READS = (("complete", "partial", "cancelled") +
          tuple(f"{path}-{reply}" for path in UNVERIFIED_PATHS for reply in ("empty", "b")))
-OPERATIONS = ("add", "revise", "move", "omit", "double")
+OPERATIONS = ("add", "revise", "move", "omit", "double", "reissue")
+EVENTS = ("session", "workout")
 TABLES = ("oura_document", "sample", "daily_rollup", "oura_heart_rate_range", "oura_cursor")
 
 
@@ -56,7 +57,9 @@ def seeded_sequence(seed):
         kind = rng.choice(READS)
         step = {"kind": kind, "operations": {}, "records": {}}
         for coll, pool in stream.items():
-            operation, ident = rng.choice(OPERATIONS), rng.choice(tuple(pool))
+            operations = OPERATIONS + ("delete",) if coll in EVENTS else OPERATIONS
+            operation = rng.choice(operations) if pool else "add"
+            ident = rng.choice(tuple(pool)) if pool else None
             day = rng.choice(DAYS)
             if operation in ("add", "double"):
                 for sibling in range(2 if operation == "double" else 1):
@@ -66,6 +69,12 @@ def seeded_sequence(seed):
                 old_day = pool[ident]["day"]
                 day = rng.choice([d for d in DAYS if d != old_day]) if operation == "move" else old_day
                 pool[ident] = record(coll, ident, day, rng.randint(40, 99))
+            elif operation == "reissue":
+                old_day = pool.pop(ident)["day"]
+                new_id = f"a-{coll}-{index}-reissued"
+                pool[new_id] = record(coll, new_id, old_day, rng.randint(40, 99))
+            elif operation == "delete":
+                del pool[ident]
             step["operations"][coll] = (operation, ident)
             step["records"][coll] = [doc for key, doc in pool.items() if operation != "omit" or key != ident]
             if coll in DAILY and index % 2:

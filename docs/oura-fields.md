@@ -63,9 +63,10 @@ details and the outcome of the last sync by collection. Caduceus keeps stored Ou
 stored and visible in `op=tags`, `op=scores` and `op=oura`. A complete read replaces sleep and event totals
 for the date window. Complete daily reads rebuild trends for days with stored records or samples in the window,
 for every returned day and for the old day of a moved record. An incomplete read can add new records. Each new
-daily record updates its day's trends, even on a spare day returned by Oura. New sleep periods add their intervals
-within the window and update the affected nights' measurements and HRV from the main stored period. New sessions
-and workouts update day totals from the stored events. Revisions to existing records wait for a complete retry.
+daily record updates its day's trends, even on a spare day returned by Oura. A new sleep period refreshes the
+in-window mornings its intervals touch and updates measurements and HRV for its night when that night is in the
+window. New sessions and workouts refresh totals for their days. These sleep and event totals use the records
+returned in that reply, using the stored version of each existing ID until a complete retry.
 On an established account, an unverified read skips profiles, records and readings, including ring configuration.
 It holds existing cursors and creates no new ones. A vault without an established account can sync without
 personal info and release a held cursor after a complete retry.

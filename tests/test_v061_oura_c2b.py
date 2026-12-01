@@ -39,7 +39,7 @@ def test_partial_new_nights_and_event_days(samples, vault, collection):
         today = TODAY + timedelta(days=i)
         records = [oversized, record(f"new-{i}", today.isoformat(), 3, 30)]
         if i:
-            records += [record("shorter", DAY, 5, 15), record("new-main", DAY, 6, 40)]
+            records += [record("new-0", DAY, 3, 35), record("shorter", DAY, 5, 15), record("new-main", DAY, 6, 40)]
         result = read(records, today)
         assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
         assert samples.execute(untouched, (DAY_BEFORE,)).fetchall() == before

@@ -358,15 +358,21 @@ def _sleep_ranges(doc):
             yield start, start + timedelta(seconds=seconds), "AsleepUnspecified"
 
 
-def _sleep_samples(doc, source_id, first, last):
+def _sleep_intervals(doc, first, last):
     for start, end, stage in _sleep_ranges(doc):
         while start < end:
             day = sleep_morning(start)
             stop = min(end, datetime.combine(day, clock_time(12), start.tzinfo))
             if first <= day <= last:
-                yield _sample(source_id, "sleep_hours", day.isoformat(), start, stop, start.utcoffset(),
-                              stage="HKCategoryValueSleepAnalysis" + stage)
+                yield day, start, stop, stage
             start = stop
+
+
+def _sleep_samples(doc, source_id, first, last, *, mornings=None):
+    for day, start, stop, stage in _sleep_intervals(doc, first, last):
+        if mornings is None or day in mornings:
+            yield _sample(source_id, "sleep_hours", day.isoformat(), start, stop, start.utcoffset(),
+                          stage="HKCategoryValueSleepAnalysis" + stage)
 
 
 def _main_day_documents(collection, entries):
@@ -416,17 +422,13 @@ def _daily_kinds(collection):
 
 
 def _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel):
-    """Rebuild affected days from stored records in reader order, ranking sleep and summing events."""
+    """Rebuild affected days from stored records in reader order."""
     for day in sorted(days):
         _check_cancel(cancel)
         _clear_window(samples, kinds, day, day, counts)
         rows = samples.execute("SELECT record_json,source_id FROM oura_document WHERE collection=? AND day=? "
                                "ORDER BY fetched_at, id", (collection, day.isoformat()))
         entries = [(day, json.loads(raw), source_id) for raw, source_id in rows]
-        if collection in ("session", "workout"):
-            events = (doc for _, doc, _ in entries)
-            _store_samples(samples, _event_totals(collection, events, day, entries[-1][2], offset), counts)
-            continue
         for _, (doc, source_id) in _main_day_documents(collection, entries).items():
             _store_samples(samples, _day_samples(collection, doc, day, source_id, offset), counts)
 
@@ -476,21 +478,43 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
             _store_samples(samples, _day_samples(collection, doc, day, doc_source_id, offset), counts)
 
 
-def _project_inserted(samples, collection, inserted, source_id, first, last, offset, counts, cancel):
+def _project_inserted(samples, collection, inserted, reply, source_id, first, last, offset, counts, cancel):
+    """Rebuild days affected by new sleep or event IDs from this reply's accepted versions."""
     if collection in ("session", "workout"):
         kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
-    else:
-        kinds = _daily_kinds(collection)
-    if collection == "sleep":
-        inserted = [(day, doc) for day, doc in inserted if _period_type(doc) is not None]
-        offset = _recent_sleep_offset(samples)
-        for _, doc in inserted:
+        events = {day: [] for day, _ in inserted if day is not None}
+        for day, doc, _ in reply:
+            if day in events:
+                events[day].append(doc)
+        for day, docs in events.items():
             _check_cancel(cancel)
-            _store_samples(samples, _sleep_samples(doc, source_id, first, last), counts)
-        # Existing intervals still contribute to the night. Only its main-period metrics and HRV are replaced.
-        kinds += (type_id("hrv_rmssd"),)
-    days = {day for day, _ in inserted if day is not None}
-    _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel)
+            _clear_window(samples, kinds, day, day, counts)
+            _store_samples(samples, _event_totals(collection, docs, day, source_id, offset), counts)
+        return
+
+    nights, mornings = set(), set()
+    for day, doc in inserted:
+        _check_cancel(cancel)
+        if _period_type(doc) is None:
+            continue
+        if day is not None and first <= day <= last:
+            nights.add(day)
+        mornings.update(day for day, *_ in _sleep_intervals(doc, first, last))
+    for morning in sorted(mornings):
+        _check_cancel(cancel)
+        _clear_window(samples, (type_id("sleep_hours"),), morning, morning, counts)
+    if mornings:
+        for _, doc, origin in reply:
+            _check_cancel(cancel)
+            if _period_type(doc) is not None:
+                _store_samples(samples, _sleep_samples(doc, origin, first, last, mornings=mornings), counts)
+    kinds = _daily_kinds("sleep") + (type_id("hrv_rmssd"),)
+    offset = _recent_sleep_offset(samples)
+    winners = _main_day_documents("sleep", (entry for entry in reply if entry[0] in nights))
+    for day, (doc, origin) in winners.items():
+        _check_cancel(cancel)
+        _clear_window(samples, kinds, day, day, counts)
+        _store_samples(samples, _day_samples("sleep", doc, day, origin, offset), counts)
 
 
 def _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset, *, complete):
@@ -511,12 +535,15 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
     complete = complete and counts["documents_skipped"] == skipped
     daily = collection in _DAY_FIELDS and collection != "sleep"
-    project_inserts = not complete and (collection in _DAY_FIELDS or collection in ("session", "workout"))
+    partial_reply = not complete and collection in ("sleep", "session", "workout")
     with write_txn(samples):
-        stored = dict(_stored_days(samples, collection, list(documents))) if daily or project_inserts else {}
+        stored = {}
+        if daily or partial_reply:
+            stored = {row[0]: row[1:] for row in _stored_rows(samples, collection, list(documents),
+                                                             with_records=partial_reply)}
         moved = set()
         if complete:
-            for ident, old in stored.items():
+            for ident, (old,) in stored.items():
                 new = documents[ident][0]
                 if old is not None and old != (new.isoformat() if new else None):
                     try:
@@ -535,18 +562,25 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
         if complete:
             _replace_window_samples(samples, collection, documents.values(), src.id, first, last, offset, counts, cancel,
                                     moved=moved)
-        elif project_inserts:
+        elif daily or partial_reply:
             inserted = [entry for ident, entry in documents.items() if ident not in stored]
-            if inserted:
-                _project_inserted(samples, collection, inserted, src.id, first, last, offset, counts, cancel)
+            if inserted and daily:
+                days = {day for day, _ in inserted if day is not None}
+                _rebuild_daily(samples, collection, _daily_kinds(collection), days, offset, counts, cancel)
+            elif inserted:
+                reply = {ident: (day, doc, src.id) for ident, (day, doc) in documents.items()}
+                for ident, (day, raw, origin) in stored.items():
+                    reply[ident] = (date.fromisoformat(day) if day else None, json.loads(raw), origin)
+                _project_inserted(samples, collection, inserted, reply.values(), src.id, first, last, offset, counts, cancel)
     counts["documents"][collection] += len(documents)
 
 
-def _stored_days(samples, collection, idents):
+def _stored_rows(samples, collection, idents, *, with_records):
+    fields = "document_id,day,record_json,source_id" if with_records else "document_id,day"
     for i in range(0, len(idents), 500):
         chunk = idents[i:i + 500]
         yield from samples.execute(
-            f"SELECT document_id,day FROM oura_document WHERE collection=? AND document_id IN ({','.join('?' for _ in chunk)})",
+            f"SELECT {fields} FROM oura_document WHERE collection=? AND document_id IN ({','.join('?' for _ in chunk)})",
             (collection, *chunk))
 
 
