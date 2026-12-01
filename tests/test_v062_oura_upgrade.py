@@ -11,6 +11,8 @@ import sys
 import tarfile
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY = "f7dbe43fd8dd30d0f80c8d808cdfaebb7cfd2b27"
@@ -28,13 +30,10 @@ def version_tree(tmp_path, release):
         archive = subprocess.check_output(command, cwd=ROOT, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
                                           stderr=subprocess.PIPE)
     except subprocess.CalledProcessError as exc:
-        import pytest
-
         pytest.fail(f"release {release} is not fully present in this clone; fetch full history first "
                     f"(git fetch --unshallow --refetch): {exc.stderr.decode(errors='replace').strip()}")
     with tarfile.open(fileobj=BytesIO(archive)) as source:
-        # The data filter exists from Python 3.11.4; the archive is this repository's own history.
-        source.extractall(tree, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        source.extractall(tree, filter="data")
     return tree
 
 
@@ -44,6 +43,7 @@ def run_version(tree, data, operation, variant):
         cwd=ROOT, text=True))
 
 
+@pytest.mark.skipif(not hasattr(tarfile, "data_filter"), reason="needs the tarfile data filter (Python 3.11.4+)")
 def test_real_predecessors_open_and_restore_oura_observations(tmp_path):
     legacy = version_tree(tmp_path, LEGACY)
     previous = version_tree(tmp_path, PREVIOUS)
