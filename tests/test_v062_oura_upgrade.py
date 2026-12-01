@@ -22,9 +22,19 @@ def version_tree(tmp_path, release):
         return Path(provided).resolve()
     tree = tmp_path / release
     tree.mkdir()
-    archive = subprocess.check_output(["git", "archive", release, "caduceus"], cwd=ROOT)
+    # Read only local objects: a partial clone must not fetch missing blobs during the test.
+    command = ["git", "-c", "protocol.allow=never", "archive", release, "caduceus"]
+    try:
+        archive = subprocess.check_output(command, cwd=ROOT, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+                                          stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        import pytest
+
+        pytest.fail(f"release {release} is not fully present in this clone; fetch full history first "
+                    f"(git fetch --unshallow --refetch): {exc.stderr.decode(errors='replace').strip()}")
     with tarfile.open(fileobj=BytesIO(archive)) as source:
-        source.extractall(tree, filter="data")
+        # The data filter exists from Python 3.11.4; the archive is this repository's own history.
+        source.extractall(tree, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     return tree
 
 
@@ -37,10 +47,12 @@ def run_version(tree, data, operation, variant):
 def test_real_predecessors_open_and_restore_oura_observations(tmp_path):
     legacy = version_tree(tmp_path, LEGACY)
     previous = version_tree(tmp_path, PREVIOUS)
-    for version, variant in ((legacy, "shared"), (previous, "shared"), (legacy, "new-only")):
-        vault_dir = tmp_path / f"{version.name}-{variant}"
+    for case, (version, variant) in enumerate(((legacy, "shared"), (previous, "shared"), (legacy, "new-only"))):
+        vault_dir = tmp_path / f"case-{case}-{variant}"
         old = run_version(version, vault_dir, "seed", variant)
         candidate = run_version(ROOT, vault_dir, "upgrade", variant)
+        stored = {tuple(row[:2]) for row in candidate["documents"]}
+        assert {tuple(row[:2]) for row in old["documents"]} <= stored  # The upgrade keeps every seeded record.
         if variant == "shared":
             assert old["spo2"] == [["2024-03-05", 120, 96.0], ["2024-03-09", 120, 97.0]]
             assert candidate["spo2"] == old["spo2"] + [["2024-03-10", 540, 98.0]]

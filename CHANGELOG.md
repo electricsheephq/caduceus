@@ -31,8 +31,8 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
   - Sleep nights and event totals follow the latest complete read (or an incomplete read that added a new record on that night or
     day). So a night Oura leaves out of a reply drops out of sleep trends until Oura returns it; the stored record stays.
   - A session or workout that Oura moves to a nearby day counts once, on its new day. A move from further back is in #79.
-  - If Oura returns two records for one day, trends and `op=scores` show the same one: the most recently fetched. Among records
-    fetched together, it is the one whose Oura id sorts first. This does not depend on the order Caduceus saved them.
+  - If Oura returns two daily score records for one day, trends and `op=scores` show the same one: the most recently fetched.
+    Among records fetched together, it is the one whose Oura id sorts first. This does not depend on the order Caduceus saved them.
 - **Rebuilt days keep their own time zone.** From 0.6.2 on, Caduceus records the UTC offset each daily record was read with, and a
   rebuilt day keeps it. The offsets live in a new, additive table, `oura_observation`.
 - **After a cancelled sync, the next sync reads far enough back** to catch records Oura adds late for the days before.
