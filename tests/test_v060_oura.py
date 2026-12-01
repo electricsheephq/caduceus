@@ -246,11 +246,13 @@ def test_partial_revised_night_preserves_samples_until_complete_reply(samples, v
                            hrv={"interval": 300, "timestamp": f"{DAY}T06:00:00Z", "items": [66]})
     assert sync(wire_client(personal_info=profile, sleep=[original]), samples, vault, scopes=scopes).status == "succeeded"
     before = stored_samples(samples)
+    raw_query = "SELECT record_json,fetched_at FROM oura_document WHERE collection='sleep'"
+    original_row = tuple(samples.execute(raw_query).fetchone())
+    assert json.loads(original_row[0]) == original
     for _ in range(2):
         result = sync(wire_client(personal_info=profile, sleep=[revised, {}]), samples, vault, scopes=scopes)
         assert result.status == "succeeded" and result.counts["documents_skipped"] == 1
-        assert [json.loads(row[0]) for row in samples.execute(
-            "SELECT record_json FROM oura_document WHERE collection='sleep'")] == [revised]
+        assert [tuple(row) for row in samples.execute(raw_query)] == [original_row]
         assert stored_samples(samples) == before
         assert values(samples)["hrv_rmssd"] == 42
 
@@ -282,6 +284,8 @@ def test_empty_reread_keeps_documents_for_any_account(samples, vault, fake_ctx, 
     assert sync(wire_client(personal_info=profile, sleep=[sleep_with_hrv()], session=[original]),
                 samples, vault, scopes=scopes).status == "succeeded"
     before = stored_samples(samples)
+    raw_query = "SELECT * FROM oura_document ORDER BY id"
+    documents_before = [tuple(row) for row in samples.execute(raw_query)]
     store_token()
     assert "disconnected" in command(fake_ctx, "oura disconnect")
     if account == "no-personal-scope":
@@ -302,8 +306,9 @@ def test_empty_reread_keeps_documents_for_any_account(samples, vault, fake_ctx, 
         assert stored_samples(samples) == []
         assert values(samples) == {}
     else:
-        # The account could not be verified, so the established trends wait for a verified read.
+        # An empty unverified reread leaves both the stored pool and the published trends alone.
         assert stored_samples(samples) == before
+        assert [tuple(row) for row in samples.execute(raw_query)] == documents_before
         assert result.warnings.count("The Oura account could not be verified.") == 1
         assert oura._ACCOUNT_HELD in result.warnings
     if "personal" in scopes:
@@ -328,7 +333,7 @@ def test_saved_profile_guards_first_sync_after_upgrade(samples, vault):
 
 
 @pytest.mark.parametrize("unverified", ["no-scope", "403", "refresh"])
-def test_unverified_event_survives_verified_empty_reply(samples, vault, unverified):
+def test_unverified_event_is_never_stored(samples, vault, unverified):
     profile, event = {"id": "account-a"}, session("other-account")
     scopes = ["session", "personal"]
     assert sync(wire_client(personal_info=profile), samples, vault, scopes=scopes).status == "succeeded"
@@ -349,11 +354,12 @@ def test_unverified_event_survives_verified_empty_reply(samples, vault, unverifi
     result = sync(oura.OuraClient(access, opener=opener), samples, vault, scopes=unverified_scopes)
     assert result.status == "succeeded"
     assert values(samples) == {} and oura._ACCOUNT_HELD in result.warnings
+    stored = "SELECT record_json FROM oura_document WHERE collection='session'"
+    assert samples.execute(stored).fetchone() is None
 
     empty = sync(wire_client(personal_info=profile), samples, vault, scopes=scopes)
     assert empty.status == "succeeded"
-    raw = samples.execute("SELECT record_json FROM oura_document WHERE collection='session'").fetchone()
-    assert raw is not None and json.loads(raw[0]) == event
+    assert samples.execute(stored).fetchone() is None
     assert values(samples) == {}
     assert result.warnings.count("The Oura account could not be verified.") == 1
 
@@ -399,7 +405,7 @@ def unverified_client(unverified, profile, data):
 @pytest.mark.parametrize("reply_from", ["empty", "account-b"])
 @pytest.mark.parametrize("unverified", ["no-scope", "403", "refresh"])
 def test_unverified_read_keeps_established_trends_until_verified_retry(samples, vault, unverified, reply_from):
-    profile, scopes = {"id": "account-a"}, ["daily", "session", "personal"]
+    profile, scopes = {"id": "account-a"}, ["daily", "session", "heartrate", "ring_configuration", "personal"]
     owner = {"sleep": [sleep_with_hrv()], "session": [session("a-session")],
              "daily_activity": [doc("a-activity", steps=840, score=84)]}
     assert sync(wire_client(personal_info=profile, **owner), samples, vault, scopes=scopes).status == "succeeded"
@@ -407,6 +413,9 @@ def test_unverified_read_keeps_established_trends_until_verified_retry(samples, 
     other = {} if reply_from == "empty" else {
         "sleep": [single_sleep("b-sleep", seconds=1800)],
         "session": [doc("b-session", start_datetime=f"{DAY}T11:00:00Z", end_datetime=f"{DAY}T11:15:00Z")],
+        "ring_configuration": [{"id": "b-ring", "color": "synthetic"}],
+        "ring_battery_level": [{"timestamp": f"{DAY}T11:00:00Z", "level": 28}],
+        "heartrate": [{"timestamp": f"{DAY}T11:00:00Z", "bpm": 28}],
         "daily_activity": [doc("b-activity", steps=280, score=28), doc("b-only", day=DAY_BEFORE, score=28)]}
     later = TODAY + timedelta(days=4)
     unverified_scopes = scopes[:-1] if unverified == "no-scope" else scopes
@@ -414,6 +423,8 @@ def test_unverified_read_keeps_established_trends_until_verified_retry(samples, 
     assert result.status == "succeeded" and oura._ACCOUNT_HELD in result.warnings
     assert values(samples) == trends_before and values(samples, DAY_BEFORE) == {}
     assert cursors(samples) == cursors_before
+    assert not samples.execute("SELECT 1 FROM oura_document WHERE document_id GLOB 'b-*'").fetchone()
+    assert not samples.execute("SELECT 1 FROM sample WHERE value=28").fetchone()
 
     retry = sync(wire_client(personal_info=profile, **owner), samples, vault, scopes=scopes, today=later)
     assert retry.status == "succeeded" and oura._ACCOUNT_HELD not in retry.warnings
@@ -425,6 +436,89 @@ def test_unverified_read_on_a_new_vault_still_builds_trends(samples, vault):
     result = sync(wire_client(daily_activity=[doc("activity", steps=100)]), samples, vault, scopes=["daily"])
     assert result.status == "succeeded" and oura._ACCOUNT_HELD not in result.warnings
     assert values(samples) == {"steps": 100}
+
+
+def activity_scores(samples, trend):
+    published = {day: values(samples, day).get("activity_score") for day in (DAY_BEFORE, DAY)}
+    shown = json.loads(trend({"op": "scores", "from": DAY_BEFORE, "to": DAY}))["days"]
+    return published, {day["day"]: day["daily_activity"]["score"] for day in shown}
+
+
+@pytest.mark.parametrize("unverified", ["no-scope", "403", "refresh"])
+def test_f1_unverified_record_never_reappears_after_verified_move(samples, vault, fake_ctx, unverified):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    original = doc("a-activity", day=DAY_BEFORE, score=90)
+    assert sync(wire_client(personal_info=profile, daily_activity=[original]), samples, vault,
+                scopes=scopes).status == "succeeded"
+    assert values(samples, DAY_BEFORE) == {"activity_score": 90}
+    later = TODAY + timedelta(days=4)
+    other = {"daily_activity": [doc("b-activity", day=DAY_BEFORE, score=28)]}
+    unverified_scopes = ["daily"] if unverified == "no-scope" else scopes
+    held = sync(unverified_client(unverified, profile, other), samples, vault, today=later, scopes=unverified_scopes)
+    assert held.status == "succeeded" and held.warnings.count(oura._ACCOUNT_HELD) == 1
+
+    trend = make_handler("caduceus_trend", fake_ctx)
+    for _ in range(2):
+        retry = sync(wire_client(personal_info=profile, daily_activity=[{**original, "day": DAY}]),
+                     samples, vault, today=later, scopes=scopes)
+        assert retry.status == "succeeded"
+        assert activity_scores(samples, trend) == ({DAY_BEFORE: None, DAY: 90}, {DAY: 90})
+        assert not samples.execute("SELECT 1 FROM oura_document WHERE document_id GLOB 'b-*' "
+                                   "OR json_extract(record_json,'$.score')=28").fetchone()
+        assert not samples.execute("SELECT 1 FROM sample WHERE value=28").fetchone()
+        assert not samples.execute("SELECT 1 FROM daily_rollup WHERE value=28").fetchone()
+
+
+def test_f2_partial_move_preserves_the_other_score_on_the_old_day(samples, vault, fake_ctx):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    low, high = doc("a-low", day=DAY_BEFORE, score=42), doc("a-high", day=DAY_BEFORE, score=90)
+    assert sync(wire_client(personal_info=profile, daily_activity=[low, high]), samples, vault,
+                scopes=scopes).status == "succeeded"
+    assert values(samples, DAY_BEFORE) == {"activity_score": 90}
+    moved = {**high, "day": DAY}
+    partial = sync(wire_client(personal_info=profile, daily_activity=[moved, {}]), samples, vault, scopes=scopes)
+    assert partial.status == "succeeded" and partial.counts["documents_skipped"] == 1
+
+    trend = make_handler("caduceus_trend", fake_ctx)
+    for _ in range(2):
+        assert sync(wire_client(personal_info=profile, daily_activity=[moved]), samples, vault,
+                    scopes=scopes).status == "succeeded"
+        expected = {DAY_BEFORE: 42, DAY: 90}
+        assert activity_scores(samples, trend) == (expected, expected)
+
+
+def test_f3_cancel_publishes_committed_samples_and_held_sync_leaves_rollups_alone(samples, vault):
+    profile = {"id": "account-a"}
+    scopes = ["daily", "heartrate", "personal"]
+    rate = {"timestamp": f"{DAY}T10:00:00Z", "bpm": 64}
+    original = doc("a-activity", score=84)
+    assert sync(wire_client(personal_info=profile, daily_activity=[original], heartrate=[rate]),
+                samples, vault, scopes=scopes).status == "succeeded"
+    assert values(samples)["activity_score"] == 84
+    assert samples.execute("SELECT 1 FROM oura_heart_rate_range").fetchone()
+
+    cancel = Event()
+
+    class CancelAfterActivity(CollectionClient):
+        def list(self, collection, first, last):
+            if collection == "heartrate":
+                cancel.set()
+            return super().list(collection, first, last)
+
+    corrected = CancelAfterActivity(personal_info=[profile], daily_activity=[{**original, "score": 70}])
+    assert sync(corrected, samples, vault, scopes=scopes, cancel=cancel).status == "cancelled"
+    assert samples.execute("SELECT value FROM sample WHERE type='oura:activity_score'").fetchone()[0] == 70
+    published_on_cancel = values(samples)["activity_score"]
+
+    samples.execute("CREATE TEMP TABLE rollup_writes (table_name TEXT)")
+    for table in ("daily_rollup", "oura_heart_rate_range"):
+        for operation in ("INSERT", "UPDATE", "DELETE"):
+            samples.execute(f"CREATE TEMP TRIGGER audit_{table}_{operation} AFTER {operation} ON {table} "
+                            f"BEGIN INSERT INTO rollup_writes VALUES ('{table}'); END")
+    held = sync(wire_client(), samples, vault, scopes=scopes[:-1])
+    assert held.status == "succeeded" and held.warnings.count(oura._ACCOUNT_HELD) == 1
+    writes = [row[0] for row in samples.execute("SELECT table_name FROM rollup_writes")]
+    assert (published_on_cancel, writes, values(samples)["activity_score"]) == (70, [], 70)
 
 
 @pytest.mark.parametrize("path", ["clean-twice", "skipped-sibling"])

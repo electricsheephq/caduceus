@@ -410,6 +410,11 @@ def _clear_window(samples, kinds, first, last, counts):
         "AND local_day BETWEEN ? AND ?", (*kinds, first.isoformat(), last.isoformat())).rowcount
 
 
+def _daily_kinds(collection):
+    return (tuple(type_id(metric) for metric in _DAY_FIELDS[collection]) +
+            tuple(type_id(metric) for metric, _, _ in DAY_METRICS.get(collection, ())))
+
+
 def _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel):
     """Rebuild each day from the stored record the scores reader shows (latest read, then row id)."""
     for day in sorted(days):
@@ -427,8 +432,7 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
     if event_totals:
         kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
     elif collection in _DAY_FIELDS:
-        kinds = tuple(type_id(metric) for metric in _DAY_FIELDS[collection])
-        kinds += tuple(type_id(metric) for metric, _, _ in DAY_METRICS.get(collection, ()))
+        kinds = _daily_kinds(collection)
     else:
         return
     sleep = collection == "sleep"
@@ -436,14 +440,13 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
         kinds += (type_id("sleep_hours"), type_id("hrv_rmssd"))
         offset = _recent_sleep_offset(samples)
     if not (sleep or event_totals):
-        # A reply can leave out a day, so daily scores rebuild only the days it touches: the days it returns, the old
-        # day of a record it moves, and window days whose stored record has left. Other days keep their values.
-        days = {day for day, _ in documents if day is not None and first <= day <= last} | set(moved)
+        # A surviving stored record can become the day's winner even if it is absent from the reply.
+        days = set(moved)
         days.update(date.fromisoformat(day) for (day,) in samples.execute(
-            f"SELECT DISTINCT local_day FROM sample WHERE provider='oura' AND type IN ({','.join('?' for _ in kinds)}) "
-            "AND local_day BETWEEN ? AND ? AND local_day NOT IN "
-            "(SELECT day FROM oura_document WHERE collection=? AND day IS NOT NULL)",
-            (*kinds, first.isoformat(), last.isoformat(), collection)))
+            f"SELECT local_day FROM sample WHERE provider='oura' AND type IN ({','.join('?' for _ in kinds)}) "
+            "AND local_day BETWEEN ? AND ? UNION "
+            "SELECT day FROM oura_document WHERE collection=? AND day BETWEEN ? AND ?",
+            (*kinds, first.isoformat(), last.isoformat(), collection, first.isoformat(), last.isoformat())))
         _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel)
         return
     # The night and event totals follow the whole reply, so a reissued night or deleted event drops out.
@@ -485,10 +488,13 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             counts["documents_skipped"] += 1
             continue
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
+    complete = complete and counts["documents_skipped"] == skipped
+    daily = collection in _DAY_FIELDS and collection != "sleep"
     with write_txn(samples):
+        stored = dict(_stored_days(samples, collection, list(documents))) if daily else {}
         moved = set()
-        if collection in _DAY_FIELDS and collection != "sleep":
-            for ident, old in _stored_days(samples, collection, list(documents)):
+        if complete:
+            for ident, old in stored.items():
                 new = documents[ident][0]
                 if old is not None and old != (new.isoformat() if new else None):
                     try:
@@ -496,16 +502,21 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
                     except ValueError:
                         pass
         fetched = _fetch_time(samples, collection)
+        conflict = ("DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
+                    "record_json=excluded.record_json, fetched_at=excluded.fetched_at") if complete else "DO NOTHING"
         samples.executemany(
             "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?) "
-            "ON CONFLICT(collection,document_id) DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
-            "record_json=excluded.record_json, fetched_at=excluded.fetched_at",
+            f"ON CONFLICT(collection,document_id) {conflict}",
             ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched)
              for ident, (day, doc) in documents.items()))
         _check_cancel(cancel)
-        if complete and counts["documents_skipped"] == skipped:
+        if complete:
             _replace_window_samples(samples, collection, documents.values(), src.id, first, last, offset, counts, cancel,
                                     moved=moved)
+        elif daily:
+            inserted_days = {day for ident, (day, _) in documents.items()
+                             if ident not in stored and day is not None and first <= day <= last}
+            _rebuild_daily(samples, collection, _daily_kinds(collection), inserted_days, offset, counts, cancel)
     counts["documents"][collection] += len(documents)
 
 
@@ -791,21 +802,26 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                     # A reconnect can replace the credential on a 401. The old check no longer covers this reply.
                     account_warning = _ACCOUNT_UNKNOWN
                     warnings.append(account_warning)
-                # An established account's trends and retry boundary wait for a verified read; raw records still
-                # upsert. Series readings exist only as trend samples, so an unverified read stores none.
+                # Keep unverified replies out of the stored pool once the vault is tied to an account.
                 hold = (account_warning is not None and collection != "personal_info"
                         and _account_established(samples))
                 if hold and not hold_warned:
                     warnings.append(_ACCOUNT_HELD)
                     hold_warned = True
-                with write_txn(samples):
-                    if not (hold and collection in _SERIES):
-                        _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
-                                          complete=not client_skipped and not hold)
-                    if first is not None:
-                        # Commit the initial retry boundary with the first stored window.
-                        incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before or hold
-                        remember_boundary(collection, ranges[0][0], incomplete)
+                sample_counts = counts["samples"], counts["samples_replaced"]
+                try:
+                    with write_txn(samples):
+                        if not hold:
+                            _store_collection(samples, collection, docs, src, first, last, today, counts, cancel,
+                                              offset, complete=not client_skipped)
+                        if first is not None:
+                            # Commit the initial retry boundary with the first stored window.
+                            incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before or hold
+                            remember_boundary(collection, ranges[0][0], incomplete)
+                except BaseException:
+                    # A rolled back window must not count as a committed sample change.
+                    counts["samples"], counts["samples_replaced"] = sample_counts
+                    raise
             finally:
                 counts["documents_skipped"] += getattr(client, "skipped_documents", 0) - skipped
                 window_skipped = counts["documents_skipped"] - skipped_before
@@ -868,8 +884,7 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
                 account_matches = _sync_windows(client, collections, samples, vault, run, src, backfill_days, today,
                                                 counts, warnings, cancel, skipped_by_collection)
             finally:
-                if account_matches:
-                    _check_cancel(cancel)
+                if account_matches and (counts["samples"] or counts["samples_replaced"]):
                     warnings.extend(recompute_rollups(samples, preference))
             if not account_matches or counts["windows_failed"] or not counts["windows"]:
                 status = "failed"

@@ -304,16 +304,19 @@ The client starts with one refresh allowance per run, and uses it only on a coll
 Date windows are 90 days and timestamp windows are seven days. A completely read dated collection advances its
 own cursor to two days before the last day read. The first backfill window commits the original start with its
 data so an interruption preserves the retry boundary. Future-dated documents are ignored. A skipped document
-holds the cursor and prevents replacement of the window's derived samples. A held cursor advances only after a
-complete retry with the recorded account verified on the credential used for the read. Sync upserts readable
-documents, including when the account could not be verified, and keeps stored Oura documents until
-`/caduceus erase`. An unverified sync on an established account changes no trends: when the vault has an established account (a recorded account id or a saved non-blank
-profile) and a run cannot verify it, the run writes no derived samples and no series readings, and holds each
-dated collection's cursor until a verified retry; a vault without an established account still derives. Each complete document window replaces its Oura-derived samples using the reply: sleep and
-event totals across the whole window, daily collections only for the days the reply touches (the days it returns, the old day of a record it moves,
-and window days whose stored record has left), each rebuilt from the stored record the scores reader shows: the
-latest fetch, then the highest row id. Each read's fetch time is strictly later than the collection's newest
-stored one. Events deleted in Oura
+holds the cursor. An incomplete document window inserts new IDs only, preserving existing contents, dates
+and fetch times. For daily collections other than `sleep`, it rebuilds just the in-window days of those
+new IDs from stored records in reader order. Sleep and event totals wait for a complete read. Series reads keep their usual
+sample upserts when allowed. An unverified non-profile read on an established account (a recorded account ID
+or a saved non-blank profile) stores no documents or samples, including ring configuration and series, and
+holds the dated collection's cursor for a verified complete retry. A vault without an established account
+can still store and derive from reads without verification. Complete document windows upsert their records.
+Sleep and event totals replace the whole window from the reply. Complete daily reads rebuild every window day
+with a stored record or an Oura sample of the collection's kinds, plus any old day of a record that moved.
+They clear those samples and project the same stored record that the scores reader shows: latest fetch, then
+highest row ID. Each read's fetch time is strictly later than the collection's newest stored one. Sync rebuilds
+rollups and the Oura heart-rate range only after committed sample writes or replacements, including on
+cancellation. Trend reads can still refresh rollups when source preference changes. Events deleted in Oura
 remain stored and visible in `op=tags`, `op=scores` and `op=oura`, and their derived totals follow the latest
 complete read. A document with a missing or blank id is skipped. A sync checks `personal_info`
 first when it can request it. An account mismatch stops the sync after reading the profile, reports failure,
@@ -322,6 +325,11 @@ The first legacy sync seeds only collections with stored 0.5.x documents from th
 Opening samples.db re-derives the new daily metrics, HRV, and event day totals from stored documents once,
 with its marker committed alongside the samples.
 Both migrations are additive and retryable.
+
+Rows saved before account establishment stay in the pool until `/caduceus erase`. A 0.6.0 vault with two saved
+non-blank profiles cannot verify and holds non-profile reads until erase. A persistently skipped record pins
+its window. Existing records wait for a complete read to receive revisions, while new records can still be
+inserted.
 
 `oura_read.scores`, `oura_read.tags`, `oura_read.records` and `oura_read.ring_status` are wellness views.
 Each applies read-time word checks with the supplied policy. A blocked string withholds the entire tag, workout,
