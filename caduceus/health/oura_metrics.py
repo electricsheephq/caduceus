@@ -1,5 +1,7 @@
 """Stable Oura metric names and the documented fields they project."""
 
+DAILY_DOCUMENT_ORDER = "fetched_at DESC, document_id ASC"
+
 # Collection: metric, unit, field path. Contributor values are scores, even when
 # their names describe timing or a physiological measurement.
 DAY_METRICS = {

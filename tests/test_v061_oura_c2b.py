@@ -108,7 +108,7 @@ def test_unverified_first_read_creates_no_cursor(samples, vault):
     assert held.status == "succeeded" and oura._ACCOUNT_HELD in held.warnings
     assert samples.execute("SELECT * FROM oura_cursor ORDER BY collection").fetchall() == previous
     assert not oura._marked(samples, oura._CURSOR_HOLD_PREFIX + "session")
-    assert oura._marked(samples, oura._CURSOR_HOLD_PREFIX + "daily_activity")
+    assert not oura._marked(samples, oura._CURSOR_HOLD_PREFIX + "daily_activity")
 
 
 def test_held_ring_configuration_is_skipped(samples, vault):

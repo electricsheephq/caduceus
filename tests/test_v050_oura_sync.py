@@ -222,7 +222,7 @@ def test_scores_latest_docs_and_wellness_privacy(samples, vault, fake_ctx):
     result = json.loads(handler(args))
     assert result == {"from": DAY, "to": DAY, "days": [{
         "day": DAY, "daily_readiness": {"score": 82, "contributors": {"synthetic": 91}},
-        "daily_sleep": {"score": 92, "contributors": None}, "daily_activity": {"score": 83, "contributors": None},
+        "daily_sleep": {"score": 81, "contributors": None}, "daily_activity": {"score": 83, "contributors": None},
         "daily_resilience": {"level": "solid", "contributors": None},
         "daily_stress": {"day_summary": "normal", "contributors": None},
     }]}

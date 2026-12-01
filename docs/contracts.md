@@ -302,7 +302,8 @@ scopes=None)` reads the approved collections. A nonempty scope list limits the c
 scopes, the sync tries every collection and skips those that Oura denies.
 The client starts with one refresh allowance per run, and uses it only on a collection's HTTP 401.
 Date windows are 90 days and timestamp windows are seven days. A completely read dated collection advances its
-own cursor to two days before the last day read. The first backfill window commits the original start with its
+cursor to two days before the last day read. Cancellation keeps earlier retry boundaries, even when some
+collections completed before the cancellation. The first backfill window commits the original start with its
 data so an interruption preserves the retry boundary. Future-dated documents are ignored. A skipped document
 holds the cursor. An incomplete document window inserts new IDs only, preserving existing contents, dates
 and fetch times. Each new daily ID rebuilds its day from stored records in reader order, including a spare
@@ -317,12 +318,19 @@ ring configuration and series. It holds existing dated cursors for a verified co
 without a cursor gets neither a cursor nor a hold marker. Held undated collections are reported as skipped.
 A vault without an established account can derive from unverified reads and release a hold on a complete retry.
 Complete document windows upsert their records.
-Sleep and event totals replace the whole window from the reply. Complete daily reads rebuild every window day
-with a stored record or an Oura sample of the collection's kinds, every returned day and the old day of each moved record.
-They clear those samples and project the same stored record that the scores reader shows: latest fetch, then
-highest row ID. Each read's fetch time is strictly later than the collection's newest stored one. Sync rebuilds
-rollups and the Oura heart-rate range only after committed sample writes or replacements, including on
-cancellation. Trend reads can still refresh rollups when source preference changes. Events deleted in Oura
+Sleep and event totals replace the whole window from the reply. A session or workout move refreshes both dates
+when its old day is covered by the request, including the spare day on either side. An old day outside the request
+keeps its prior total, so the moved event can contribute on both days (#79 item 4). Complete daily reads rebuild
+returned days and days whose winning record moved. Trends and scores use the latest fetch, with the smallest natural document ID breaking a
+tie. Each read's fetch time advances beyond the collection's newest stored one.
+Date-only daily projections use the latest eligible sleep day and bedtime. A sleep observation in the run's reply
+takes precedence over the stored version of that ID for this offset calculation, even when the sleep revision
+itself stays deferred. A covering read preserves the bounds and provenance of an omitted unchanged winner.
+Sync commits pending rollup work with sample changes. It publishes committed changes on cancellation. A committed
+window can publish pending summaries for its collection even when it saves no samples. On an established vault
+that window must be verified. A vault without an established account can publish from a committed unverified window.
+Publication and deletion of the matching marker share a transaction. Trend reads also refresh rollups when
+source preference changes or an older release has rebuilt them without newer metrics. Events deleted in Oura
 remain stored and visible in `op=tags`, `op=scores` and `op=oura`. A document with a missing or blank id is skipped. A sync checks `personal_info`
 first when it can request it. An account mismatch stops the sync after reading the profile, reports failure,
 and leaves Oura documents, samples, rollups, and cursors untouched. Disconnect retains the recorded account ID.

@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 from ..core.policy import text_checker
 from .oura import COLLECTIONS, _SERIES, _SCORE_FIELDS, _localized
+from .oura_metrics import DAILY_DOCUMENT_ORDER
 from .trends import type_id
 
 _TAGS = ("enhanced_tag", "tag")
@@ -79,7 +80,7 @@ def _documents(samples, collections, start=None, end=None, *, limit=-1, offset=0
     if end is not None:
         sql += " AND (day IS NULL OR day<=?)"
         args.append(end.isoformat())
-    rows = samples.execute(sql + " ORDER BY day, fetched_at DESC, id DESC LIMIT ? OFFSET ?", (*args, limit, offset))
+    rows = samples.execute(sql + f" ORDER BY day, {DAILY_DOCUMENT_ORDER} LIMIT ? OFFSET ?", (*args, limit, offset))
     for collection, day, raw in rows:
         yield collection, day, json.loads(raw)
 

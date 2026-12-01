@@ -39,8 +39,11 @@ string withholds the entire tag, session, or workout.
 | Webhooks | — | — | Webhooks require a public HTTPS endpoint. Caduceus runs locally and polls, so it leaves webhooks unused. |
 
 Oura duration fields shown in minutes are divided by 60. The numbered `resilience_level` runs from
-1 (limited) to 5 (exceptional). Day metrics use the document's offset when available and the latest
-stored sleep offset otherwise, with UTC as the fallback. Timestamp-only heart rate and battery readings
+1 (limited) to 5 (exceptional). Daily records use their own offset when one is available. For a date-only record
+projected from a sync reply, Caduceus compares eligible stored sleep nights with nights observed in that sync,
+using the latest day and bedtime. An observed version takes precedence for the same sleep ID, even when a
+partial reply leaves the stored night unchanged. UTC is the fallback when there is no usable sleep offset.
+An omitted unchanged daily record keeps its existing bounds. Timestamp-only heart rate and battery readings
 use the latest stored sleep offset to assign local days. Heart-rate series include a minimum, mean,
 maximum and reading count for each day at the rollup level. Session and workout totals use Oura's
 local `day`, with durations calculated from the start and end timestamps.
@@ -61,8 +64,11 @@ so a newly approved collection can backfill independently. `/caduceus oura statu
 details and the outcome of the last sync by collection. Caduceus keeps stored Oura documents until
 `/caduceus erase` removes them along with the rest of the vault. Events deleted in Oura remain
 stored and visible in `op=tags`, `op=scores` and `op=oura`. A complete read replaces sleep and event totals
-for the date window. Complete daily reads rebuild trends for days with stored records or samples in the window,
-for every returned day and for the old day of a moved record. An incomplete read can add new records. Each new
+for the date window. When a returned session or workout moves, both dates refresh if the request covered the old
+day, including either spare day. An old day outside the request keeps its prior total, so the moved event can
+count on both days (#79 item 4). Complete daily reads rebuild trends for returned days and days whose winning
+record moved. Trends and scores choose the latest
+fetch, breaking a tie with the smallest natural document ID. An incomplete read can add new records. Each new
 daily record updates its day's trends, even on a spare day returned by Oura. A new sleep period refreshes the
 in-window mornings its intervals touch and updates measurements and HRV for its night when that night is in the
 window. New sessions and workouts refresh totals for their days. These sleep and event totals use the records
@@ -70,5 +76,11 @@ returned in that reply, using the stored version of each existing ID until a com
 On an established account, an unverified read skips profiles, records and readings, including ring configuration.
 It holds existing cursors and creates no new ones. A vault without an established account can sync without
 personal info and release a held cursor after a complete retry.
-Rollups and the Oura heart-rate range refresh when samples are written or replaced, even if the run is
-cancelled after those samples are saved.
+Cancellation keeps the retry start even if samples have already been saved. Rollups and the Oura heart-rate
+range include those committed samples. If a sync stops before publication, a committed read of the affected
+collection can publish pending summaries even when it saves no new samples. The read must be verified on an
+established vault. A vault without an established account can also publish pending summaries from a committed
+unverified read.
+
+Version 0.5.1 can open a vault containing the Oura observation table. Its trend rebuild includes the metrics
+it knows. On return to the newer version, the first trend read restores the newer summaries from stored samples.

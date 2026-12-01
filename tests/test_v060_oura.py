@@ -552,7 +552,7 @@ def test_two_records_for_one_day_agree_in_trends_and_scores(samples, vault, fake
         assert sync(wire_client(personal_info=profile, daily_activity=[low, high]), samples, vault,
                     scopes=scopes).status == "succeeded"
         shown = json.loads(trend({"op": "scores", "from": DAY, "to": DAY}))["days"][0]["daily_activity"]["score"]
-        assert values(samples)["activity_score"] == shown == 42
+        assert values(samples)["activity_score"] == shown == 90  # Stable document ID, independent of first insertion.
         assert samples.execute("SELECT count(*) FROM sample WHERE type=?",
                                (trends.type_id("activity_score"),)).fetchone()[0] == 1
 

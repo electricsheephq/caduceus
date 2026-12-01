@@ -2,13 +2,58 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.6.1 — 2026-12-01
+## 0.6.2 — 2026-12-02
 
-- **The Oura sync no longer deletes stored Oura records.** 0.6.0 removed tags, sessions and workouts that Oura stopped returning. A data-safety review found cases where that could remove data it should keep, so 0.6.1 keeps every stored Oura record until you run `/caduceus erase`. A tag, session or workout you delete in Oura stays stored and still shows in `op=tags`, `op=scores` and `op=oura` until erase. Its day totals follow the latest complete read, or a later incomplete read that added a new record on that day.
-- **An incomplete read only adds what is new.** If Oura returns a record Caduceus has to skip (no id, a blank id, too large or unreadable), records Caduceus has not seen are added, but records already stored are not changed or moved, and that window is read again on the next sync. Newly added records show in trends at once, including new sleep nights and new event days. On a night or day that gains a new record, sleep and event totals come from that reply, so a record the reply left out drops out of those totals until the next complete read (the stored record stays). Heart-rate and ring-battery readings are kept as they arrive, even when a neighbouring reading is skipped. If one record stays unreadable, changes to stored records in its window wait until Oura returns it readable.
-- **Trend summaries keep up with each sync.** They are rebuilt only when a sync changed something, and a sync that is cancelled still publishes what it saved.
-- **A corrected day replaces the whole day.** When Oura revises a day, its scores come from the new record only. Daily scores for days Oura leaves out of a reply keep their values. Sleep nights and event totals follow the latest complete read (or an incomplete read that added a new record on that night or day), so a night Oura leaves out of a reply drops out of sleep trends until Oura returns it (the stored record stays). If Oura returns two records for one day, trends and `op=scores` show the same one.
-- **One Oura account per vault.** Caduceus records which Oura account the data came from. A sync from a different account stores nothing, and the message says how to start over (`/caduceus erase`). An unverified sync on an established account changes no trends: once Caduceus has recorded which account the vault holds, a sync that can't verify it (for example without the personal info permission) stores nothing and reads those days again after a verified sync. A vault with no recorded account and no saved profile keeps building trends as before.
+0.6.1 was never released. 0.6.2 replaces it, so this entry lists everything since 0.6.0.
+
+- **The Oura sync no longer deletes stored Oura records.**
+  - 0.6.0 removed tags, sessions and workouts that Oura stopped returning. A data-safety review found cases where that could remove
+    data it should keep.
+  - 0.6.2 keeps every stored Oura record until you run `/caduceus erase`.
+  - A tag, session or workout you delete in Oura stays stored, and still shows in `op=tags`, `op=scores` and `op=oura`, until erase.
+  - Its day totals follow the latest complete read, or a later incomplete read that added a new record on that day.
+- **An incomplete read only adds what is new.**
+  - An incomplete read is one where Oura returns a record Caduceus has to skip: no id, a blank id, too large, or unreadable.
+  - Records Caduceus has not seen are added. Records already stored are not changed or moved, and that window is read again on the
+    next sync.
+  - Newly added records show in trends at once, including new sleep nights and new event days.
+  - On a night or day that gains a new record, sleep and event totals come from that reply. A record the reply left out drops out of
+    those totals until the next complete read; the stored record stays.
+  - Heart-rate and ring-battery readings are kept as they arrive, even when a neighbouring reading is skipped.
+  - If one record stays unreadable, changes to stored records in its window wait until Oura returns it readable.
+- **Trend summaries keep up with each sync.**
+  - They are rebuilt only when a sync changed something.
+  - A sync that is cancelled still publishes what it saved.
+  - If a sync is stopped before it could publish (for example the app quits), a later sync publishes it.
+- **A corrected day replaces the whole day.**
+  - When Oura revises a day, its scores come from the new record only. Daily scores for days Oura leaves out of a reply keep their
+    values.
+  - Sleep nights and event totals follow the latest complete read (or an incomplete read that added a new record on that night or
+    day). So a night Oura leaves out of a reply drops out of sleep trends until Oura returns it; the stored record stays.
+  - A session or workout that Oura moves to a nearby day counts once, on its new day. A move from further back is in #79.
+  - If Oura returns two records for one day, trends and `op=scores` show the same one: the most recently fetched. Among records
+    fetched together, it is the one whose Oura id sorts first. This does not depend on the order Caduceus saved them.
+- **Rebuilt days keep their own time zone.** From 0.6.2 on, Caduceus records the UTC offset each daily record was read with, and a
+  rebuilt day keeps it. The offsets live in a new, additive table, `oura_observation`.
+- **After a cancelled sync, the next sync reads far enough back** to catch records Oura adds late for the days before.
+- **One Oura account per vault.**
+  - Caduceus records which Oura account the data came from.
+  - A sync from a different account stores nothing, and the message says how to start over (`/caduceus erase`).
+  - An unverified sync on an established account changes no trends. Once Caduceus has recorded which account the vault holds, a sync
+    that can't verify it (for example without the personal info permission) stores nothing, and reads those days again after a
+    verified sync.
+  - A vault with no recorded account and no saved profile keeps building trends as before.
+- **Known difference from 0.5.1 (#80).** This applies on a vault without a recorded Oura account, while you travel or the clocks
+  change. If a sync holds back a sleep night it could not read in full, the start and end times saved for a daily score can use a
+  different time zone than 0.5.1 would have. The score, its day and its trends are the same as in 0.5.1.
+- **Known limits** (#79):
+  - On an established vault, a sync without the personal info permission holds every collection until a verified sync.
+  - A first backfill whose every window fails starts from a later day on retry.
+  - A record without a readable day is not counted as skipped.
+  - A record that stays unreadable pins its window.
+  - A skipped main sleep period next to a new one shows the new one until the skipped record reads.
+  - An event Oura moves from further back than the sync reads counts on both days.
+  - An incomplete event read can rebuild the spare days at the edge of a request.
 
 ## 0.6.0 — 2026-12-01
 

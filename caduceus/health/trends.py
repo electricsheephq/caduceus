@@ -14,7 +14,9 @@ from .oura_metrics import NEW_METRICS
 
 # 3 chooses a provider per metric and day before merging sources.
 CALC_VERSION = "trend/3"
-ROLLUP_MARK = int(CALC_VERSION.rsplit("/", 1)[1])  # stored as samples.db's user_version by every rollup write
+# 0.5.1 can stamp an empty rollup table after dropping metrics it cannot aggregate.
+# Use the existing completion mark to distinguish that result from a current empty rebuild.
+ROLLUP_MARK = 4  # stored as samples.db's user_version by every rollup write
 # Friendly name: HealthKit suffix or Oura type, canonical unit, aggregation policy.
 METRICS = {
     "weight": ("BodyMass", "kg", "mean"), "bmi": ("BodyMassIndex", "count", "mean"),
@@ -216,23 +218,29 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     return rows, ["sleep_hours: clipped a night at 20 h" for seconds, _, _ in nights.values() if seconds > 20*3600]
 
 
-def _replace_rollups(samples, rows) -> None:
-    samples.execute("DELETE FROM daily_rollup")
+def _replace_rollups(samples, rows, *, keep=()) -> None:
+    if keep:
+        samples.execute(f"DELETE FROM daily_rollup WHERE metric NOT IN ({','.join('?' for _ in keep)})",
+                        tuple(sorted(keep)))
+        rows = (row for row in rows if row[0] not in keep)
+    else:
+        samples.execute("DELETE FROM daily_rollup")
     samples.executemany("INSERT INTO daily_rollup(metric,day,value,n,source_name,calc_version) VALUES (?,?,?,?,?,?)",
                         rows)
-    samples.execute("DELETE FROM oura_heart_rate_range")
-    samples.execute(
-        "INSERT INTO oura_heart_rate_range(day,minimum,maximum) "
-        "SELECT local_day,min(value),max(value) FROM sample "
-        "WHERE provider='oura' AND type='oura:heart_rate' AND unit='bpm' AND value IS NOT NULL GROUP BY local_day")
+    if "heart_rate_oura" not in keep:
+        samples.execute("DELETE FROM oura_heart_rate_range")
+        samples.execute(
+            "INSERT INTO oura_heart_rate_range(day,minimum,maximum) "
+            "SELECT local_day,min(value),max(value) FROM sample "
+            "WHERE provider='oura' AND type='oura:heart_rate' AND unit='bpm' AND value IS NOT NULL GROUP BY local_day")
     samples.execute(f"PRAGMA user_version = {ROLLUP_MARK}")  # in the same transaction as the rows
 
 
-def recompute_rollups(samples, preference=None):
-    """Rebuild every daily rollup inside one write transaction (the end of an import). Returns the sleep warnings."""
+def recompute_rollups(samples, preference=None, *, keep=()):
+    """Rebuild daily rollups in one transaction, preserving explicitly deferred metrics."""
     with write_txn(samples):
         rows, warnings = _rollup_rows(samples, preference)
-        _replace_rollups(samples, rows)
+        _replace_rollups(samples, rows, keep=keep)
     return warnings
 
 

@@ -1,5 +1,6 @@
 """Seeded offline Oura sync sequences and replay oracle."""
 import json
+import os
 import random
 from contextlib import closing, ExitStack
 from datetime import date, datetime, timedelta
@@ -25,6 +26,14 @@ READS = (("complete", "partial", "cancelled") +
 OPERATIONS = ("add", "revise", "move", "omit", "double", "reissue")
 EVENTS = ("session", "workout")
 TABLES = ("oura_document", "sample", "daily_rollup", "oura_heart_rate_range", "oura_cursor")
+OFFSETS = {
+    "utc": ("+00:00",),
+    "plus2": ("+02:00",),
+    "minus5": ("-05:00",),
+    "plus9": ("+09:00",),
+    "travel": ("+02:00", "-05:00", "+09:00"),
+    "dst": ("+02:00", "+01:00"),
+}
 
 
 def record(collection, ident, day, value):
@@ -43,7 +52,24 @@ def record(collection, ident, day, value):
             "calories": value, "distance": value * 10}
 
 
-def seeded_sequence(seed):
+def shared_bounds_sequence(revise_readiness):
+    """A returned readiness record reads the offset of a deferred sleep revision."""
+    day = DAYS[-2]
+    original = record("sleep", "night", day, 60)
+    revised = record("sleep", "night", day, 75)
+    for doc, offset in ((original, "+02:00"), (revised, "-05:00")):
+        stamp = doc["bedtime_start"].removesuffix("Z") + offset
+        doc["bedtime_start"] = doc["hrv"]["timestamp"] = stamp
+    ready = record("daily_readiness", "readiness", day, 62)
+    returned = record("daily_readiness", "readiness", day, 75) if revise_readiness else ready
+    initial = {"sleep": [original], "daily_readiness": [ready]}
+    partial = {"sleep": [revised], "daily_readiness": [returned]}
+    final = {"sleep": [revised], "daily_readiness": []}
+    return {"initial": initial, "steps": [{"kind": "partial", "partial": "sleep", "records": partial}],
+            "retries": [partial], "final": final}
+
+
+def seeded_sequence(seed, offset_mode="utc"):
     rng = random.Random(seed)
     stream = {}
     for coll in COLLECTIONS:
@@ -91,6 +117,23 @@ def seeded_sequence(seed):
                                       if reply_kind == "b" else []) for coll in COLLECTIONS}
         steps.append(step)
         retries.append({coll: list(pool.values()) for coll, pool in stream.items()})
+    versions = {}
+
+    def shift_sleep(records, offset):
+        periods = []
+        for doc in records.get("sleep", []):
+            accepted = versions.setdefault(json.dumps(doc, sort_keys=True), offset)
+            stamp = doc["bedtime_start"].removesuffix("Z") + accepted
+            periods.append({**doc, "bedtime_start": stamp, "hrv": {**doc["hrv"], "timestamp": stamp}})
+        return {**records, "sleep": periods}
+
+    offsets = OFFSETS[offset_mode]
+    if offset_mode != "utc":
+        initial = shift_sleep(initial, offsets[0])
+        for index, (step, retry) in enumerate(zip(steps, retries, strict=True), 1):
+            offset = offsets[min(index, len(offsets) - 1)]
+            step["records"] = shift_sleep(step["records"], offset)
+            retries[index - 1] = shift_sleep(retry, offset)
     return {"initial": initial, "steps": steps, "retries": retries, "final": retries[-1]}
 
 
@@ -153,7 +196,7 @@ def run_step(samples, vault, step, *, established, inclusive, legacy_scopes_only
             cancel.set()
 
     client = oura.OuraClient(access, opener=opener)
-    today = TODAY + timedelta(days=1) if established and unverified else TODAY
+    today = step.get("today", TODAY + timedelta(days=1) if established and unverified else TODAY)
     with patch.object(sources, "update_progress", progress):
         result = oura.sync_oura(client, samples, vault, backfill_days=BACKFILL, today=today, scopes=scopes, cancel=cancel)
     assert result.status == ("cancelled" if cancel_after else "succeeded"), result.as_dict()
@@ -179,6 +222,8 @@ def oracle_state(samples):
     tables = {table: table_rows(samples, table, ignore=ignore) for table in TABLES}
     tables["settings"] = table_rows(samples, "settings", ignore=ignore,
                                     predicate="WHERE key GLOB 'oura_*' OR key GLOB 'migration:oura_*'")
+    if samples.execute("SELECT 1 FROM sqlite_schema WHERE name='oura_observation'").fetchone():
+        tables["oura_observation"] = table_rows(samples, "oura_observation")
     return tables
 
 
@@ -230,14 +275,16 @@ def pytest_generate_tests(metafunc):
     metafunc.parametrize("seed", SEEDS)
     metafunc.parametrize("established", [True, False], ids=["established", "no-account"])
     metafunc.parametrize("inclusive", [True, False], ids=["inclusive", "exclusive"])
+    modes = os.environ.get("CADUCEUS_OURA_OFFSETS", "utc,travel,dst").split(",")
+    metafunc.parametrize("offset_mode", modes)
 
 
-def test_seeded_oura_sequences(samples, vault, fake_ctx, seed, established, inclusive):
+def test_seeded_oura_sequences(samples, vault, fake_ctx, seed, established, inclusive, offset_mode):
     from caduceus.core.db import open_samples, open_vault
     from caduceus.health import oura
     from caduceus.tools import make_handler
 
-    sequence = seeded_sequence(seed)
+    sequence = seeded_sequence(seed, offset_mode)
     scores = make_handler("caduceus_trend", fake_ctx)
     keys = set()
     with ExitStack() as stack:
@@ -248,8 +295,7 @@ def test_seeded_oura_sequences(samples, vault, fake_ctx, seed, established, incl
             try:
                 unverified = step.get("unverified")
                 if established and unverified:
-                    predicate = "WHERE collection<>'personal_info'" if unverified == "refresh" else ""
-                    before = {t: table_rows(samples, t, predicate=predicate if t == "oura_document" else "") for t in TABLES}
+                    before = oracle_state(samples)
                 partial = step.get("partial")
                 if partial:
                     prior = document_rows(samples, partial)
@@ -275,8 +321,7 @@ def test_seeded_oura_sequences(samples, vault, fake_ctx, seed, established, incl
                     assert not samples.execute("SELECT 1 FROM settings WHERE key='oura_account_id'").fetchone()
                 assert_scores_match(samples, scores)  # (ii)
                 if established and unverified:
-                    assert before == {t: table_rows(samples, t, predicate=predicate if t == "oura_document" else "")
-                                      for t in TABLES}  # (iii), including missing cursors
+                    assert before == oracle_state(samples)  # (iii), including cursors and markers
                 current = {tuple(r) for r in samples.execute("SELECT collection,document_id,id FROM oura_document")}
                 assert keys <= current  # (iv)
                 keys = current
@@ -290,6 +335,6 @@ def test_seeded_oura_sequences(samples, vault, fake_ctx, seed, established, incl
                     else:
                         assert oracle_state(samples) == oracle_state(oracle_samples)
             except AssertionError as exc:
-                exc.add_note(f"seed={seed}, inclusive={inclusive}, established={established}, step={index}, "
+                exc.add_note(f"seed={seed}, inclusive={inclusive}, established={established}, offset={offset_mode}, step={index}, "
                              f"sequence={sequence['steps']!r}")
                 raise

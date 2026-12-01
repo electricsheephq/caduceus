@@ -18,7 +18,7 @@ from ..core.db import write_txn
 from .apple import _key
 from .hae import _Cancelled, _EntryError, _check_cancel, _date, _number, _run_lock, _utc
 from .oura_auth import OuraCredentialsError, OuraReconnect, open_request
-from .oura_metrics import DAY_METRICS, NEW_METRICS, OTHER_METRICS
+from .oura_metrics import DAILY_DOCUMENT_ORDER, DAY_METRICS, NEW_METRICS, OTHER_METRICS
 from .trends import METRICS, _rollup_rows, recompute_rollups, sleep_morning, type_id
 
 PARSER = "oura_sync"
@@ -55,11 +55,13 @@ _COLLECTION_SCOPES = {
 COLLECTIONS = tuple(_COLLECTION_SCOPES)
 _UNDATED = frozenset(("personal_info", "ring_configuration"))
 _EVENT_COLLECTIONS = frozenset(("enhanced_tag", "tag", "session", "workout"))
+_EVENT_REQUEST_PADDING = timedelta(days=1)
 _SERIES = {"heartrate": ("heart_rate_oura", "bpm"), "ring_battery_level": ("ring_battery", "level")}
 _OVERLAP = timedelta(days=2)
 _REDERIVED = "migration:oura_day_metrics_v060"
 _CURSORS_SEEDED = "migration:oura_cursors_v060"
 _CURSOR_HOLD_PREFIX = "oura_cursor_held:"
+_PENDING_PREFIX = "oura_pending_rollup:"
 _ACCOUNT_KEY = "oura_account_id"
 _ACCOUNT_UNKNOWN = "The Oura account could not be verified."
 _ACCOUNT_HELD = (
@@ -237,18 +239,47 @@ def _localized(doc, fields=("bedtime_start", "timestamp", "start_datetime", "bed
     return None
 
 
-def _recent_sleep_offset(samples):
-    for row in samples.execute(
-        "SELECT record_json FROM oura_document WHERE collection='sleep' AND day IS NOT NULL "
-        "ORDER BY day DESC, json_extract(record_json,'$.bedtime_start') DESC, id DESC"
+def _sleep_observation(day, doc):
+    if day is None or doc.get("type") == "deleted" or (moment := _localized(doc)) is None:
+        return None
+    bedtime = doc.get("bedtime_start")
+    # Match the legacy SQL ordering of NULL, numeric and text JSON scalars.
+    if bedtime is None:
+        ordered_bedtime = (0, 0)
+    elif isinstance(bedtime, (int, float)):
+        ordered_bedtime = (1, bedtime)
+    else:
+        ordered_bedtime = (2, bedtime if isinstance(bedtime, str) else _json(bedtime))
+    return (day, ordered_bedtime), moment.utcoffset()
+
+
+def _stored_sleep_observation(samples, shadowed=()):
+    for ident, day, raw in samples.execute(
+        "SELECT document_id,day,record_json FROM oura_document WHERE collection='sleep' AND day IS NOT NULL "
+        f"ORDER BY day DESC, json_extract(record_json,'$.bedtime_start') DESC, {DAILY_DOCUMENT_ORDER}"
     ):
-        doc = json.loads(row[0])
-        if doc.get("type") == "deleted":
-            continue
-        moment = _localized(doc)
-        if moment is not None:
-            return moment.utcoffset()
-    return timedelta()
+        if ident not in shadowed and (night := _sleep_observation(day, json.loads(raw))) is not None:
+            return night
+    return None
+
+
+def _recent_sleep_offset(samples):
+    stored = _stored_sleep_observation(samples)
+    return stored[1] if stored is not None else timedelta()
+
+
+def _sleep_bounds_offset(samples, observed):
+    """Choose bounds from the stored nights with eligible replies superimposed by document ID."""
+    stored = _stored_sleep_observation(samples, observed)
+    best = (*stored[0], -1) if stored is not None else None
+    offset = stored[1] if stored is not None else timedelta()
+    for ident in sorted(observed):
+        order, night = observed[ident]
+        if night is not None:
+            key = *night[0], order
+            if best is None or key > best:
+                best, offset = key, night[1]
+    return offset
 
 
 def _sample(source_id, metric, day, start, end, offset, *, value=None, stage=None):
@@ -421,16 +452,24 @@ def _daily_kinds(collection):
             tuple(type_id(metric) for metric, _, _ in DAY_METRICS.get(collection, ())))
 
 
-def _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel):
-    """Rebuild affected days from stored records in reader order."""
+def _daily_winner(samples, collection, day):
+    return samples.execute(
+        "SELECT d.document_id,d.record_json,d.source_id,o.offset_min FROM oura_document d "
+        "LEFT JOIN oura_observation o USING(collection,document_id) WHERE d.collection=? AND d.day=? "
+        f"ORDER BY {DAILY_DOCUMENT_ORDER} LIMIT 1", (collection, day.isoformat())).fetchone()
+
+
+def _rebuild_daily(samples, collection, days, offset, counts, cancel):
+    """Rebuild affected days using the winner's recorded offset when available."""
+    kinds = _daily_kinds(collection)
     for day in sorted(days):
         _check_cancel(cancel)
+        winner = _daily_winner(samples, collection, day)
         _clear_window(samples, kinds, day, day, counts)
-        rows = samples.execute("SELECT record_json,source_id FROM oura_document WHERE collection=? AND day=? "
-                               "ORDER BY fetched_at, id", (collection, day.isoformat()))
-        entries = [(day, json.loads(raw), source_id) for raw, source_id in rows]
-        for _, (doc, source_id) in _main_day_documents(collection, entries).items():
-            _store_samples(samples, _day_samples(collection, doc, day, source_id, offset), counts)
+        if winner is not None:
+            _, raw, source_id, minutes = winner
+            fallback = offset if minutes is None else timedelta(minutes=minutes)
+            _store_samples(samples, _day_samples(collection, json.loads(raw), day, source_id, fallback), counts)
 
 
 def _replace_window_samples(samples, collection, documents, source_id, first, last, offset, counts, cancel, moved=()):
@@ -446,14 +485,9 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
         kinds += (type_id("sleep_hours"), type_id("hrv_rmssd"))
         offset = _recent_sleep_offset(samples)
     if not (sleep or event_totals):
-        # A surviving stored record can become the day's winner even if it is absent from the reply.
+        # Only a returned record or a departing winner can change the stored projection.
         days = set(moved) | {day for day, _ in documents if day is not None}
-        days.update(date.fromisoformat(day) for (day,) in samples.execute(
-            f"SELECT local_day FROM sample WHERE provider='oura' AND type IN ({','.join('?' for _ in kinds)}) "
-            "AND local_day BETWEEN ? AND ? UNION "
-            "SELECT day FROM oura_document WHERE collection=? AND day BETWEEN ? AND ?",
-            (*kinds, first.isoformat(), last.isoformat(), collection, first.isoformat(), last.isoformat())))
-        _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel)
+        _rebuild_daily(samples, collection, days, offset, counts, cancel)
         return
     # The night and event totals follow the whole reply, so a reissued night or deleted event drops out.
     _clear_window(samples, kinds, first, last, counts)
@@ -466,12 +500,16 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
                 _store_samples(samples, _sleep_samples(doc, source_id, first, last), counts)
     in_window = ((day, doc, source_id) for day, doc in documents if day is not None and first <= day <= last)
     if event_totals:
-        events = {}
-        for day, doc, _ in in_window:
-            events.setdefault(day, []).append(doc)
+        events = {day: [] for day in moved}
+        for day, doc in documents:
+            if day is not None and (first <= day <= last or day in events):
+                events.setdefault(day, []).append(doc)
         for day, day_docs in events.items():
             _check_cancel(cancel)
-            _store_samples(samples, _event_totals(collection, day_docs, day, source_id, offset), counts)
+            if not first <= day <= last:
+                _clear_window(samples, kinds, day, day, counts)
+            if day_docs:
+                _store_samples(samples, _event_totals(collection, day_docs, day, source_id, offset), counts)
     else:
         for day, (doc, doc_source_id) in _main_day_documents(collection, in_window).items():
             _check_cancel(cancel)
@@ -538,7 +576,8 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
     partial_reply = not complete and collection in ("sleep", "session", "workout")
     with write_txn(samples):
         stored = {}
-        if daily or partial_reply:
+        event_totals = collection in ("session", "workout")
+        if daily or event_totals or partial_reply:
             stored = {row[0]: row[1:] for row in _stored_rows(samples, collection, list(documents),
                                                              with_records=partial_reply)}
         moved = set()
@@ -547,9 +586,17 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
                 new = documents[ident][0]
                 if old is not None and old != (new.isoformat() if new else None):
                     try:
-                        moved.add(date.fromisoformat(old))
+                        old_day = date.fromisoformat(old)
                     except ValueError:
-                        pass
+                        continue
+                    if event_totals:
+                        if first - _EVENT_REQUEST_PADDING <= old_day <= last + _EVENT_REQUEST_PADDING:
+                            moved.add(old_day)
+                            if new is not None:
+                                moved.add(new)
+                    elif _daily_winner(samples, collection, old_day)[0] == ident:
+                        moved.add(old_day)
+        inserted = {ident: entry for ident, entry in documents.items() if ident not in stored}
         fetched = _fetch_time(samples, collection)
         conflict = ("DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
                     "record_json=excluded.record_json, fetched_at=excluded.fetched_at") if complete else "DO NOTHING"
@@ -558,21 +605,30 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             f"ON CONFLICT(collection,document_id) {conflict}",
             ((src.id, collection, ident, day.isoformat() if day else None, _json(doc), fetched)
              for ident, (day, doc) in documents.items()))
+        if daily:
+            observed = documents if complete else inserted
+            samples.executemany(
+                "INSERT INTO oura_observation(collection,document_id,offset_min) VALUES (?,?,?) "
+                "ON CONFLICT(collection,document_id) DO UPDATE SET offset_min=excluded.offset_min",
+                ((collection, ident, int(offset.total_seconds() // 60)) for ident in observed))
         _check_cancel(cancel)
         if complete:
             _replace_window_samples(samples, collection, documents.values(), src.id, first, last, offset, counts, cancel,
                                     moved=moved)
         elif daily or partial_reply:
-            inserted = [entry for ident, entry in documents.items() if ident not in stored]
             if inserted and daily:
-                days = {day for day, _ in inserted if day is not None}
-                _rebuild_daily(samples, collection, _daily_kinds(collection), days, offset, counts, cancel)
+                days = {day for day, _ in inserted.values() if day is not None}
+                _rebuild_daily(samples, collection, days, offset, counts, cancel)
             elif inserted:
                 reply = {ident: (day, doc, src.id) for ident, (day, doc) in documents.items()}
                 for ident, (day, raw, origin) in stored.items():
                     reply[ident] = (date.fromisoformat(day) if day else None, json.loads(raw), origin)
-                _project_inserted(samples, collection, inserted, reply.values(), src.id, first, last, offset, counts, cancel)
+                _project_inserted(samples, collection, inserted.values(), reply.values(), src.id, first, last,
+                                  offset, counts, cancel)
     counts["documents"][collection] += len(documents)
+    if collection == "sleep":
+        return {ident: _sleep_observation(day.isoformat() if day is not None else None, doc)
+                for ident, (day, doc) in documents.items()}
 
 
 def _stored_rows(samples, collection, idents, *, with_records):
@@ -658,6 +714,29 @@ def _mark(samples, key):
                     (key, datetime.now(timezone.utc).isoformat()))
 
 
+def _publish_pending(samples, preference, eligible):
+    if not eligible:
+        return []
+    with write_txn(samples):
+        pending = {key.removeprefix(_PENDING_PREFIX): key for (key,) in samples.execute(
+            "SELECT key FROM settings WHERE key GLOB ?", (_PENDING_PREFIX + "*",))}
+        ready = pending.keys() & eligible
+        if not ready:
+            return []
+        deferred = pending.keys() - ready
+        if deferred:
+            keep = {metric for collection in deferred for metric in _DAY_FIELDS.get(collection, ())}
+            keep.update(metric for collection in deferred
+                        for metric, *_ in (*DAY_METRICS.get(collection, ()), *OTHER_METRICS.get(collection, ())))
+            if "sleep" in deferred:
+                keep.add("sleep_hours")
+            warnings = recompute_rollups(samples, preference, keep=keep)
+        else:
+            warnings = recompute_rollups(samples, preference)
+        samples.executemany("DELETE FROM settings WHERE key=?", ((pending[name],) for name in sorted(ready)))
+    return warnings
+
+
 def rederive(samples):
     """Project new metrics from 0.5.x documents once, without changing the existing rollups."""
     if _marked(samples, _REDERIVED):
@@ -670,7 +749,7 @@ def rederive(samples):
         for collection in (*DAY_METRICS, "workout", "session"):
             rows = samples.execute(
                 "SELECT day,record_json,source_id FROM oura_document WHERE collection=? AND day IS NOT NULL "
-                "ORDER BY day, fetched_at, id", (collection,))
+                "ORDER BY day, fetched_at, document_id DESC", (collection,))
             for day, group in groupby(rows, key=lambda row: row[0]):
                 when = date.fromisoformat(day)
                 entries = [(when, json.loads(raw), src) for _, raw, src in group]
@@ -765,13 +844,13 @@ def _request_bounds(collection, first, last, offset):
         return tuple(_utc(datetime.combine(day, clock_time.min, zone)) for day in (first, stop))
     if collection in _EVENT_COLLECTIONS:
         # One spare day on each side: Oura may filter events by a date other than the stored day.
-        return (first - timedelta(days=1)).isoformat(), (stop + timedelta(days=1)).isoformat()
+        return (first - _EVENT_REQUEST_PADDING).isoformat(), (stop + _EVENT_REQUEST_PADDING).isoformat()
     start = first - timedelta(days=1) if collection == "sleep" else first
     return start.isoformat(), stop.isoformat()
 
 
 def _sync_windows(client, collections, samples, vault, run, src, backfill_days, today, counts, warnings, cancel,
-                  skipped_by_collection):
+                  skipped_by_collection, advances, publishable):
     """Return False if the account check stops the sync before any samples writes."""
     cursors, held = {}, set()
     has_profile = "personal_info" in collections
@@ -813,6 +892,8 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
     denied = []
     attempted = 0
     offset = _recent_sleep_offset(samples)
+    daily_offset = offset
+    observed_sleep = {}
     account_warning = _ACCOUNT_UNKNOWN
     profile_refreshed = False
     hold_warned = False
@@ -835,7 +916,7 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                 docs = client.list(collection, *_request_bounds(collection, first, last, offset))
             except (OuraUnauthorized, OuraError) as exc:
                 if (first is not None and getattr(client, "skipped_documents", 0) > skipped
-                        and (collection in cursors or not account_holds_read())):
+                        and not account_holds_read()):
                     # A later page can fail after an earlier page skipped a record.
                     _check_cancel(cancel)
                     with write_txn(samples):
@@ -870,14 +951,23 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                     hold_warned = True
                 sample_counts = counts["samples"], counts["samples_replaced"]
                 try:
-                    with write_txn(samples):
-                        if not hold:
-                            _store_collection(samples, collection, docs, src, first, last, today, counts, cancel,
-                                              offset, complete=not client_skipped)
-                        if first is not None and (not hold or collection in cursors):
-                            # Commit the initial retry boundary with the first stored window.
-                            incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before or hold
-                            remember_boundary(collection, ranges[0][0], incomplete)
+                    if not hold:
+                        with write_txn(samples):
+                            document_offset = offset if collection in _SERIES or collection == "sleep" else daily_offset
+                            observed = _store_collection(samples, collection, docs, src, first, last, today, counts,
+                                                         cancel, document_offset, complete=not client_skipped)
+                            if first is not None:
+                                # Commit the initial retry boundary with the first stored window.
+                                incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before
+                                remember_boundary(collection, ranges[0][0], incomplete)
+                            changed = sample_counts != (counts["samples"], counts["samples_replaced"])
+                            if changed and not _marked(samples, _PENDING_PREFIX + collection):
+                                _mark(samples, _PENDING_PREFIX + collection)
+                        if observed:
+                            # Window order remains monotonic even if a partial read stores no records or the clock moves.
+                            observed_sleep.update((ident, (counts["windows"], night))
+                                                  for ident, night in observed.items())
+                        publishable.add(collection)
                 except BaseException:
                     # A rolled back window must not count as a committed sample change.
                     counts["samples"], counts["samples_replaced"] = sample_counts
@@ -893,24 +983,22 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                 if collection != "personal_info":
                     sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
         else:
+            _check_cancel(cancel)
             if not ranges:
                 counts["collections_skipped"][collection] = "cursor is after today"
             elif failed:
                 counts["collections_skipped"][collection] = "one or more requests could not be read"
-            elif held_read or (collection in held and account_warning is not None and _account_established(samples)):
+            elif held_read:
                 counts["collections_skipped"][collection] = "retry requires a verified Oura account"
             elif collection in skipped_by_collection:
                 counts["collections_skipped"][collection] = "one or more replies contained skipped documents"
             else:
-                _check_cancel(cancel)
                 if collection not in _UNDATED:
-                    with write_txn(samples):
-                        _set_cursor(samples, collection, today - _OVERLAP)
-                        if collection in held:
-                            samples.execute("DELETE FROM settings WHERE key=?", (_CURSOR_HOLD_PREFIX + collection,))
+                    advances.append((collection, collection in held))
                 counts["collections_read"].append(collection)
         if collection == "sleep":
             offset = _recent_sleep_offset(samples)
+            daily_offset = _sleep_bounds_offset(samples, observed_sleep) if observed_sleep else offset
     # Plan from the legacy watermark immediately. Persist remaining seeds only after a read on an eligible account.
     if legacy_starts is not None and not account_holds_read():
         with write_txn(samples):
@@ -933,6 +1021,7 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
               "collections_read": [], "collections_skipped": {}}
     warnings, status = [], "succeeded"
     skipped_by_collection = {}
+    advances, publishable = [], set()
     unapproved = [name for name, scope in _COLLECTION_SCOPES.items() if scopes and scope not in scopes]
     collections = [name for name in COLLECTIONS if name not in unapproved]
     if "personal_info" in collections:
@@ -950,10 +1039,20 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
             account_matches = True
             try:
                 account_matches = _sync_windows(client, collections, samples, vault, run, src, backfill_days, today,
-                                                counts, warnings, cancel, skipped_by_collection)
+                                                counts, warnings, cancel, skipped_by_collection, advances, publishable)
+                _check_cancel(cancel)
+            except _Cancelled:
+                advances.clear()
+                raise
             finally:
-                if account_matches and (counts["samples"] or counts["samples_replaced"]):
-                    warnings.extend(recompute_rollups(samples, preference))
+                if account_matches:
+                    if advances:
+                        with write_txn(samples):
+                            for name, was_held in advances:
+                                _set_cursor(samples, name, today - _OVERLAP)
+                                if was_held:
+                                    samples.execute("DELETE FROM settings WHERE key=?", (_CURSOR_HOLD_PREFIX + name,))
+                    warnings.extend(_publish_pending(samples, preference, publishable))
             if not account_matches or counts["windows_failed"] or not counts["windows"]:
                 status = "failed"
                 if collections and counts["windows_failed"] == counts["windows"]:
