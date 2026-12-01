@@ -307,7 +307,7 @@ data so an interruption preserves the retry boundary. Future-dated documents are
 holds the cursor and prevents replacement of the window's derived samples. A held cursor advances only after a
 complete retry with the recorded account verified on the credential used for the read. Sync upserts readable
 documents, including when the account could not be verified, and keeps stored Oura documents until
-`/caduceus erase`. When the vault has an established account (a recorded account id or a saved non-blank
+`/caduceus erase`. An unverified sync on an established account changes no trends: when the vault has an established account (a recorded account id or a saved non-blank
 profile) and a run cannot verify it, the run writes no derived samples and no series readings, and holds each
 dated collection's cursor until a verified retry; a vault without an established account still derives. Each complete document window replaces its Oura-derived samples using the reply: sleep and
 event totals across the whole window, daily collections only for the days the reply touches (the days it returns, the old day of a record it moves,

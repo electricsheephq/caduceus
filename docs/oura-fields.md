@@ -61,5 +61,5 @@ so a newly approved collection can backfill independently. `/caduceus oura statu
 details and the outcome of the last sync by collection. Caduceus keeps stored Oura documents until
 `/caduceus erase` removes them along with the rest of the vault. Events deleted in Oura remain
 stored and visible in `op=tags`, `op=scores` and `op=oura`. Their derived totals follow the latest
-complete read for the date window. Daily scores are replaced only for the days a reply touches. A sync that
-cannot verify the account the stored data came from keeps your trends as they were until a verified sync.
+complete read for the date window. Daily scores are replaced only for the days a reply touches. An unverified sync
+on an established account changes no trends until a verified sync.
