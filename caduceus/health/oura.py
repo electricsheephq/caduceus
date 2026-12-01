@@ -62,6 +62,10 @@ _CURSORS_SEEDED = "migration:oura_cursors_v060"
 _CURSOR_HOLD_PREFIX = "oura_cursor_held:"
 _ACCOUNT_KEY = "oura_account_id"
 _ACCOUNT_UNKNOWN = "The Oura account could not be verified."
+_ACCOUNT_HELD = (
+    "Your Oura trends were kept as they were, because the account could not be verified. They update after a "
+    "verified sync: reconnect with /caduceus oura connect and approve personal info."
+)
 _ACCOUNT_MISMATCH = (
     "This Oura account is not the one the stored data came from; Caduceus kept all stored Oura data. "
     "Run /caduceus erase to start over."
@@ -406,7 +410,19 @@ def _clear_window(samples, kinds, first, last, counts):
         "AND local_day BETWEEN ? AND ?", (*kinds, first.isoformat(), last.isoformat())).rowcount
 
 
-def _replace_window_samples(samples, collection, documents, source_id, first, last, offset, counts, cancel):
+def _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel):
+    """Rebuild each day from the stored record the scores reader shows (latest read, then row id)."""
+    for day in sorted(days):
+        _check_cancel(cancel)
+        _clear_window(samples, kinds, day, day, counts)
+        rows = samples.execute("SELECT record_json,source_id FROM oura_document WHERE collection=? AND day=? "
+                               "ORDER BY fetched_at, id", (collection, day.isoformat()))
+        entries = [(day, json.loads(raw), source_id) for raw, source_id in rows]
+        for _, (doc, source_id) in _main_day_documents(collection, entries).items():
+            _store_samples(samples, _day_samples(collection, doc, day, source_id, offset), counts)
+
+
+def _replace_window_samples(samples, collection, documents, source_id, first, last, offset, counts, cancel, moved=()):
     event_totals = collection in ("session", "workout")
     if event_totals:
         kinds = tuple(kind for _, kind, _ in OTHER_METRICS[collection])
@@ -419,13 +435,19 @@ def _replace_window_samples(samples, collection, documents, source_id, first, la
     if sleep:
         kinds += (type_id("sleep_hours"), type_id("hrv_rmssd"))
         offset = _recent_sleep_offset(samples)
-    if sleep or event_totals:
-        # The night and event totals follow the whole reply, so a reissued night or deleted event drops out.
-        _clear_window(samples, kinds, first, last, counts)
-    else:
-        # A reply can leave out a day: replace only the days it returns. The other days keep their stored values.
-        for day in sorted({day for day, _ in documents if day is not None and first <= day <= last}):
-            _clear_window(samples, kinds, day, day, counts)
+    if not (sleep or event_totals):
+        # A reply can leave out a day, so daily scores rebuild only the days it touches: the days it returns, the old
+        # day of a record it moves, and window days whose stored record has left. Other days keep their values.
+        days = {day for day, _ in documents if day is not None and first <= day <= last} | set(moved)
+        days.update(date.fromisoformat(day) for (day,) in samples.execute(
+            f"SELECT DISTINCT local_day FROM sample WHERE provider='oura' AND type IN ({','.join('?' for _ in kinds)}) "
+            "AND local_day BETWEEN ? AND ? AND local_day NOT IN "
+            "(SELECT day FROM oura_document WHERE collection=? AND day IS NOT NULL)",
+            (*kinds, first.isoformat(), last.isoformat(), collection)))
+        _rebuild_daily(samples, collection, kinds, days, offset, counts, cancel)
+        return
+    # The night and event totals follow the whole reply, so a reissued night or deleted event drops out.
+    _clear_window(samples, kinds, first, last, counts)
 
     if sleep:
         # A period returned for the previous day can reach the first noon-to-noon night.
@@ -464,7 +486,16 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
             continue
         documents[ident] = (day, _without_email(doc) if collection == "personal_info" else doc)
     with write_txn(samples):
-        fetched = datetime.now(timezone.utc).isoformat()
+        moved = set()
+        if collection in _DAY_FIELDS and collection != "sleep":
+            for ident, old in _stored_days(samples, collection, list(documents)):
+                new = documents[ident][0]
+                if old is not None and old != (new.isoformat() if new else None):
+                    try:
+                        moved.add(date.fromisoformat(old))
+                    except ValueError:
+                        pass
+        fetched = _fetch_time(samples, collection)
         samples.executemany(
             "INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES (?,?,?,?,?,?) "
             "ON CONFLICT(collection,document_id) DO UPDATE SET source_id=excluded.source_id, day=excluded.day, "
@@ -473,8 +504,30 @@ def _store_collection(samples, collection, docs, src, first, last, today, counts
              for ident, (day, doc) in documents.items()))
         _check_cancel(cancel)
         if complete and counts["documents_skipped"] == skipped:
-            _replace_window_samples(samples, collection, documents.values(), src.id, first, last, offset, counts, cancel)
+            _replace_window_samples(samples, collection, documents.values(), src.id, first, last, offset, counts, cancel,
+                                    moved=moved)
     counts["documents"][collection] += len(documents)
+
+
+def _stored_days(samples, collection, idents):
+    for i in range(0, len(idents), 500):
+        chunk = idents[i:i + 500]
+        yield from samples.execute(
+            f"SELECT document_id,day FROM oura_document WHERE collection=? AND document_id IN ({','.join('?' for _ in chunk)})",
+            (collection, *chunk))
+
+
+def _fetch_time(samples, collection):
+    """Now, or just after the collection's newest stored read, so the latest read always sorts last."""
+    now = datetime.now(timezone.utc)
+    newest = samples.execute("SELECT max(fetched_at) FROM oura_document WHERE collection=?", (collection,)).fetchone()[0]
+    try:
+        newest = datetime.fromisoformat(newest) if newest else None
+    except ValueError:
+        newest = None
+    if newest is not None and newest.tzinfo is not None and newest >= now:
+        now = newest + timedelta(microseconds=1)
+    return now.isoformat()
 
 
 def _store_series(samples, collection, docs, source_id, first, last, offset, counts, cancel):
@@ -572,6 +625,14 @@ def rederive(samples):
 
 def source_for(vault):
     return sources.virtual_source(vault, PARSER, "oura", "Oura Ring (Oura API)")
+
+
+def _account_established(samples):
+    """True when the vault holds data tied to a known Oura account: a recorded id or a saved profile."""
+    if samples.execute("SELECT 1 FROM settings WHERE key=?", (_ACCOUNT_KEY,)).fetchone():
+        return True
+    return any(ident.strip() for (ident,) in samples.execute(
+        "SELECT document_id FROM oura_document WHERE collection='personal_info'"))
 
 
 def _account_warning(samples, docs):
@@ -690,6 +751,7 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
     offset = _recent_sleep_offset(samples)
     account_warning = _ACCOUNT_UNKNOWN
     profile_refreshed = False
+    hold_warned = False
     if not has_profile:
         warnings.append(account_warning)
     for collection, ranges in planned_windows():
@@ -729,12 +791,20 @@ def _sync_windows(client, collections, samples, vault, run, src, backfill_days, 
                     # A reconnect can replace the credential on a 401. The old check no longer covers this reply.
                     account_warning = _ACCOUNT_UNKNOWN
                     warnings.append(account_warning)
+                # An established account's trends and retry boundary wait for a verified read; raw records still
+                # upsert. Series readings exist only as trend samples, so an unverified read stores none.
+                hold = (account_warning is not None and collection != "personal_info"
+                        and _account_established(samples))
+                if hold and not hold_warned:
+                    warnings.append(_ACCOUNT_HELD)
+                    hold_warned = True
                 with write_txn(samples):
-                    _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
-                                      complete=not client_skipped)
+                    if not (hold and collection in _SERIES):
+                        _store_collection(samples, collection, docs, src, first, last, today, counts, cancel, offset,
+                                          complete=not client_skipped and not hold)
                     if first is not None:
                         # Commit the initial retry boundary with the first stored window.
-                        incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before
+                        incomplete = bool(client_skipped) or counts["documents_skipped"] > skipped_before or hold
                         remember_boundary(collection, ranges[0][0], incomplete)
             finally:
                 counts["documents_skipped"] += getattr(client, "skipped_documents", 0) - skipped

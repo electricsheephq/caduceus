@@ -97,14 +97,18 @@ def test_oversized_sleep_preserves_intervals_and_hrv(samples, vault):
     assert sum("sleep" in warning and "skipped 1 document" in warning for warning in result.warnings) == 1
 
 
-def test_unknown_account_rebuilds_revised_sleep(samples, vault):
+def test_unverified_sleep_revision_waits_for_verified_retry(samples, vault):
     profile, original = {"id": "account-a"}, sleep_with_hrv()
     assert sync(wire_client(personal_info=profile, sleep=[original]), samples, vault,
                 scopes=["daily", "personal"]).status == "succeeded"
+    before = stored_samples(samples)
     revised = single_sleep(seconds=1800, hrv={"interval": 300, "timestamp": f"{DAY}T05:00:00Z", "items": [38]})
     result = sync(wire_client(sleep=[revised]), samples, vault, scopes=["daily"])
     assert result.status == "succeeded"
-    assert "The Oura account could not be verified." in result.warnings
+    assert "The Oura account could not be verified." in result.warnings and oura._ACCOUNT_HELD in result.warnings
+    assert stored_samples(samples) == before
+    retry = sync(wire_client(personal_info=profile, sleep=[revised]), samples, vault, scopes=["daily", "personal"])
+    assert retry.status == "succeeded"
     intervals = samples.execute("SELECT start_utc FROM sample WHERE provider='oura' AND type=?",
                                 (trends.type_id("sleep_hours"),))
     assert [row[0] for row in intervals] == [f"{DAY}T04:00:00Z"]
@@ -185,7 +189,9 @@ def test_only_verified_retry_advances_held_cursor(samples, vault, unverified, pa
     retry_scopes = scopes[:-1] if unverified == "no-scope" else scopes
     retry = sync(oura.OuraClient(access, opener=opener), samples, vault, scopes=retry_scopes, today=tomorrow)
     assert retry.status == "succeeded"
-    assert cursors(samples) == {"session": start, "workout": "2026-03-09"}
+    # An unverified read holds every dated cursor; a switch after the profile check holds the rest of the run.
+    workout = "2026-03-09" if unverified == "refresh" else "2026-03-08"
+    assert cursors(samples) == {"session": start, "workout": workout}
     assert "session" not in retry.counts["collections_read"]
 
     class DateFilteredClient(CollectionClient):
@@ -292,11 +298,14 @@ def test_empty_reread_keeps_documents_for_any_account(samples, vault, fake_ctx, 
                    "Run /caduceus erase to start over.")
         assert result.warnings.count(warning) == 1
         assert all("disconnect" not in entry for entry in result.warnings)
-    else:
+    elif account == "account-a":
         assert stored_samples(samples) == []
         assert values(samples) == {}
-        if account != "account-a":
-            assert result.warnings.count("The Oura account could not be verified.") == 1
+    else:
+        # The account could not be verified, so the established trends wait for a verified read.
+        assert stored_samples(samples) == before
+        assert result.warnings.count("The Oura account could not be verified.") == 1
+        assert oura._ACCOUNT_HELD in result.warnings
     if "personal" in scopes:
         assert client.calls[0][0] == "personal_info"
     else:
@@ -339,7 +348,7 @@ def test_unverified_event_survives_verified_empty_reply(samples, vault, unverifi
     unverified_scopes = ["session"] if unverified == "no-scope" else scopes
     result = sync(oura.OuraClient(access, opener=opener), samples, vault, scopes=unverified_scopes)
     assert result.status == "succeeded"
-    assert values(samples) == {"session_minutes": 30, "session_count": 1}
+    assert values(samples) == {} and oura._ACCOUNT_HELD in result.warnings
 
     empty = sync(wire_client(personal_info=profile), samples, vault, scopes=scopes)
     assert empty.status == "succeeded"
@@ -368,6 +377,110 @@ def test_unattributed_event_survives_first_verified_empty_reply(samples, vault, 
     assert [tuple(row) for row in samples.execute(query)] == [stored]
     assert values(samples) == {}
 
+
+
+def unverified_client(unverified, profile, data):
+    def opener(request, **_):
+        name = urlsplit(request.full_url).path.rsplit("/", 1)[-1]
+        if name == "personal_info":
+            if unverified == "403":
+                raise error(403)
+            return reply(profile)
+        if unverified == "refresh" and request.get_header("Authorization") == "Bearer initial":
+            raise error(401)
+        return reply({"data": data.get(name, [])})
+
+    def access(*, rejected=None):
+        return "reconnected" if rejected else "initial"
+
+    return oura.OuraClient(access, opener=opener)
+
+
+@pytest.mark.parametrize("reply_from", ["empty", "account-b"])
+@pytest.mark.parametrize("unverified", ["no-scope", "403", "refresh"])
+def test_unverified_read_keeps_established_trends_until_verified_retry(samples, vault, unverified, reply_from):
+    profile, scopes = {"id": "account-a"}, ["daily", "session", "personal"]
+    owner = {"sleep": [sleep_with_hrv()], "session": [session("a-session")],
+             "daily_activity": [doc("a-activity", steps=840, score=84)]}
+    assert sync(wire_client(personal_info=profile, **owner), samples, vault, scopes=scopes).status == "succeeded"
+    trends_before, cursors_before = values(samples), cursors(samples)
+    other = {} if reply_from == "empty" else {
+        "sleep": [single_sleep("b-sleep", seconds=1800)],
+        "session": [doc("b-session", start_datetime=f"{DAY}T11:00:00Z", end_datetime=f"{DAY}T11:15:00Z")],
+        "daily_activity": [doc("b-activity", steps=280, score=28), doc("b-only", day=DAY_BEFORE, score=28)]}
+    later = TODAY + timedelta(days=4)
+    unverified_scopes = scopes[:-1] if unverified == "no-scope" else scopes
+    result = sync(unverified_client(unverified, profile, other), samples, vault, scopes=unverified_scopes, today=later)
+    assert result.status == "succeeded" and oura._ACCOUNT_HELD in result.warnings
+    assert values(samples) == trends_before and values(samples, DAY_BEFORE) == {}
+    assert cursors(samples) == cursors_before
+
+    retry = sync(wire_client(personal_info=profile, **owner), samples, vault, scopes=scopes, today=later)
+    assert retry.status == "succeeded" and oura._ACCOUNT_HELD not in retry.warnings
+    assert values(samples) == trends_before and values(samples, DAY_BEFORE) == {}
+    assert cursors(samples)["daily_activity"] == (later - timedelta(days=2)).isoformat()
+
+
+def test_unverified_read_on_a_new_vault_still_builds_trends(samples, vault):
+    result = sync(wire_client(daily_activity=[doc("activity", steps=100)]), samples, vault, scopes=["daily"])
+    assert result.status == "succeeded" and oura._ACCOUNT_HELD not in result.warnings
+    assert values(samples) == {"steps": 100}
+
+
+@pytest.mark.parametrize("path", ["clean-twice", "skipped-sibling"])
+def test_moved_daily_record_leaves_its_old_day(samples, vault, fake_ctx, path):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    assert sync(wire_client(personal_info=profile, daily_activity=[doc("activity", day=DAY_BEFORE, score=80)]),
+                samples, vault, scopes=scopes).status == "succeeded"
+    assert values(samples, DAY_BEFORE) == {"activity_score": 80}
+    moved = doc("activity", score=90)
+    if path == "skipped-sibling":
+        partial = sync(wire_client(personal_info=profile, daily_activity=[moved, {"day": DAY, "score": 10}]),
+                       samples, vault, scopes=scopes)
+        assert partial.counts["documents_skipped"] == 1
+        assert values(samples, DAY_BEFORE) == {"activity_score": 80} and values(samples) == {}
+    trend = make_handler("caduceus_trend", fake_ctx)
+    for _ in range(2):
+        assert sync(wire_client(personal_info=profile, daily_activity=[moved]), samples, vault,
+                    scopes=scopes).status == "succeeded"
+        assert values(samples, DAY_BEFORE) == {} and values(samples) == {"activity_score": 90}
+        days = json.loads(trend({"op": "scores", "from": DAY_BEFORE, "to": DAY}))["days"]
+        assert [(day["day"], day["daily_activity"]["score"]) for day in days] == [(DAY, 90)]
+
+
+def test_two_records_for_one_day_agree_in_trends_and_scores(samples, vault, fake_ctx):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    high, low = doc("high", score=90), doc("low", score=42)
+    assert sync(wire_client(personal_info=profile, daily_activity=[high, low]), samples, vault,
+                scopes=scopes).status == "succeeded"
+    trend = make_handler("caduceus_trend", fake_ctx)
+    for _ in range(2):
+        assert sync(wire_client(personal_info=profile, daily_activity=[low, high]), samples, vault,
+                    scopes=scopes).status == "succeeded"
+        shown = json.loads(trend({"op": "scores", "from": DAY, "to": DAY}))["days"][0]["daily_activity"]["score"]
+        assert values(samples)["activity_score"] == shown == 42
+        assert samples.execute("SELECT count(*) FROM sample WHERE type=?",
+                               (trends.type_id("activity_score"),)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("seconds", [0, -1], ids=["equal-clock", "backward-clock"])
+def test_latest_read_wins_under_an_equal_or_backward_clock(samples, vault, fake_ctx, monkeypatch, seconds):
+    profile, scopes = {"id": "account-a"}, ["daily", "personal"]
+    now = datetime.fromisoformat("2024-03-10T12:00:00+00:00")
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(oura, "datetime", FixedClock)
+    trend = make_handler("caduceus_trend", fake_ctx)
+    for ident, steps in (("original", 100), ("second", 200), ("original", 300)):
+        assert sync(wire_client(personal_info=profile, daily_activity=[doc(ident, steps=steps, score=steps // 10)]),
+                    samples, vault, scopes=scopes).status == "succeeded"
+        shown = json.loads(trend({"op": "scores", "from": DAY, "to": DAY}))["days"][0]["daily_activity"]["score"]
+        assert values(samples)["steps"] == steps and shown == steps // 10
+        now += timedelta(seconds=seconds)
 
 def test_corrected_activity_updates_steps_and_fetch_time(samples, vault, monkeypatch):
     profile = {"id": "account-a"}
@@ -426,13 +539,17 @@ def test_blank_profile_id_never_blocks_a_valid_account(samples, vault, blank):
     recorded = samples.execute("SELECT value_json FROM settings WHERE key=?", (oura._ACCOUNT_KEY,)).fetchone()
     assert json.loads(recorded[0]) == "account-a"
 
-def test_unverified_account_clears_metrics_missing_from_revised_document(samples, vault):
+def test_unverified_revision_waits_for_verified_retry(samples, vault):
     profile = {"id": "account-a"}
     assert sync(wire_client(personal_info=profile, daily_activity=[doc("activity", steps=100)]),
                 samples, vault, scopes=["daily", "personal"]).status == "succeeded"
     updated = doc("activity", score=90)
     result = sync(wire_client(daily_activity=[updated]), samples, vault, scopes=["daily"])
     assert result.status == "succeeded"
+    assert values(samples) == {"steps": 100}
+    retry = sync(wire_client(personal_info=profile, daily_activity=[updated]), samples, vault,
+                 scopes=["daily", "personal"])
+    assert retry.status == "succeeded"
     assert values(samples) == {"activity_score": 90}
     assert json.loads(samples.execute("SELECT record_json FROM oura_document WHERE collection='daily_activity'")
                       .fetchone()[0]) == updated
