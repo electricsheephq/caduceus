@@ -624,7 +624,7 @@ def _genome_summary(store, policy) -> dict:
 
 # ---------------------------------------------------------------- caduceus_trend
 
-_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores", "tags", "oura")
+_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores")
 
 
 def canonical_drug(text) -> str | None:
@@ -752,8 +752,12 @@ def trend_tool(ctx, args: dict) -> dict:
             return {**result, **_withheld(withheld)}
         if not allowed(policy, Category.WELLNESS):
             return _withheld(1)
-        if op in ("scores", "tags", "oura"):
-            return _oura_trend(store, ctx, policy, args)
+        if op == "scores":
+            end = _date(args.get("to"), "to") or date.today()
+            start = _date(args.get("from"), "from") or end - timedelta(days=30)
+            if not 0 <= (end - start).days < 31:
+                raise ToolError("Give an Oura score date range of at most 31 days, from earliest to latest.")
+            return _need("health.oura", "scores")(store.samples, start, end)
         note = _refresh_rollups(store, ctx)
         if op == "check":
             return _lane(_need("health.trends", "daily_check"), store.samples)
@@ -809,42 +813,6 @@ def trend_tool(ctx, args: dict) -> dict:
         if note:
             result["rebuilding"] = note
         return result
-
-
-def _oura_trend(store, ctx, policy, args):
-    from .health import oura, oura_read, trends
-
-    op = args["op"]
-    show_comments = args.get("show_comments") is True
-    start = _date(args.get("from") or args.get("start"), "from")
-    end = _date(args.get("to") or args.get("end"), "to")
-    if op == "oura":
-        collection = args.get("collection")
-        if not collection:
-            return {"collections": list(oura.COLLECTIONS)}
-        if start and end and end < start:
-            raise ToolError("Give an Oura date range from earliest to latest.")
-        limit = _int(args, "limit", 20, 1, 50)
-        offset = _int(args, "offset", 0, 0, 10_000_000)
-        return _lane(oura_read.records, store.samples, collection, policy=policy, start=start, end=end,
-                     show_comments=show_comments, limit=limit, offset=offset)
-    end = end or date.today()
-    start = start or end - timedelta(days=30)
-    max_days = 31 if op == "scores" else 366
-    if not 0 <= (end - start).days < max_days:
-        raise ToolError(f"Give an Oura {op} date range of at most {max_days} days, from earliest to latest.")
-    if op == "scores":
-        return oura_read.scores(store.samples, start, end, policy=policy, show_comments=show_comments)
-    result, tagged_days = oura_read.tags(store.samples, start, end, policy=policy,
-                                        tag=str(args.get("tag") or "").strip(), show_comments=show_comments)
-    metric = str(args.get("metric") or "").strip()
-    if metric:
-        note = _refresh_rollups(store, ctx)
-        result["comparison"] = _lane(trends.compare_tagged_days, store.samples, metric, start=start, end=end,
-                                     tagged_days=tagged_days)
-        if note:
-            result["rebuilding"] = note
-    return result
 
 
 def default_after_days(samples, metric: str, pivot: date, today: date | None = None) -> int:
@@ -1428,21 +1396,11 @@ def _watch_run(ctx, args: dict) -> dict:
 
 # ---------------------------------------------------------------- caduceus_capture: settings and the rest
 
-def _oura_status(store, policy):
-    row = store.vault.execute(
-        "SELECT status, COALESCE(finished_at,started_at) AS date, counts_json FROM import_run "
-        "WHERE parser='oura_sync' AND status<>'running' ORDER BY id DESC LIMIT 1").fetchone()
-    last = None
-    if row:
-        counts = json.loads(row["counts_json"] or "{}")
-        last = {"status": row["status"], "date": row["date"]}
-        for key in ("collections_read", "collections_skipped"):
-            if key in counts:
-                last[key] = counts[key]
-    result = {**oura_auth.status(), "last_sync": last}
-    if allowed(policy, Category.WELLNESS):
-        result.update(_need("health.oura_read", "ring_status")(store.samples, policy))
-    return result
+def _oura_status(vault):
+    row = vault.execute(
+        "SELECT status, COALESCE(finished_at,started_at) AS date FROM import_run WHERE parser='oura_sync' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    return {**oura_auth.status(), "last_sync": dict(row) if row else None}
 
 
 def _settings(ctx) -> dict:
@@ -1452,7 +1410,7 @@ def _settings(ctx) -> dict:
     with _Store() as store:
         v = store.vault
         clinical_replay = _need("health.replay", "settings")(v)
-        oura = _oura_status(store, policy)
+        oura = _oura_status(v)
         counts = {
             "files": _count(v, "SELECT count(*) FROM source_artifact"),
             "dna_callsets": _count(v, "SELECT count(*) FROM callset"),
@@ -1754,23 +1712,9 @@ def _oura_command(ctx, parts):
     except oura_auth.OuraAuthError as exc:
         return str(exc)
     with _Store() as store:
-        status = _oura_status(store, policy_for(ctx))
+        status = _oura_status(store.vault)
     last = status["last_sync"]
     last_sync = f"Last sync {last['status']} on {last['date'][:10]}." if last else "No Oura sync yet."
-    if last:
-        if last.get("collections_read"):
-            last_sync += " Read: " + ", ".join(last["collections_read"]) + "."
-        if last.get("collections_skipped"):
-            skipped = [f"{name} ({reason})" for name, reason in last["collections_skipped"].items()]
-            last_sync += " Skipped: " + ", ".join(skipped) + "."
-    for ring in status.get("rings", []):
-        fields = {"hardware_type": "hardware", "firmware_version": "firmware", "size": "size",
-                  "color": "color", "set_up_at": "set up"}
-        details = [f"{label} {ring[key]}" for key, label in fields.items() if ring[key] is not None]
-        if details:
-            last_sync += " Ring: " + ", ".join(details) + "."
-    if status.get("withheld"):
-        last_sync += f" Hidden by your privacy settings: {status['withheld']}."
     if not status["connected"]:
         return f"{oura_auth.CONNECT_FIRST} {last_sync}"
     seconds = status["expires_in_s"]

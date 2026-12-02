@@ -45,16 +45,15 @@ Conduit supplies daily health metrics, sleep nights and workouts. Use `caduceus_
 The default sync uses Conduit when it has shared health data and Health Auto Export otherwise.
 Use `caduceus_capture op=sync source=conduit` in the main conversation to sync Conduit alone.
 
-Oura supplies sleep stages and HRV, activity, readiness, stress, oxygen, cardiovascular data, heart rate,
-workouts, sessions, tags, bedtime guidance, rest mode, ring settings and battery, and profile fields.
-Run `/caduceus oura connect` again to approve new permissions. Use `/caduceus oura status` to see the ring
-and the outcomes of the last sync, or `/caduceus oura disconnect` to remove local access.
-If the callback page doesn't load because Hermes runs elsewhere, use `/caduceus oura finish <address>`
-with the full redirect address from the browser. `caduceus_capture op=sync source=oura` syncs Oura alone.
+Oura supplies sleep stages, daily scores and ring measures. Ask the user to run `/caduceus oura connect` to link
+their ring, `/caduceus oura status` to check the connection, or `/caduceus oura disconnect` to remove it locally.
+If the callback page doesn't load because Hermes runs elsewhere, the user can run `/caduceus oura finish <address>`
+with the full redirect address from their browser. `caduceus_capture op=sync source=oura` syncs just Oura.
 
-Use `caduceus_trend op=metrics` for available series and their units, `op=scores` for daily scores and
-sleep guidance, `op=tags` for tag events and metric comparisons, and `op=oura` for individual collection fields.
-Tag comments are opt-in with `show_comments=true` and still follow the user's privacy settings.
+Oura series metrics are `readiness_score`, `sleep_score`, `activity_score`, `temperature_deviation`,
+`hrv_rmssd_sleep`, `lowest_heart_rate_sleep`, `average_heart_rate_sleep`, `breath_rate_sleep`, `spo2_sleep`,
+`breathing_disturbance_index`, `stress_high_minutes`, `recovery_high_minutes`, `resilience_level`,
+`cardiovascular_age` and `vo2max_oura`. Oura also contributes to `sleep_hours`, `steps` and `active_energy`.
 
 ## Which tool for what
 

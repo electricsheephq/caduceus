@@ -178,14 +178,7 @@ def open_samples(path=None) -> sqlite3.Connection:
 
     conn = connect(path or samples_path())
     apply_schema(conn, "samples")
-    try:
-        _migrate_samples(conn)
-        from ..health.oura import rederive
-
-        rederive(conn)
-    except BaseException:
-        conn.close()
-        raise
+    _migrate_samples(conn)
     return conn
 
 

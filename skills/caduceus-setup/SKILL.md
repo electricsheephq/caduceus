@@ -79,11 +79,6 @@ Offer `/caduceus oura connect` if the user wants to link a ring. They need an Ou
 or macOS Keychain. After they approve access in their browser, use `caduceus_capture op=sync source=oura` and report
 the counts. Check `health_sources.oura` in settings for connection and sync status.
 
-Oura can supply daily scores and bedtime guidance, heart rate and HRV, sessions, workouts, tags, ring details
-and profile fields. Run `/caduceus oura connect` again to approve new permissions. In `caduceus_trend`,
-use `op=metrics` to see numeric series and their units, `op=scores` for the day, `op=tags` for events or
-a tagged-day comparison, and `op=oura` to read collection fields.
-
 ## 2. Their medications
 
 Ask which medications they take and roughly when each started. These dates let Caduceus compare trends before and after.

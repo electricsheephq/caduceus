@@ -77,14 +77,13 @@ def test_all_collections_day_metrics_and_main_sleep_period(samples, vault):
     )
     result = sync(client, samples, vault, days=2)
     assert result.status == "succeeded" and set(result.counts["documents"]) == set(oura.COLLECTIONS)
-    stored = {row[0] for row in samples.execute("SELECT DISTINCT collection FROM oura_document")}
-    assert stored == {"daily_sleep", "daily_readiness", "daily_activity", "daily_stress", "daily_resilience",
-                      "daily_spo2", "daily_cardiovascular_age", "vO2_max", "sleep", "workout"}
+    assert set(oura.COLLECTIONS) == {"daily_sleep", "daily_readiness", "daily_activity", "daily_stress", "daily_resilience",
+                                    "daily_spo2", "daily_cardiovascular_age", "vO2_max", "sleep", "workout"}
+    assert {row[0] for row in samples.execute("SELECT DISTINCT collection FROM oura_document")} == set(oura.COLLECTIONS)
     assert samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 0
     assert samples.execute("SELECT day FROM oura_document WHERE collection='workout'").fetchone()[0] == DAY
     assert samples.execute("SELECT count(*) FROM oura_document WHERE document_id='future'").fetchone()[0] == 0
     assert values(samples) == pytest.approx({
-        "night_total_sleep_duration": 40,
         "readiness_score": 82, "sleep_score": 81, "activity_score": 83, "temperature_deviation": -0.3,
         "hrv_rmssd_sleep": 65, "lowest_heart_rate_sleep": 47, "average_heart_rate_sleep": 51, "breath_rate_sleep": 13,
         "spo2_sleep": 96, "stress_high_minutes": 30, "recovery_high_minutes": 15, "resilience_level": 3,
@@ -159,19 +158,18 @@ def test_afternoon_nap_survives_sleep_window_overlap(samples, vault, sleep_date_
     for attempt in range(3):
         result = sync(client, samples, vault, days=4)
         assert result.status == "succeeded"
-        assert result.counts["since"] == ("2024-03-06" if attempt == 0 else night)
-        rows = samples.execute("SELECT start_utc,end_utc,local_day FROM sample WHERE provider='oura' AND type=?",
-                               (trends.type_id("sleep_hours"),))
+        assert result.counts["since"] == ("2024-03-07" if attempt == 0 else night)
+        rows = samples.execute("SELECT start_utc,end_utc,local_day FROM sample WHERE provider='oura'")
         assert [tuple(row) for row in rows] == expected
         assert values(samples, night)["sleep_hours"] == 0.5
 
 
-def test_date_windows_and_failed_collections_without_cursors(samples, vault):
+def test_window_order_watermark_and_first_failed_start(samples, vault):
     failed = CollectionClient(**{name: oura.OuraError("private reply") for name in oura.COLLECTIONS})
     failure = sync(failed, samples, vault, days=93)
-    assert failure.status == "failed" and failure.counts["windows_failed"] == 60
+    assert failure.status == "failed" and failure.counts["windows_failed"] == 20
     assert "private reply" not in " ".join(failure.warnings)
-    since = TODAY - timedelta(days=93)
+    since = TODAY - timedelta(days=92)
     middle = since + timedelta(days=90)
     through = (TODAY + timedelta(days=1)).isoformat()
     assert [call for call in failed.calls if call[0] == "sleep"] == [
@@ -184,14 +182,14 @@ def test_date_windows_and_failed_collections_without_cursors(samples, vault):
     ]
     client = CollectionClient()
     first = sync(client, samples, vault, today=TODAY + timedelta(days=1))
-    assert first.status == "succeeded" and first.counts["since"] == DAY
-    assert sources.run_info(vault, first.run_id)["progress"] == {"windows_done": 19, "windows_total": 19}
+    assert first.status == "succeeded" and first.counts["since"] == since.isoformat()
+    assert sources.run_info(vault, first.run_id)["progress"] == {"windows_done": 20, "windows_total": 20}
     next_run = sync(CollectionClient(), samples, vault, today=TODAY + timedelta(days=2))
     assert next_run.status == "succeeded" and next_run.counts["since"] == DAY_BEFORE
 
 
-def test_missing_connection_still_fails_at_once(samples, vault):
-    error = oura_auth.OuraReconnect(oura_auth.RECONNECT)
+@pytest.mark.parametrize("error", [oura.OuraForbidden(), oura_auth.OuraReconnect(oura_auth.RECONNECT)])
+def test_membership_or_reconnect_fails_at_once(samples, vault, error):
     client = CollectionClient(sleep=error)
     result = sync(client, samples, vault)
     assert result.status == "failed" and len(client.calls) == 1
@@ -257,19 +255,17 @@ def store_token(**kwargs):
 def test_sync_skips_collections_without_granted_scope(fake_ctx, monkeypatch):
     store_token(scope="daily heartrate workout spo2 heart_health")
     fake_ctx.config["oura_backfill_days"] = 93
-    restricted = ("daily_stress", "daily_resilience", "enhanced_tag", "tag", "session",
-                  "ring_battery_level", "ring_configuration", "personal_info")
+    restricted = ("daily_stress", "daily_resilience")
     client = CollectionClient(**{name: oura.OuraForbidden() for name in restricted})
     monkeypatch.setattr(oura, "OuraClient", lambda provider: client)
     handler = make_handler("caduceus_capture", fake_ctx)
     result = json.loads(handler({"op": "sync", "source": "oura"}))
     assert result["status"] == "succeeded"
-    expected = [name for name in oura.COLLECTIONS if name not in restricted
-                for _ in range(14 if name == "heartrate" else 2)]
+    expected = [name for name in oura.COLLECTIONS if name not in restricted] * 2
     assert [collection for collection, _, _ in client.calls] == expected
     assert result["counts"]["windows"] == len(expected)
     assert result["warnings"] == [
-        f"Oura collections {', '.join(restricted)} were not approved on Oura's consent page; "
+        "Oura collections daily_stress, daily_resilience were not approved on Oura's consent page; "
         "run /caduceus oura connect again to approve it."
     ]
 

@@ -297,23 +297,6 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
 - **`trends.sleep_morning(moment: datetime) -> date`:** names a noon-to-noon night by its morning in the supplied
   offset: the date plus one day when the hour is at least 12. Used by both HAE partitions and sleep rollups.
 
-**Oura API v2:** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
-scopes=None)` reads the approved collections. A nonempty scope list limits the collections. With no recorded
-scopes, the sync tries every collection and skips those that Oura denies.
-The client starts with one refresh allowance per run, and uses it only on a collection's HTTP 401.
-Date windows are 90 days and timestamp windows are seven days. A completely read dated collection advances its
-own cursor to two days before the last day read. The first legacy sync seeds only collections with stored
-0.5.x documents from the last successful watermark. Opening samples.db re-derives the new daily metrics, HRV,
-and event day totals from stored documents once, with its marker committed alongside the samples.
-Both migrations are additive and retryable.
-
-`oura_read.scores`, `oura_read.tags`, `oura_read.records` and `oura_read.ring_status` are wellness views.
-Each applies read-time word checks with the supplied policy. A blocked string withholds the entire tag, workout,
-or session and counts it once. Tag comparisons use only visible events. Comments are checked even when omitted
-from the response. Email is stripped before personal info storage. The collection view pages through stored
-documents or samples with optional dates, omits interval series, and caps each JSON response at 32 KiB.
-Erase removes samples.db, including Oura cursors.
-
 **Trend results:**
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.
@@ -630,7 +613,6 @@ The six areas always exist, including in an empty vault, in this order:
    in the agenda). Other callers keep the existing default behavior. A comparable finite numeric
    value is `below`, `within`, or `above` its recorded bounds; missing/inverted/mismatched bounds or text give
    `unknown`. Then wellness `metrics`, each with a `daily_check` list of matching descriptive signals.
-   The Oura metrics shown here are limited to those available in 0.5.1.
    Stored rollups are read without rebuilding. The normal `_Store` opens the databases and applies schema
    initialization/migrations, including the phenotype table for old vaults. The agenda itself writes no data rows
    or settings; database creation and normal WAL sidecars are permitted.

@@ -81,7 +81,7 @@ def test_consent_listener_state_pkce_and_token_permissions(allow_loopback, crede
     parsed, params = consent(auth.start_connect(credentials, opener=exchange))
     assert (parsed.netloc, parsed.path) == ("cloud.ouraring.com", "/oauth/authorize")
     assert params["client_id"] == "app-1" and params["response_type"] == "code"
-    assert params["scope"] == "daily heartrate workout spo2 heart_health stress tag session personal ring_configuration"
+    assert params["scope"] == "daily heartrate workout spo2 heart_health stress"
     assert params["code_challenge_method"] == "S256" and len(params["state"]) >= 43
     assert "client_secret" not in params
     port = urlsplit(params["redirect_uri"]).port
@@ -214,12 +214,9 @@ def test_oura_scope_exchange_limits_sync_to_daily(allow_loopback, credentials, s
     result = sync(client, samples, vault, scopes=scopes)
     assert scopes == ["daily"]
     assert result.status == "succeeded"
-    assert [collection for collection, _, _ in client.calls] == [
-        "sleep", "daily_sleep", "daily_readiness", "daily_activity", "rest_mode_period", "sleep_time",
-    ]
+    assert [collection for collection, _, _ in client.calls] == ["sleep", "daily_sleep", "daily_readiness", "daily_activity"]
     assert result.warnings == [
-        "Oura collections daily_stress, daily_resilience, daily_spo2, daily_cardiovascular_age, vO2_max, workout, heartrate, "
-        "enhanced_tag, tag, session, ring_battery_level, ring_configuration, personal_info "
+        "Oura collections daily_stress, daily_resilience, daily_spo2, daily_cardiovascular_age, vO2_max, workout "
         "were not approved on Oura's consent page; run /caduceus oura connect again to approve it."
     ]
 
