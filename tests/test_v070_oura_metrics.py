@@ -28,8 +28,8 @@ def _extra(samples, collection, ident, day, seq, **fields):
 
 
 def _series(samples, *points):
-    return samples.executemany("INSERT INTO oura_ext_series VALUES (?,'heartrate',?,?,NULL,?,NULL,NULL,NULL)",
-                               [(f"fixture-{i}", moment, value, i) for i, (moment, value) in enumerate(points, 1)])
+    return samples.executemany("INSERT INTO oura_ext_series VALUES (?,'heartrate',?,?,NULL,?,NULL,NULL,NULL,?)",
+                               [(f"fixture-{i}", moment, value, i, i) for i, (moment, value) in enumerate(points, 1)])
 
 
 def _trend(ctx, metric, **kwargs):

@@ -179,7 +179,7 @@ def _series_records(db, collection, start, end):
     if end and end < date.max:
         sql += " AND ts_us<?"
         args.extend(oura_metrics.day_boundaries(db, (end + ext.DAY,)))
-    sql += " ORDER BY ts_us / 1000000, (ts_us % 1000000 = 0), ts_us, rowid"
+    sql += " ORDER BY ts_us / 1000000, (ts_us % 1000000 = 0), ts_us, first_seq"
     for key, instant, value, text in ext.read_rows(db, sql, args):
         yield _series_record(collection, {"ts_us": instant, "value": value, "value_text": text})
         for conflict in _record_versions(db, "series", key):

@@ -28,19 +28,22 @@ def _state(db):
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
-def test_extension_waits_for_copy_marker(samples, provider, monkeypatch, unreadable):
+def test_extension_waits_for_copy_marker(samples, fake_ctx, provider, monkeypatch, unreadable):
     samples.execute("DELETE FROM oura_ext_state WHERE key='migration:v060_copy'")
     before = _state(samples)
 
     def unreadable_snapshot(*_args):
         raise sqlite3.DatabaseError("synthetic busy before reading the copy result")
 
-    if unreadable:
-        monkeypatch.setattr(ext, "read_samples", unreadable_snapshot)
-    result = _pass(samples, provider, TODAY)
+    with monkeypatch.context() as patch:
+        if unreadable:
+            patch.setattr(ext, "read_samples", unreadable_snapshot)
+        result = _pass(samples, provider, TODAY)
     assert provider.requests == []
-    assert _state(samples) == before
+    assert [row for row in _state(samples) if row[0] != "last_pass"] == before
     assert result["status"] == "deferred"
+    assert ops.capture_tool(fake_ctx, {"op": "settings"})["health_sources"]["oura"]["extension"]["last_pass"] == result
+    assert "Oura extension: deferred;" in ops.command(fake_ctx, "oura status")
 
 
 def test_failed_copy_reopens_and_verifies_overlapping_keys(samples, fake_ctx, monkeypatch):
@@ -50,7 +53,7 @@ def test_failed_copy_reopens_and_verifies_overlapping_keys(samples, fake_ctx, mo
         _legacy_sample(samples, name, f"{FIRST}T12:00:00Z", 50)
     _extra(samples, "session", "overlap", FIRST, 10, mood="synthetic")
     samples.execute("INSERT INTO oura_ext_series VALUES "
-                    "('overlap','heartrate',?,50,'awake',11,NULL,NULL,NULL)",
+                    "('overlap','heartrate',?,50,'awake',11,NULL,NULL,NULL,11)",
                     (ext.timestamp_us(oura._localized(_reading(FIRST, 50), ("timestamp",))),))
     existing = samples.execute("SELECT seq FROM oura_ext_document").fetchone()[0]
     verify = ext._verify_copy
@@ -97,7 +100,7 @@ def test_failed_held_read_preserves_frontier(samples, provider):
     assert ext._held(samples, "heartrate") == [[str(old), str(old)]]
 
 
-def test_reverified_mismatch_never_initializes_frontier(samples, provider, monkeypatch):
+def test_reverified_mismatch_never_initializes_frontier(samples, fake_ctx, provider, monkeypatch):
     credential = ["first"]
     verified = {"first": _personal(), "second": _personal("person-b")}
     read_page = ext.ExtensionClient.page
@@ -108,20 +111,33 @@ def test_reverified_mismatch_never_initializes_frontier(samples, provider, monke
         return read_page(self, collection, access, query)
 
     publish = ext._publish
-    before = []
+
+    def protected():
+        return (
+            [(key, value) for key, value in _state(samples)
+             if key in ("seq", "account_id") or key.startswith("frontier:")],
+            [samples.execute(f"SELECT * FROM oura_ext_{table} ORDER BY seq").fetchall()
+             for table in ("document", "series", "conflict")],
+        )
+
+    before = None
 
     def switch(path, collection, *args, **kwargs):
+        nonlocal before
         result = publish(path, collection, *args, **kwargs)
         if collection == "personal_info":
-            before.extend(_state(samples))
+            before = protected()
             credential[0] = "second"
         return result
 
     monkeypatch.setattr(ext.ExtensionClient, "credential", lambda self: credential[0])
     monkeypatch.setattr(ext.ExtensionClient, "page", page)
     monkeypatch.setattr(ext, "_publish", switch)
-    assert _pass(samples, provider, TODAY)["status"] == "held"
-    assert _state(samples) == before
+    result = _pass(samples, provider, TODAY)
+    assert result["status"] == "held"
+    assert protected() == before
+    assert ops.capture_tool(fake_ctx, {"op": "settings"})["health_sources"]["oura"]["extension"]["last_pass"] == result
+    assert "Oura extension: held;" in ops.command(fake_ctx, "oura status")
 
     def first_request(_query):
         assert ext._state(samples, "frontier:heartrate") == str(TODAY)

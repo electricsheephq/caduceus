@@ -856,7 +856,7 @@ def _oura_samples_ready(store, ctx, metric=None):
         migrate = rollups and not oura_ext.copy_checked(db)
     if migrate:
         store.samples  # Run the 0.6.0 copy before the read-only snapshot.
-    if metric and metric not in oura_metrics.NEW_METRICS and rollups:
+    if metric and rollups:
         return _refresh_rollups(store, ctx)
     return None
 

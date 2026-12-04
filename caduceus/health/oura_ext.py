@@ -247,8 +247,8 @@ def _fold(collection, records, today, check_time):
     return folded, skipped
 
 
-def _write_row(db, table, keys, values):
-    columns = {**keys, **values}
+def _write_row(db, table, keys, values, **insert_only):
+    columns = {**keys, **values, **insert_only}
     updates = ", ".join(f"{name}=excluded.{name}" for name in values)
     db.execute(f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)}) "
                f"ON CONFLICT ({','.join(keys)}) DO UPDATE SET {updates}", tuple(columns.values()))
@@ -285,8 +285,10 @@ def _store(db, kind, key, values, raw, observed, old_owner):
     if old_sha != sha:
         if kind == "document":
             values = {**values, "content_sha": sha}
-        _write_row(db, table, key, {**values, "seq": _next_seq(db), "account_id": observed,
-                                   "conflict_sha": None})
+        seq = _next_seq(db)
+        insert_only = {"first_seq": seq} if kind == "series" else {}
+        _write_row(db, table, key, {**values, "seq": seq, "account_id": observed, "conflict_sha": None},
+                   **insert_only)
     elif observed is not None and old["account_id"] is None:
         db.execute(f"UPDATE {table} SET account_id=? WHERE {where}", (observed, *params))
     if observed is not None:
@@ -414,10 +416,8 @@ def _run_windows(path, client, today, scopes, backfill, result):
             first = max(today - 3650 * DAY, min(date.fromisoformat(prior or initial), today - 6 * DAY))
         result["collections"][collection] = "ok"
         for first, last, replay in _windows(path, collection, first, today):
-            bound = False
             try:
                 for _ in range(2):
-                    bound = False
                     current = client.credential()
                     if current != access:
                         access = current
@@ -428,7 +428,6 @@ def _run_windows(path, client, today, scopes, backfill, result):
                             if _state(db, name) is None:
                                 _set(db, name, initial)
                         prior = initial
-                    bound = True
                     records, failed = [], False
                     try:
                         if collection == "personal_info":
@@ -447,7 +446,8 @@ def _run_windows(path, client, today, scopes, backfill, result):
                 result["skipped"] += len(skipped)
             except _Deadline:
                 result["collections"][collection] = "failed"
-                if bound and first is not None and client.credential() == access:
+                if first is not None:
+                    # The failed window writes no records. Its account guard still applies.
                     _publish(path, collection, {}, observed, first, last, replay, True, (),
                              result, lambda: None, initial)
                 raise
@@ -469,10 +469,12 @@ def run_pass(path, scopes, backfill, today, *, opener=None):
             ready = copy_checked(db)
     except sqlite3.DatabaseError:
         ready = False
-    if not ready:
-        return dict(result, status="deferred")
     try:
-        _run_windows(path, client, today, scopes, backfill, result)
+        if ready:
+            _run_windows(path, client, today, scopes, backfill, result)
+        else:
+            result["status"] = "deferred"
+            result["warnings"].append("Waiting for the 0.6.0 copy check.")
     except (_Mismatch, _Deferred, _Deadline) as exc:
         status, reason = {
             _Mismatch: ("held", "The verified account differs from the stored account."),
@@ -485,9 +487,14 @@ def run_pass(path, scopes, backfill, today, *, opener=None):
         result["status"] = "failed"
         result["warnings"] = [*result["warnings"][:9], "The extension pass could not finish."]
     result["date"] = _now().isoformat()
-    if result["status"] != "held":
-        with closing(connect(path)) as db, write_txn(db):
-            _set(db, "last_pass", oura._json(result))
+    try:
+        if path.is_file():
+            with closing(connect(path)) as db, write_txn(db):
+                _set(db, "last_pass", oura._json(result))
+    except sqlite3.Error:
+        if ready and result["status"] != "held":
+            raise
+        _LOG.warning("Oura extension could not record its last pass.")
     _LOG.info("Oura extension %s: kept_conflicts=%d unverified_deferred=%d conflict_deferred=%d",
               result["status"], result["kept_conflicts"], result["unverified_deferred"], result["conflict_deferred"])
     return result
@@ -543,14 +550,23 @@ def copy_v060(db):
                     return
                 documents = list(_legacy_docs(db))
                 seq = int(_state(db, "seq") or 0)
+                # Overlap stamps commit only if the copy verification below succeeds.
                 for collection, ident, day, raw in documents:
-                    seq += db.execute("INSERT INTO oura_ext_document VALUES (?,?,?,?,?,?,NULL,'v060',NULL) "
-                                      "ON CONFLICT(collection,document_id) DO NOTHING",
-                                      (collection, ident, day, raw, _sha(raw), seq + 1)).rowcount
+                    if db.execute("INSERT INTO oura_ext_document VALUES (?,?,?,?,?,?,NULL,'v060',NULL) "
+                                  "ON CONFLICT(collection,document_id) DO NOTHING",
+                                  (collection, ident, day, raw, _sha(raw), seq + 1)).rowcount:
+                        seq += 1
+                    else:
+                        db.execute("UPDATE oura_ext_document SET origin='v060' WHERE collection=? AND document_id=? "
+                                   "AND account_id IS NULL AND origin IS NOT 'v060'", (collection, ident))
                 for key, collection, when, value, text in _legacy_series(db, "id"):
-                    seq += db.execute("INSERT INTO oura_ext_series VALUES (?,?,?,?,?,?,NULL,'v060',NULL) "
-                                      "ON CONFLICT(dedupe_key) DO NOTHING",
-                                      (key, collection, when, value, text, seq + 1)).rowcount
+                    if db.execute("INSERT INTO oura_ext_series VALUES (?,?,?,?,?,?,NULL,'v060',NULL,?) "
+                                  "ON CONFLICT(dedupe_key) DO NOTHING",
+                                  (key, collection, when, value, text, seq + 1, seq + 1)).rowcount:
+                        seq += 1
+                    else:
+                        db.execute("UPDATE oura_ext_series SET origin='v060' WHERE dedupe_key=? "
+                                   "AND account_id IS NULL AND origin IS NOT 'v060'", (key,))
                 _verify_copy(db, documents)
                 if seq:
                     _set(db, "seq", seq)
