@@ -8,6 +8,7 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -30,6 +31,8 @@ DAY = timedelta(days=1)
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 MICROSECOND = timedelta(microseconds=1)
 _LOG = logging.getLogger(__name__)
+_TRANSPORT_ERRORS = (OSError, HTTPException, ValueError, RecursionError, oura.OuraError)
+_COPY_MARKERS = ("migration:v060_copy", "migration:v060_error")
 
 
 def _now():
@@ -42,7 +45,7 @@ def timestamp_us(moment):
 
 @contextmanager
 def read_samples(path=None):
-    """Open a sample snapshot without schema setup, checkpoints, or new sidecars."""
+    """Open a query-only snapshot with normal SQLite locking."""
     path = (samples_path() if path is None else path).resolve()
     if not path.is_file():
         yield None
@@ -53,8 +56,9 @@ def read_samples(path=None):
         # A writer or recovery is between sidecar operations. Leave the file set alone.
         yield None
         return
-    # A checkpointed WAL database would create sidecars on an ordinary read-only open.
-    uri = path.as_uri() + ("?mode=ro" if wal else "?mode=ro&immutable=1")
+    # Keep existing recovery files intact. If SQLite creates WAL sidecars for an idle
+    # database, a read-write handle lets SQLite itself remove them on last close.
+    uri = path.as_uri() + ("?mode=ro" if wal else "?mode=rw")
     try:
         db = sqlite3.connect(uri, uri=True, timeout=0.25)
     except sqlite3.OperationalError:
@@ -62,6 +66,7 @@ def read_samples(path=None):
         return
     with closing(db):
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         yield db
 
@@ -153,10 +158,12 @@ class ExtensionClient(oura.OuraClient):
 
 
 def _state(db, key):
-    if db is None:
-        return None
-    row = db.execute("SELECT value FROM oura_ext_state WHERE key=?", (key,)).fetchone()
+    row = next(iter(read_rows(db, "SELECT value FROM oura_ext_state WHERE key=?", (key,))), None)
     return row[0] if row else None
+
+
+def copy_checked(db):
+    return any(_state(db, key) is not None for key in _COPY_MARKERS)
 
 
 def _set(db, key, value):
@@ -290,56 +297,73 @@ def _store(db, kind, key, values, raw, observed, old_owner):
 
 def _update_holds(db, collection, first, last, held_days):
     previous = _held(db, collection)
-    low, high = first.isoformat(), last.isoformat()
-    remaining = [(a, b) for a, b in previous if not low <= a <= b <= high]
+    prior = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in previous]
     if held_days:
-        days = [day.isoformat() for day in held_days if day is not None]
-        low, high = min([low, *days]), max([high, *days])
-        retained = []
-        for a, b in remaining:
-            if a <= high and low <= b:
-                low, high = min(low, a), max(high, b)
+        # A known conflict returned in padding is already covered by its own hold.
+        if all(day is not None and not first <= day <= last and any(a <= day <= b for a, b in prior)
+               for day in held_days):
+            return
+        limit = (9 if collection in SERIES else 92) * DAY
+        spans = [*prior, (first, last)]
+        for day in {day for day in held_days if day is not None and not first <= day <= last}:
+            if first - DAY <= day <= last + DAY and last - first + DAY < limit:
+                # Connect a padding day to the request that found it.
+                spans.append((min(first, day), max(last, day)))
             else:
-                retained.append((a, b))
-        remaining = sorted([*retained, (low, high)])
-    if [list(window) for window in remaining] != previous:
+                spans.append((day, day))
+        remaining = []
+        for a, b in sorted(spans):
+            if remaining and a <= remaining[-1][1] and max(b, remaining[-1][1]) - remaining[-1][0] < limit:
+                low, high = remaining[-1]
+                remaining[-1] = (low, max(b, high))
+            else:
+                remaining.append((a, b))
+    else:
+        remaining = [span for a, b in prior for span in
+                     ((a, min(b, first - DAY)), (max(a, last + DAY), b)) if span[0] <= span[1]]
+    remaining = [list(span) for span in sorted({(str(a), str(b)) for a, b in remaining})]
+    if remaining != previous:
         _set(db, "held:" + collection, oura._json(remaining))
 
 
-def _publish(path, collection, folded, observed, first, last, replay, failed, skipped, result, check_time):
+def _publish(path, collection, folded, observed, first, last, replay, failed, skipped, result, check_time, initial):
     kind = "series" if collection in SERIES else "document"
     columns = ("dedupe_key",) if kind == "series" else ("collection", "document_id")
+    kept, deferred, held_days = 0, set(), list(skipped)
     with closing(connect(path)) as db, write_txn(db):
         check_time()
         _guard_account(db, observed)
         if folded and observed is not None:
             _set(db, "account_id", observed)
         old_owner = _state(db, "v060_account_id")
-        deferred = set()
-        held_days = list(skipped)
         for key, (values, raw, day) in folded.items():
             check_time()
             reason, changed = _store(db, kind, dict(zip(columns, key)), values, raw, observed, old_owner)
-            result["kept_conflicts"] += changed
+            kept += changed
             if reason:
                 deferred.add(reason)
                 held_days.append(day)
-        for reason in deferred:
-            result[reason] += 1
         if first is not None:
             name = "frontier:" + collection
-            frontier = date.fromisoformat(_state(db, name))
+            frontier = date.fromisoformat(_state(db, name) or initial)
+            _set(db, name, frontier)
             if replay:
                 cursor = "held_cursor:" + collection
                 _set(db, cursor, int(_state(db, cursor) or 0) + 1)
             if failed:
-                _set(db, name, min(frontier, first))
+                if not replay:
+                    _set(db, name, min(frontier, first))
             else:
                 if first <= frontier <= last + DAY:
                     _set(db, name, last + DAY)
                 _update_holds(db, collection, first, last, held_days)
-            result["first_unfinished"][collection] = _unfinished(db, collection)
-        return "failed" if failed else "held" if held_days else "ok"
+            unfinished = _unfinished(db, collection)
+    if first is not None:
+        result["first_unfinished"][collection] = unfinished
+    result["kept_conflicts"] += kept
+    for reason in deferred:
+        result[reason] += 1
+    return "failed" if failed else "held" if held_days else "ok"
 
 
 def _windows(path, collection, first, today):
@@ -355,7 +379,7 @@ def _windows(path, collection, first, today):
         yield first, last, False
         first = last + DAY
     with read_samples(path) as db:
-        remaining = [(a, b) for a, b in _held(db, collection) if [a, b] in previous
+        remaining = [(a, b) for a, b in _held(db, collection) if any(low <= a <= b <= high for low, high in previous)
                      and not any(low <= a <= b <= high for low, high in requested)]
         cursor = int(_state(db, "held_cursor:" + collection) or 0)
     if remaining:
@@ -367,7 +391,7 @@ def _windows(path, collection, first, today):
 def _verify(client, access):
     try:
         record = client.page("personal_info", access, {})
-    except (OSError, ValueError, RecursionError, oura.OuraError):
+    except _TRANSPORT_ERRORS:
         return None, None
     record.pop("email", None)
     ident = record.get("id")
@@ -379,6 +403,7 @@ def _run_windows(path, client, today, scopes, backfill, result):
     observed, person = _verify(client, access)
     names = (name for name, scope in SCOPES.items()
              if name == "personal_info" or not scopes or scope in scopes)
+    initial = str(today - (backfill - 1) * DAY)
     for collection in ("personal_info", *(name for name in names if name != "personal_info")):
         name = "frontier:" + collection
         first = None
@@ -386,37 +411,46 @@ def _run_windows(path, client, today, scopes, backfill, result):
             with read_samples(path) as db:
                 _guard_account(db, observed)
                 prior = _state(db, name)
-            if prior is None:
-                with closing(connect(path)) as db, write_txn(db):
-                    _guard_account(db, observed)
-                    prior = _state(db, name)
-                    if prior is None:
-                        prior = str(today - (backfill - 1) * DAY)
-                        _set(db, name, prior)
-            first = max(today - 3650 * DAY, min(date.fromisoformat(prior), today - 6 * DAY))
+            first = max(today - 3650 * DAY, min(date.fromisoformat(prior or initial), today - 6 * DAY))
         result["collections"][collection] = "ok"
         for first, last, replay in _windows(path, collection, first, today):
-            for attempt in range(2):
-                current = client.credential()
-                if current != access:
-                    access = current
-                    observed, person = _verify(client, access)
-                records, failed = [], False
-                try:
-                    if collection == "personal_info":
-                        records, failed = ([person], False) if person is not None else ([], True)
-                    else:
-                        client.list(collection, first, last, access, records)
-                except (OSError, ValueError, RecursionError, oura.OuraError):
-                    failed = True
-                if client.credential() == access:
-                    break
-            else:
-                records, failed = [], True
-            folded, skipped = _fold(collection, records if not failed else (), today, client.check_time)
-            result["skipped"] += len(skipped)
-            state = _publish(path, collection, folded, observed, first, last, replay, failed, skipped,
-                             result, client.check_time)
+            bound = False
+            try:
+                for _ in range(2):
+                    bound = False
+                    current = client.credential()
+                    if current != access:
+                        access = current
+                        observed, person = _verify(client, access)
+                    if first is not None and prior is None and client.credential() == access:
+                        with closing(connect(path)) as db, write_txn(db):
+                            _guard_account(db, observed)
+                            if _state(db, name) is None:
+                                _set(db, name, initial)
+                        prior = initial
+                    bound = True
+                    records, failed = [], False
+                    try:
+                        if collection == "personal_info":
+                            records, failed = ([person], False) if person is not None else ([], True)
+                        else:
+                            client.list(collection, first, last, access, records)
+                    except _TRANSPORT_ERRORS:
+                        failed = True
+                    if client.credential() == access:
+                        break
+                else:
+                    records, failed = [], True
+                folded, skipped = _fold(collection, records if not failed else (), today, client.check_time)
+                state = _publish(path, collection, folded, observed, first, last, replay, failed, skipped,
+                                 result, client.check_time, initial)
+                result["skipped"] += len(skipped)
+            except _Deadline:
+                result["collections"][collection] = "failed"
+                if bound and first is not None and client.credential() == access:
+                    _publish(path, collection, {}, observed, first, last, replay, True, (),
+                             result, lambda: None, initial)
+                raise
             if state != "ok":
                 result["collections"][collection] = state
                 result["status"] = "failed"
@@ -431,6 +465,13 @@ def run_pass(path, scopes, backfill, today, *, opener=None):
     result = {"status": "ok", "collections": {}, "first_unfinished": {}, "skipped": 0, "kept_conflicts": 0,
               "unverified_deferred": 0, "conflict_deferred": 0, "warnings": []}
     try:
+        with read_samples(path) as db:
+            ready = copy_checked(db)
+    except sqlite3.DatabaseError:
+        ready = False
+    if not ready:
+        return dict(result, status="deferred")
+    try:
         _run_windows(path, client, today, scopes, backfill, result)
     except (_Mismatch, _Deferred, _Deadline) as exc:
         status, reason = {
@@ -444,8 +485,9 @@ def run_pass(path, scopes, backfill, today, *, opener=None):
         result["status"] = "failed"
         result["warnings"] = [*result["warnings"][:9], "The extension pass could not finish."]
     result["date"] = _now().isoformat()
-    with closing(connect(path)) as db, write_txn(db):
-        _set(db, "last_pass", oura._json(result))
+    if result["status"] != "held":
+        with closing(connect(path)) as db, write_txn(db):
+            _set(db, "last_pass", oura._json(result))
     _LOG.info("Oura extension %s: kept_conflicts=%d unverified_deferred=%d conflict_deferred=%d",
               result["status"], result["kept_conflicts"], result["unverified_deferred"], result["conflict_deferred"])
     return result
@@ -476,11 +518,14 @@ def _legacy_series(db, order):
 
 
 def _verify_copy(db, documents):
-    saved = db.execute("SELECT collection,document_id,day,record_json FROM oura_ext_document WHERE origin='v060'")
-    if {tuple(row) for row in saved} != {tuple(row) for row in documents}:
-        raise ValueError("Document copies differ.")
-    saved = db.execute("SELECT dedupe_key,collection,ts_us,value,value_text FROM oura_ext_series "
-                       "WHERE origin='v060' ORDER BY dedupe_key")
+    for collection, ident, day, raw in documents:
+        saved = db.execute("SELECT day,record_json FROM oura_ext_document WHERE collection=? AND document_id=?",
+                           (collection, ident)).fetchone()
+        if saved is None or tuple(saved) != (day, raw):
+            raise ValueError("Document copies differ.")
+    saved = db.execute("SELECT e.dedupe_key,e.collection,e.ts_us,e.value,e.value_text FROM oura_ext_series e "
+                       "JOIN sample s USING(dedupe_key) WHERE s.provider='oura' AND s.type IN (?,?) ORDER BY e.dedupe_key",
+                       tuple(kind for kind, _ in SERIES.values()))
     for row, expected in zip(saved, _legacy_series(db, "dedupe_key"), strict=True):
         if tuple(row) != expected:
             raise ValueError("Series copies differ.")
@@ -488,22 +533,27 @@ def _verify_copy(db, documents):
 
 def copy_v060(db):
     """Copy the old raw rows atomically. An unreadable source leaves its original in place."""
-    marker, error = "migration:v060_copy", "migration:v060_error"
+    marker, error = _COPY_MARKERS
     try:
-        if _state(db, marker) or _state(db, error):
+        if copy_checked(db):
             return
         try:
             with write_txn(db):
-                if _state(db, marker) or _state(db, error):
+                if copy_checked(db):
                     return
                 documents = list(_legacy_docs(db))
+                seq = int(_state(db, "seq") or 0)
                 for collection, ident, day, raw in documents:
-                    db.execute("INSERT INTO oura_ext_document VALUES (?,?,?,?,?,?,NULL,'v060',NULL)",
-                               (collection, ident, day, raw, _sha(raw), _next_seq(db)))
+                    seq += db.execute("INSERT INTO oura_ext_document VALUES (?,?,?,?,?,?,NULL,'v060',NULL) "
+                                      "ON CONFLICT(collection,document_id) DO NOTHING",
+                                      (collection, ident, day, raw, _sha(raw), seq + 1)).rowcount
                 for key, collection, when, value, text in _legacy_series(db, "id"):
-                    db.execute("INSERT INTO oura_ext_series VALUES (?,?,?,?,?,?,NULL,'v060',NULL)",
-                               (key, collection, when, value, text, _next_seq(db)))
+                    seq += db.execute("INSERT INTO oura_ext_series VALUES (?,?,?,?,?,?,NULL,'v060',NULL) "
+                                      "ON CONFLICT(dedupe_key) DO NOTHING",
+                                      (key, collection, when, value, text, seq + 1)).rowcount
                 _verify_copy(db, documents)
+                if seq:
+                    _set(db, "seq", seq)
                 people = [json.loads(row[3]) for row in documents if row[0] == "personal_info"]
                 if len(people) == 1 and isinstance(people[0], dict) and isinstance(people[0].get("id"), str):
                     _set(db, "v060_account_id", people[0]["id"])

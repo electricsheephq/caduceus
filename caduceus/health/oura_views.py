@@ -107,7 +107,7 @@ def _days(first, last):
 
 def enrich_scores(db, base, start, end, policy, show_comments):
     visible = _VisibleText(policy)
-    days = {row["day"]: row for row in base["days"]}
+    days = {row["day"]: dict(row) for row in base["days"]}
     chosen = set()
     for collection, day, doc in _documents(db, ("sleep_time", "rest_mode_period"), start, end):
         if collection == "rest_mode_period":
@@ -179,7 +179,7 @@ def _series_records(db, collection, start, end):
     if end and end < date.max:
         sql += " AND ts_us<?"
         args.extend(oura_metrics.day_boundaries(db, (end + ext.DAY,)))
-    sql += " ORDER BY ts_us / 1000000, (ts_us % 1000000 = 0), ts_us, seq"
+    sql += " ORDER BY ts_us / 1000000, (ts_us % 1000000 = 0), ts_us, rowid"
     for key, instant, value, text in ext.read_rows(db, sql, args):
         yield _series_record(collection, {"ts_us": instant, "value": value, "value_text": text})
         for conflict in _record_versions(db, "series", key):
@@ -190,25 +190,43 @@ def _record_rows(db, collection, start, end):
     if collection in ext.SERIES:
         yield from _series_records(db, collection, start, end)
         return
-    legacy = collection in oura.COLLECTIONS
-    table = "oura_document" if legacy else "oura_ext_document"
-    order = "fetched_at DESC, id DESC" if legacy else "seq DESC"
-    sql = f"SELECT document_id,record_json FROM {table} WHERE collection=?"
+    if collection not in oura.COLLECTIONS:
+        yield from _extension_records(db, collection, start, end)
+        return
+    sql = "SELECT record_json FROM oura_document WHERE collection=? AND category='wellness'"
     args = [collection]
-    if legacy:
-        sql += " AND category='wellness'"
     if start:
-        sql += (" AND (day IS NULL OR CASE collection WHEN 'rest_mode_period' THEN "
-                "COALESCE(json_extract(record_json,'$.end_day'),'9999-12-31') "
-                "WHEN 'enhanced_tag' THEN COALESCE(json_extract(record_json,'$.end_day'),day) ELSE day END >=?)")
+        sql += " AND (day IS NULL OR day>=?)"
         args.append(str(start))
     if end:
         sql += " AND (day IS NULL OR day<=?)"
         args.append(str(end))
-    for ident, raw in ext.read_rows(db, sql + f" ORDER BY day,{order}", args):
+    for raw, in ext.read_rows(db, sql + " ORDER BY day,fetched_at DESC,id DESC", args):
         yield json.loads(raw)
-        if not legacy:
-            yield from _record_versions(db, "document", collection + "/" + ident)
+
+
+def _extension_records(db, collection, start, end):
+    rows = ext.read_rows(db, """
+        SELECT d.record_json,d.day,0 AS version,d.day AS main_day,d.seq AS main_seq,d.rowid AS main_id,0 AS version_seq
+        FROM oura_ext_document d WHERE d.collection=?
+        UNION ALL
+        SELECT c.record_json,NULL,1,d.day,d.seq,d.rowid,c.seq
+        FROM oura_ext_document d JOIN oura_ext_conflict c
+            ON c.kind='document' AND c.key=d.collection||'/'||d.document_id
+        WHERE d.collection=?
+        ORDER BY main_day,main_seq DESC,main_id,version,version_seq
+        """, (collection, collection))
+    for raw, stored_day, version, *_ in rows:
+        doc = json.loads(raw)
+        first = oura._day(doc) if version else date.fromisoformat(stored_day) if stored_day else None
+        if first is not None:
+            last = (doc.get("end_day") or str(date.max)) if collection == "rest_mode_period" else (
+                doc.get("end_day") or str(first) if collection == "enhanced_tag" else str(first))
+            if (start and str(last) < str(start)) or (end and first > end):
+                continue
+        if version:
+            doc["conflict_version"] = True
+        yield doc
 
 
 def _public_record(doc, collection, visible, show_comments):

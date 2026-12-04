@@ -745,6 +745,7 @@ def trend_tool(ctx, args: dict) -> dict:
             if allowed(policy, Category.WELLNESS):
                 note = _refresh_rollups(store, ctx)
                 result["metrics"] = _lane(_need("health.trends", "metrics"), store.samples)
+                result["metrics"] = [row for row in result["metrics"] if row["metric"] not in oura_metrics.NEW_METRICS]
                 with oura_ext.read_samples() as extension:
                     result["metrics"].extend(_lane(oura_metrics.metrics, extension))
             else:
@@ -761,10 +762,13 @@ def trend_tool(ctx, args: dict) -> dict:
             if not 0 <= (end - start).days < 31:
                 raise ToolError("Give an Oura score date range of at most 31 days, from earliest to latest.")
             base = _need("health.oura", "scores")(store.samples, start, end)
-            with oura_ext.read_samples() as extension:
-                return oura_views.enrich_scores(extension, base, start, end, policy, args.get("show_comments") is True)
+            try:
+                with oura_ext.read_samples() as extension:
+                    return oura_views.enrich_scores(extension, base, start, end, policy, args.get("show_comments") is True)
+            except sqlite3.DatabaseError:
+                return base
         if op in ("tags", "oura"):
-            return _oura_trend(policy, args)
+            return _oura_trend(store, ctx, policy, args)
         metric = str(args.get("metric") or "").strip() if op != "check" else ""
         extended = metric in oura_metrics.NEW_METRICS
         note = None if extended else _refresh_rollups(store, ctx)
@@ -846,7 +850,18 @@ def trend_tool(ctx, args: dict) -> dict:
         return result
 
 
-def _oura_trend(policy, args):
+def _oura_samples_ready(store, ctx, metric=None):
+    with oura_ext.read_samples() as db:
+        rollups = next(iter(oura_ext.read_rows(db, "SELECT 1 FROM sqlite_master WHERE name='daily_rollup'")), None)
+        migrate = rollups and not oura_ext.copy_checked(db)
+    if migrate:
+        store.samples  # Run the 0.6.0 copy before the read-only snapshot.
+    if metric and metric not in oura_metrics.NEW_METRICS and rollups:
+        return _refresh_rollups(store, ctx)
+    return None
+
+
+def _oura_trend(store, ctx, policy, args):
     start = _date(args.get("from") or args.get("start"), "from")
     end = _date(args.get("to") or args.get("end"), "to")
     show_comments = args.get("show_comments") is True
@@ -856,6 +871,7 @@ def _oura_trend(policy, args):
             return {"collections": list(oura_views.COLLECTIONS)}
         if start and end and end < start:
             raise ToolError("Give an Oura date range from earliest to latest.")
+        _oura_samples_ready(store, ctx)
         with oura_ext.read_samples() as db:
             return _lane(oura_views.records, db, collection, policy=policy, start=start, end=end,
                          show_comments=show_comments, limit=_int(args, "limit", 20, 1, 50),
@@ -865,9 +881,13 @@ def _oura_trend(policy, args):
     if not 0 <= (end - start).days < 366:
         raise ToolError("Give an Oura tags date range of at most 366 days, from earliest to latest.")
     metric = str(args.get("metric") or "").strip()
+    note = _oura_samples_ready(store, ctx, metric)
     with oura_ext.read_samples() as db:
-        return _lane(oura_views.tags, db, start, end, policy=policy, metric=metric,
-                     tag=str(args.get("tag") or "").strip(), show_comments=show_comments)
+        result = _lane(oura_views.tags, db, start, end, policy=policy, metric=metric,
+                       tag=str(args.get("tag") or "").strip(), show_comments=show_comments)
+    if note:
+        result["rebuilding"] = note
+    return result
 
 
 def default_after_days(samples, metric: str, pivot: date, today: date | None = None) -> int:
