@@ -124,15 +124,15 @@ def test_settings_hide_unfinished_record_dates(samples, fake_ctx):
 
 @pytest.mark.parametrize("unusable", ["near-expiry", "disconnected"])
 def test_mid_window_deferral_retries_discarded_correction(samples, provider, monkeypatch, unusable):
-    token = {"access_token": "fixture", "expires_at": 4_000_000_000}
-    saved = [token]
+    stored = {"access_token": "fixture", "expires_at": 4_000_000_000}
+    saved = [stored]
     monkeypatch.setattr(oura_auth, "load_token", lambda **_: saved[0])
     provider.routes["heartrate"] = [_reading(FIRST, 60)]
     _pass(samples, provider, TODAY - ext.DAY, backfill=6)
     assert ext._state(samples, "frontier:heartrate") == str(TODAY)
 
     def interrupt(query):
-        saved[0] = dict(token, expires_at=ext.time.time() + 200) if unusable == "near-expiry" else None
+        saved[0] = dict(stored, expires_at=ext.time.time() + 200) if unusable == "near-expiry" else None
         return reply(query)
 
     def reply(query):
@@ -144,7 +144,7 @@ def test_mid_window_deferral_retries_discarded_correction(samples, provider, mon
     assert result["status"] == "deferred"
     assert samples.execute("SELECT value FROM oura_ext_series").fetchone()[0] == 60
 
-    saved[0] = token
+    saved[0] = stored
     provider.routes["heartrate"] = reply
     provider.requests.clear()
     assert _pass(samples, provider, TODAY + 2 * ext.DAY)["status"] == "ok"
