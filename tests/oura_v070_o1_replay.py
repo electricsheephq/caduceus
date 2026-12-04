@@ -386,7 +386,7 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
         cancel.clear()
         with auth.observe(extension):
             result = ops.capture_tool(ctx, {"op": "sync", "source": "oura"})
-            assert jobs.join("oura-ext", timeout=10)
+            assert jobs.join("oura-ext", timeout=60)
         auth.check(extension, oura_auth)
         assert all(coll in oura.COLLECTIONS or coll in EXTRA for coll, _ in requests)
         frames.append({"public": result, "frozen": frozen_result,

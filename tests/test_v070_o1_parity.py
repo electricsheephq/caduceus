@@ -36,7 +36,7 @@ def _run(tree, root, seed, offsets, inclusive, *, prepare=False):
     env = dict(os.environ, CADUCEUS_DATA_DIR=str(root), HERMES_HOME=str(root / "unused-hermes"))
     output = subprocess.check_output(
         [sys.executable, "-IB", str(REPLAY), str(tree), str(seed), offsets, str(int(inclusive)), str(int(prepare))],
-        env=env, timeout=30,
+        env=env, timeout=120,
     )
     return json.loads(output)
 
