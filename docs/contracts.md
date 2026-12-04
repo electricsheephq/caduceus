@@ -309,6 +309,9 @@ first, then rotates through up to 16 held windows. Transport failures preserve t
 Extension writes use short transactions and close the samples connection before the next request.
 Opening a 0.6.0 samples database copies extension records into the additive tables and verifies the copy.
 It preserves the original rows and does not create samples or rollups for the extension.
+If verification fails, the copy rolls back, leaves the 0.6.0 tables intact and sets `migration:v060_error`,
+which status shows as `migration_error`. Later opens skip the copy. Later syncs re-read extension data from
+Oura within the backfill window. Older extension history stays in the original 0.6.0 tables.
 
 `oura_views.enrich_scores`, `tags`, `records` and `status` expose the additional data. Extension views read the
 existing samples database on a separate read-only connection. They do not initialize tables or copy older rows.

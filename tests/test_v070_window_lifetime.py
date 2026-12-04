@@ -58,6 +58,45 @@ def test_a1_no_connection_during_network_fetch(samples, provider, monkeypatch):
     assert not active
 
 
+def test_extension_waits_for_frozen_samples_close(data_dir, provider, monkeypatch):
+    path = data_dir / "samples.db"
+    closing_allowed, closed = Event(), Event()
+    is_file = Path.is_file
+    join = jobs.join
+
+    def sidecar_is_file(candidate):
+        if not closed.is_set():
+            if candidate == data_dir / "samples.db-wal":
+                return True
+            if candidate == data_dir / "samples.db-shm":
+                closing_allowed.set()
+                return False
+        return is_file(candidate)
+
+    def join_at_handoff(key, timeout=None):
+        if key == "oura-sync":
+            closing_allowed.set()
+        return join(key, timeout=timeout)
+
+    def frozen():
+        with closing(open_samples()):
+            ext.start_extension("succeeded", ("heartrate",), 1, MARCH)
+            assert closing_allowed.wait(5)
+        closed.set()
+
+    monkeypatch.setattr(Path, "is_file", sidecar_is_file)
+    monkeypatch.setattr(jobs, "join", join_at_handoff)
+    monkeypatch.setattr(ext.oura_auth, "open_request", provider)
+    provider.routes["heartrate"] = [_reading(MARCH, 62)]
+    assert jobs.submit("oura-sync", frozen, wait_s=6)["state"] == "done"
+    assert join(ext.JOB, timeout=5)
+
+    with ext.read_samples(path) as db:
+        assert json.loads(ext._state(db, "last_pass"))["status"] == "ok"
+        assert [tuple(row) for row in db.execute("SELECT value,account_id FROM oura_ext_series")] == [(62, "person-a")]
+    assert provider.requests[0][0] == "personal_info"
+
+
 def _hold_pass(provider):
     waiting, release = Event(), Event()
 

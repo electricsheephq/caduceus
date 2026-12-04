@@ -292,6 +292,8 @@ def status(policy):
                     "SELECT record_json FROM oura_ext_document WHERE collection='ring_configuration' ORDER BY seq DESC"))
                 result["rings"] = [visible.filter({key: ring.get(key) for key in _RING_FIELDS}) for ring in rings]
                 result.update(visible.result())
+            elif last:
+                result["last_pass"].pop("first_unfinished", None)
             return result
     except (sqlite3.Error, OSError, ValueError):
         return {}

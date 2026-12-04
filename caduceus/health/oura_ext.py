@@ -328,7 +328,8 @@ def _update_holds(db, collection, first, last, held_days):
         _set(db, "held:" + collection, oura._json(remaining))
 
 
-def _publish(path, collection, folded, observed, first, last, replay, failed, skipped, result, check_time, initial):
+def _publish(path, collection, folded, observed, first, last, replay, failed, skipped, result, check_time, initial,
+             floor):
     kind = "series" if collection in SERIES else "document"
     columns = ("dedupe_key",) if kind == "series" else ("collection", "document_id")
     kept, deferred, held_days = 0, set(), list(skipped)
@@ -356,6 +357,8 @@ def _publish(path, collection, folded, observed, first, last, replay, failed, sk
                 if not replay:
                     _set(db, name, min(frontier, first))
             else:
+                if not replay:
+                    frontier = max(frontier, floor)
                 if first <= frontier <= last + DAY:
                     _set(db, name, last + DAY)
                 _update_holds(db, collection, first, last, held_days)
@@ -406,6 +409,7 @@ def _run_windows(path, client, today, scopes, backfill, result):
     names = (name for name, scope in SCOPES.items()
              if name == "personal_info" or not scopes or scope in scopes)
     initial = str(today - (backfill - 1) * DAY)
+    floor = today - 3650 * DAY
     for collection in ("personal_info", *(name for name in names if name != "personal_info")):
         name = "frontier:" + collection
         first = None
@@ -413,7 +417,7 @@ def _run_windows(path, client, today, scopes, backfill, result):
             with read_samples(path) as db:
                 _guard_account(db, observed)
                 prior = _state(db, name)
-            first = max(today - 3650 * DAY, min(date.fromisoformat(prior or initial), today - 6 * DAY))
+            first = max(floor, min(date.fromisoformat(prior or initial), today - 6 * DAY))
         result["collections"][collection] = "ok"
         for first, last, replay in _windows(path, collection, first, today):
             try:
@@ -442,14 +446,14 @@ def _run_windows(path, client, today, scopes, backfill, result):
                     records, failed = [], True
                 folded, skipped = _fold(collection, records if not failed else (), today, client.check_time)
                 state = _publish(path, collection, folded, observed, first, last, replay, failed, skipped,
-                                 result, client.check_time, initial)
+                                 result, client.check_time, initial, floor)
                 result["skipped"] += len(skipped)
-            except _Deadline:
+            except (_Deadline, _Deferred):
                 result["collections"][collection] = "failed"
                 if first is not None:
                     # The failed window writes no records. Its account guard still applies.
                     _publish(path, collection, {}, observed, first, last, replay, True, (),
-                             result, lambda: None, initial)
+                             result, lambda: None, initial, floor)
                 raise
             if state != "ok":
                 result["collections"][collection] = state
@@ -504,7 +508,12 @@ def start_extension(frozen_status, scopes, backfill, today):
     if frozen_status != "cancelled":
         try:
             path = samples_path().resolve()
-            jobs.submit(JOB, lambda: run_pass(path, scopes, backfill, today), wait_s=0)
+
+            def after_frozen():
+                jobs.join(oura.PARSER.replace("_", "-"))
+                return run_pass(path, scopes, backfill, today)
+
+            jobs.submit(JOB, after_frozen, wait_s=0)
         except Exception:
             _LOG.warning("Oura extension could not start.")
 

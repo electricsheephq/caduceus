@@ -1,5 +1,5 @@
 """Isolated product replay for the standing O1 cases, with synthetic Oura replies."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import io
 import json
@@ -128,6 +128,78 @@ def deny(*_args, **_kwargs):
     raise AssertionError("offline replay")
 
 
+class ReplayAuth:
+    """Synthetic scopes, one rejected bearer and the extension verification receipt."""
+
+    def __init__(self):
+        self.begin(None)
+
+    def begin(self, mode):
+        self.mode = mode
+        self.bearer = "fixture"
+        self.scopes = [scope for scope in SCOPES if mode != "no-scope" or scope != "personal"]
+        self.provider_calls = []
+        self.frozen_calls = None
+        self.unauthorized = 0
+        self.personal_status = []
+        self.verified = []
+
+    def load_token(self, **_):
+        return {"access_token": self.bearer, "expires_at": 4_000_000_000, "scope": self.scopes}
+
+    def access(self, _ctx, *, rejected=None):
+        self.provider_calls.append(bool(rejected))
+        if self.mode == "refresh" and rejected is not None:
+            assert rejected == self.bearer == "fixture"
+            self.bearer = "fixture-refreshed"
+        return self.bearer
+
+    def response(self, request, collection):
+        if collection == "personal_info":
+            if self.mode == "403":
+                self.personal_status.append(403)
+                raise HTTPError(request.full_url, 403, "synthetic", {}, None)
+            if self.mode == "refresh":
+                assert request.get_header("Authorization") == "Bearer fixture-refreshed"
+            self.personal_status.append(200)
+            return io.BytesIO(b'{"id":"fixture-owner"}')
+        if self.mode == "refresh" and request.get_header("Authorization") == "Bearer fixture":
+            self.unauthorized += 1
+            raise HTTPError(request.full_url, 401, "synthetic", {}, None)
+        return None
+
+    @contextmanager
+    def observe(self, extension):
+        if self.mode is None or extension is None:
+            yield
+            return
+        verify = extension._verify
+
+        def observed(*args):
+            ident, record = verify(*args)
+            self.verified.append(ident == "fixture-owner" if ident is not None else None)
+            return ident, record
+
+        extension._verify = observed
+        try:
+            yield
+        finally:
+            extension._verify = verify
+
+    def check(self, extension, oura_auth):
+        if self.mode is None:
+            return
+        assert self.provider_calls == self.frozen_calls
+        if self.mode == "refresh":
+            assert self.unauthorized == self.provider_calls.count(True) == 1
+            assert oura_auth.load_token()["access_token"] == "fixture-refreshed"
+        if self.mode == "no-scope":
+            assert "personal" not in oura_auth.status()["scopes"]
+        if extension is not None:
+            assert self.personal_status == [403 if self.mode == "403" else 200], (self.mode, self.personal_status)
+            assert self.verified == ([None] if self.mode == "403" else [True]), (self.mode, self.verified)
+
+
 def replay(tree, seed, offsets, inclusive, *, prepare=False):
     sys.path.insert(0, str(tree))
     for name in ("connect", "connect_ex", "sendto", "sendmsg"):
@@ -167,24 +239,21 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
         return conn
 
     db.connect = fixed_sql_time
-    scope_reply = {"access_token": "fixture", "expires_at": 4_000_000_000, "scope": SCOPES}
-    setattr(oura_auth, "load_token", lambda **_: scope_reply)
+    auth = ReplayAuth()
+    oura_auth.load_token = auth.load_token
     oura_auth.time.time = lambda: call_clock.timestamp()
-    requests, provider_calls = [], []
+    requests = []
     step = {}
     cancel = Event()
-
-    def access(_ctx, *, rejected=None):
-        provider_calls.append(bool(rejected))
-        return "fixture"
 
     def opener(request, **_):
         split = urlsplit(request.full_url)
         collection = split.path.rsplit("/", 1)[-1]
         args = parse_qs(split.query)
         requests.append((collection, args))
-        if collection == "personal_info":
-            return io.BytesIO(b'{"id":"fixture-owner"}')
+        response = auth.response(request, collection)
+        if response is not None:
+            return response
         if collection == step.get("transport"):
             raise HTTPError(request.full_url, step.get("code", 403), "synthetic", {}, None)
         first = (args.get("start_date") or args.get("start_datetime") or [None])[0]
@@ -210,6 +279,7 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
         nonlocal frozen_result
         result = sync(*args, **kwargs, cancel=cancel)
         frozen_result = result.as_dict()
+        auth.frozen_calls = auth.provider_calls[:]
         return result
 
     ctor = oura.OuraClient.__init__
@@ -220,7 +290,7 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
 
     oura.OuraClient.__init__ = no_wait
     oura.open_request = oura_auth.open_request = opener
-    oura_auth.access_token = access
+    oura_auth.access_token = auth.access
     oura.sync_oura = invoke
     sources.update_progress = trigger
 
@@ -305,20 +375,23 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                   {"records": sequence["final"], "transport": "workout"},
                   {"records": sequence["final"], "next_day": True}])
     frames = [{"before": snapshot()}]
+    extension = getattr(ops, "oura_ext", None)
     for index, step in enumerate(reads):
         if step.get("next_day"):
             current += DAY
         if offsets == "dst":
             call_clock -= timedelta(seconds=1)
         requests.clear()
-        provider_calls.clear()
+        auth.begin(step.get("unverified"))
         cancel.clear()
-        result = ops.capture_tool(ctx, {"op": "sync", "source": "oura"})
-        assert jobs.join("oura-ext", timeout=10)
+        with auth.observe(extension):
+            result = ops.capture_tool(ctx, {"op": "sync", "source": "oura"})
+            assert jobs.join("oura-ext", timeout=10)
+        auth.check(extension, oura_auth)
         assert all(coll in oura.COLLECTIONS or coll in EXTRA for coll, _ in requests)
         frames.append({"public": result, "frozen": frozen_result,
                        "requests": [request for request in requests if request[0] in oura.COLLECTIONS],
-                       "provider_calls": provider_calls[:], "snapshot": snapshot(), "index": index})
+                       "provider_calls": auth.provider_calls[:], "snapshot": snapshot(), "index": index})
     return frames
 
 

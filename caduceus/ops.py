@@ -776,6 +776,8 @@ def trend_tool(ctx, args: dict) -> dict:
             return _lane(_need("health.trends", "daily_check"), store.samples)
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")
+        if extended:
+            _oura_samples_ready(store, ctx)
         extension = store._stack.enter_context(oura_ext.read_samples()) if extended else None
         drug = str(args.get("drug") or "").strip()
         if op == "series":

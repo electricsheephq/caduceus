@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import os
+from contextlib import closing
 from datetime import date
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -318,16 +319,15 @@ def test_v060_copy_keeps_source_keys_and_second_open_does_not_write(samples):
     _legacy_sample(samples, "legacy-2", "2026-03-01T12:00:00.000000Z", 60)
     _legacy_sample(samples, "legacy-3", "2026-03-01T12:00:00.500000Z", 70)
     ext.copy_v060(samples)
-    expected = [(key, when, value, text)
-                for key, _, when, value, text in ext._legacy_series(samples, "dedupe_key")]
-    actual = [tuple(row) for row in samples.execute(
-        "SELECT dedupe_key,ts_us,value,value_text FROM oura_ext_series ORDER BY dedupe_key")]
-    assert actual == expected
-    assert len(actual) == 3 and actual[0][1] == actual[1][1] < actual[2][1]
+    query = "SELECT dedupe_key,ts_us,value,value_text FROM oura_ext_series ORDER BY dedupe_key"
+    expected = [("legacy-1", 1_772_366_400_000_000, 50, "awake"),
+                ("legacy-2", 1_772_366_400_000_000, 60, "awake"),
+                ("legacy-3", 1_772_366_400_500_000, 70, "awake")]
+    assert [tuple(row) for row in samples.execute(query)] == expected
     assert ext._state(samples, "migration:v060_copy") == "1"
-    before = samples.total_changes
-    ext.copy_v060(samples)
-    assert samples.total_changes == before
+    with closing(open_samples()) as reopened:
+        assert reopened.total_changes == 0
+        assert [tuple(row) for row in reopened.execute(query)] == expected
 
 
 def test_v060_copy_verification_failure_returns_open_connection(samples, monkeypatch):
