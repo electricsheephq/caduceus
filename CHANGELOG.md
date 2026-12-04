@@ -2,6 +2,58 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.0 — 2026-12-05
+
+**Every Oura data point, with syncing that is never worse than 0.5.1.** 0.7.0 reads every Oura collection and field that 0.6.0 reads: 64 metrics, tags, sessions, workouts, heart-rate and ring-battery series, and the raw-record reader. 0.6.0 is a pre-release, and the 0.6.1 and 0.6.2 candidates were never released.
+
+- **0.5.1's Oura sync is unchanged.** The code that stores 0.5.1's Oura collections is byte for byte the 0.5.1 code, pinned by a test. Every row and every result 0.5.1 produces is produced the same way.
+- **The added collections are stored as Oura sends them.**
+  - They go into new tables, filled by a second sync step that runs after the 0.5.1 sync.
+  - New metrics, totals and tag lists are worked out from those stored records when you ask.
+  - Nothing is ever deleted by sync.
+- **One Oura account per vault.** Caduceus checks which Oura account sent the data.
+  - A sync from a different account stores nothing, and status says so.
+  - A verified correction never overwrites a record whose owner is unknown. It is kept beside it, marked as a conflict version, and shown in `op=oura`.
+- **A problem in one date range does not block newer data.**
+  - A range with an unreadable record or a conflict is kept and read again on later syncs, 16 ranges per sync in rotation.
+  - Newer days keep syncing.
+- **The added sync step never renews your Oura token,** so it cannot leave you needing to reconnect.
+
+**Different from the 0.6.0 pre-release:**
+- Events you delete in Oura stay stored until `/caduceus erase` (#78 tracks safe removal).
+- Heart-rate readings are grouped into local days by each night's offset.
+- Each sync reads the last seven days again.
+- Day totals come from stored records.
+- Legacy score details follow 0.5.1 exactly, without 0.6.0's text filter.
+- With two `sleep_time` records on one day, the one Oura changed most recently is used.
+
+**Upgrading:**
+- **From 0.5.1:** run `/caduceus oura connect` once to approve the added Oura permissions. Until then, syncs work as in 0.5.1. The new tables are additive, and 0.5.1 still opens a 0.7.0 vault.
+- **From 0.6.0:** stored Oura records are copied into the new tables the first time the vault opens, and checked. The originals stay.
+
+**Known limits:**
+- **Clinical replay waits:** a clinical-records replay waits while the Oura extension step finishes (at most 3 minutes), as it does during any sync.
+- **Interrupted first sync (#79):** if your Oura credential changes during the very first extension sync and that sync times out, a later increase of the backfill setting does not reach further back for that collection.
+
+## 0.6.0 — 2026-12-01
+
+- **Every Oura collection.** Caduceus now reads all of Oura's API data collections. New ones:
+  - heart rate through the day;
+  - tags, including the older tag format;
+  - meditation and breathing sessions;
+  - rest-mode periods;
+  - bedtime guidance;
+  - ring battery and ring configuration;
+  - your age, height, weight and sex.
+
+  Caduceus never stores your Oura email.
+- **Every documented field is a data point.** Sleep stages and durations, readiness, sleep and activity contributors, activity time and MET minutes, resilience contributors, night HRV in five-minute steps, and more. `caduceus_trend op=metrics` lists them all with units. Days you already synced get the new data points once, from the stored Oura documents, with no new download.
+- **Tags.** `caduceus_trend op=tags` lists your Oura tags. With `metric=` it compares that metric on tagged days and untagged days. `op=scores` also shows bedtime guidance, rest mode and the day's tags.
+- **Permissions approved later are filled in (#70).** Each Oura collection keeps its own sync start, so a permission you approve later reads its own back-fill window.
+- **A permission you did not approve no longer fails the sync.** Caduceus skips that collection with one warning and reads the rest.
+- To get the new collections, run `/caduceus oura connect` once more and approve the added permissions (tags, sessions, personal info, ring configuration).
+- No webhooks: Oura's push updates need a public web address. Caduceus runs on your machine, so it checks Oura when you or a schedule ask.
+
 ## 0.5.1 — 2026-12-01
 
 - **Oura permissions are read correctly (#72).** Oura returns the permissions you approved as `extapi:<name>`, and 0.5.0 dropped them. So `/caduceus oura status` said "none recorded", and a sync could not skip a collection you had not approved. 0.5.1 reads them. A connection made with 0.5.0 needs no reconnect. Its next token refresh records the permissions, and syncs use them from the one after that.
