@@ -9,6 +9,7 @@ import time
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
+from threading import current_thread
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -348,22 +349,23 @@ def _publish(path, collection, folded, observed, first, last, replay, failed, sk
                 held_days.append(day)
         if first is not None:
             name = "frontier:" + collection
-            frontier = date.fromisoformat(_state(db, name) or initial)
-            _set(db, name, frontier)
+            stored = _state(db, name)
             if replay:
                 cursor = "held_cursor:" + collection
                 _set(db, cursor, int(_state(db, cursor) or 0) + 1)
             if failed:
-                if not replay:
-                    _set(db, name, min(frontier, first))
+                if not replay and stored is not None:
+                    _set(db, name, min(date.fromisoformat(stored), first))
             else:
+                frontier = date.fromisoformat(stored or initial)
+                _set(db, name, frontier)
                 if not replay:
                     frontier = max(frontier, floor)
                 if first <= frontier <= last + DAY:
                     _set(db, name, last + DAY)
                 _update_holds(db, collection, first, last, held_days)
             unfinished = _unfinished(db, collection)
-    if first is not None:
+    if first is not None and unfinished is not None:
         result["first_unfinished"][collection] = unfinished
     result["kept_conflicts"] += kept
     for reason in deferred:
@@ -508,9 +510,14 @@ def start_extension(frozen_status, scopes, backfill, today):
     if frozen_status != "cancelled":
         try:
             path = samples_path().resolve()
+            with jobs._LOCK:
+                origin = jobs._ACTIVE.get(oura.PARSER.replace("_", "-"))
+            if origin is not current_thread():
+                origin = None
 
             def after_frozen():
-                jobs.join(oura.PARSER.replace("_", "-"))
+                if origin is not None:
+                    origin.join()
                 return run_pass(path, scopes, backfill, today)
 
             jobs.submit(JOB, after_frozen, wait_s=0)

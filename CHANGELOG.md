@@ -32,7 +32,7 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 - **From 0.6.0:** stored Oura records are copied into the new tables the first time the vault opens, and checked. The originals stay.
 
 **Known limits:**
-- **Clinical replay waits:** a clinical-records replay waits while the Oura extension step finishes (at most 3 minutes), as it does during any sync.
+- **Clinical replay right after an Oura sync:** while the Oura extension step runs, for about 3 minutes at most after an Oura sync finishes, a clinical-records replay is refused as busy, as it is during any sync. Run it again once the step has finished.
 - **Interrupted first sync (#79):** if your Oura credential changes during the very first extension sync and that sync times out, a later increase of the backfill setting does not reach further back for that collection.
 
 ## 0.6.0 — 2026-12-01

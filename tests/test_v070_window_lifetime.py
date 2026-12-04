@@ -5,8 +5,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from threading import Event
+from threading import Event, Thread, current_thread
 from time import monotonic, sleep
+from types import SimpleNamespace
+
+import pytest
 
 from caduceus import ops
 from caduceus.core import jobs
@@ -62,7 +65,8 @@ def test_extension_waits_for_frozen_samples_close(data_dir, provider, monkeypatc
     path = data_dir / "samples.db"
     closing_allowed, closed = Event(), Event()
     is_file = Path.is_file
-    join = jobs.join
+    join_thread = Thread.join
+    frozen_thread = []
 
     def sidecar_is_file(candidate):
         if not closed.is_set():
@@ -73,28 +77,85 @@ def test_extension_waits_for_frozen_samples_close(data_dir, provider, monkeypatc
                 return False
         return is_file(candidate)
 
-    def join_at_handoff(key, timeout=None):
-        if key == "oura-sync":
+    def join_at_handoff(thread, timeout=None):
+        if frozen_thread and thread is frozen_thread[0]:
             closing_allowed.set()
-        return join(key, timeout=timeout)
+        return join_thread(thread, timeout=timeout)
 
     def frozen():
+        frozen_thread.append(current_thread())
         with closing(open_samples()):
             ext.start_extension("succeeded", ("heartrate",), 1, MARCH)
             assert closing_allowed.wait(5)
         closed.set()
 
     monkeypatch.setattr(Path, "is_file", sidecar_is_file)
-    monkeypatch.setattr(jobs, "join", join_at_handoff)
+    monkeypatch.setattr(Thread, "join", join_at_handoff)
     monkeypatch.setattr(ext.oura_auth, "open_request", provider)
     provider.routes["heartrate"] = [_reading(MARCH, 62)]
     assert jobs.submit("oura-sync", frozen, wait_s=6)["state"] == "done"
-    assert join(ext.JOB, timeout=5)
+    assert jobs.join(ext.JOB, timeout=5)
 
     with ext.read_samples(path) as db:
         assert json.loads(ext._state(db, "last_pass"))["status"] == "ok"
         assert [tuple(row) for row in db.execute("SELECT value,account_id FROM oura_ext_series")] == [(62, "person-a")]
     assert provider.requests[0][0] == "personal_info"
+
+
+@pytest.mark.parametrize("from_sync", [True, False], ids=["originating-sync", "outside-job"])
+def test_extension_handoff_ignores_reused_job_key(data_dir, fake_ctx, provider, monkeypatch, from_sync):
+    with closing(open_samples()):
+        pass
+    dispatch, release_later, entered_pass, release_pass = Event(), Event(), Event(), Event()
+    elapsed = [0]
+    submit = jobs.submit
+
+    def delayed_submit(key, fn, **kwargs):
+        def wait_for_reuse():
+            assert dispatch.wait(10)
+            return fn()
+
+        return submit(key, wait_for_reuse if key == ext.JOB else fn, **kwargs)
+
+    def personal(_query):
+        entered_pass.set()
+        assert release_pass.wait(10)
+        return {"id": "person-a"}
+
+    def start():
+        ext.start_extension("succeeded", ("heartrate",), 1, MARCH)
+
+    monkeypatch.setattr(jobs, "submit", delayed_submit)
+    monkeypatch.setattr(ext, "time", SimpleNamespace(monotonic=lambda: elapsed[0], time=ext.time.time))
+    monkeypatch.setattr(ext.oura_auth, "open_request", provider)
+    provider.personal = personal
+
+    try:
+        if from_sync:
+            assert submit("oura-sync", start, wait_s=5)["state"] == "done"
+        assert submit("oura-sync", lambda: release_later.wait(10), wait_s=0)["state"] == "running"
+        if not from_sync:
+            start()
+        dispatch.set()
+        assert entered_pass.wait(3), "extension waited for the later sync instead of entering its pass"
+        assert jobs.is_active("oura-sync")
+
+        release_later.set()
+        assert jobs.join("oura-sync", timeout=5)
+        assert ops.capture_tool(fake_ctx, {"op": "replay"})["status"] == "blocked"
+        assert ext.RUN_SECONDS == 180
+        elapsed[0] = 180
+    finally:
+        dispatch.set()
+        release_later.set()
+        release_pass.set()
+        assert jobs.join("oura-sync", timeout=5)
+        assert jobs.join(ext.JOB, timeout=5)
+
+    with ext.read_samples(data_dir / "samples.db") as db:
+        result = json.loads(ext._state(db, "last_pass"))
+        assert result["status"] == "failed" and "time limit" in result["warnings"][0]
+    assert ops.capture_tool(fake_ctx, {"op": "replay"})["status"] == "nothing_to_replay"
 
 
 def _hold_pass(provider):

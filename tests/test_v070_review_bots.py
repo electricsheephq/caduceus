@@ -39,12 +39,14 @@ def test_history_floor_recovery_advances_frontier(samples, provider):
     assert [start for start, _ in provider.windows(collection)] == [str(later - 7 * ext.DAY)]
 
 
-def test_first_pass_reverification_deadline_keeps_only_initial_frontier(samples, provider, monkeypatch):
-    credential = ["first"]
-    monkeypatch.setattr(ext.ExtensionClient, "credential", lambda self: credential[0])
+@pytest.mark.parametrize("interruption", ["disconnected", "reverification-deadline"])
+def test_interrupted_first_pass_leaves_frontier_absent_for_larger_backfill(samples, provider, monkeypatch, interruption):
+    initial = {"access_token": "fixture", "expires_at": 4_000_000_000}
+    saved = [initial]
+    monkeypatch.setattr(oura_auth, "load_token", lambda **_: saved[0])
 
     def verify(_query):
-        if credential[0] == "second":
+        if saved[0] is not initial:
             raise ext._Deadline
         return {"id": "person-a"}
 
@@ -53,24 +55,31 @@ def test_first_pass_reverification_deadline_keeps_only_initial_frontier(samples,
     def rotate_after_personal(path, collection, *args, **kwargs):
         state = publish(path, collection, *args, **kwargs)
         if collection == "personal_info":
-            credential[0] = "second"
+            saved[0] = None if interruption == "disconnected" else dict(initial, access_token="replacement")
         return state
 
     provider.personal = verify
-    provider.routes["heartrate"] = [_reading(FIRST, 60)]
+    older = date(2026, 2, 20)
+
+    def readings(query):
+        first = date.fromisoformat(query["start_datetime"][0])
+        last = date.fromisoformat(query["end_datetime"][0])
+        return [_reading(older, 60)] if first <= older < last else []
+
+    provider.routes["heartrate"] = readings
     with monkeypatch.context() as patch:
         patch.setattr(ext, "_publish", rotate_after_personal)
-        result = _pass(samples, provider, TODAY, backfill=3650)
-    initial = TODAY - 3649 * ext.DAY
-    assert result["status"] == "failed"
-    assert ext._state(samples, "frontier:heartrate") == str(initial)
+        result = _pass(samples, provider, TODAY, backfill=7)
+    assert result["status"] == ("deferred" if interruption == "disconnected" else "failed")
+    saved_frontier = ext._state(samples, "frontier:heartrate")
     assert provider.windows("heartrate") == []
     assert samples.execute("SELECT count(*) FROM oura_ext_series").fetchone()[0] == 0
 
+    saved[0] = dict(initial, access_token="reconnected")
     provider.personal = {"id": "person-a"}
-    provider.routes["heartrate"] = []
-    assert _pass(samples, provider, TODAY, backfill=3650)["status"] == "ok"
-    assert provider.windows("heartrate")[0][0][:10] == str(initial - ext.DAY)
+    assert _pass(samples, provider, TODAY, backfill=30)["status"] == "ok"
+    assert [tuple(row) for row in samples.execute("SELECT value,account_id FROM oura_ext_series")] == [(60, "person-a")]
+    assert saved_frontier is None
     assert ext._state(samples, "frontier:heartrate") == str(TODAY + ext.DAY)
 
 
