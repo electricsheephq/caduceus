@@ -179,6 +179,8 @@ def open_samples(path=None) -> sqlite3.Connection:
     conn = connect(path or samples_path())
     apply_schema(conn, "samples")
     _migrate_samples(conn)
+    from ..health.oura_ext import copy_v060
+    copy_v060(conn)
     return conn
 
 

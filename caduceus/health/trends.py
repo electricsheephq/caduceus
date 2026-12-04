@@ -296,6 +296,9 @@ def coverage(days, start=None, end=None):
 
 
 def _metadata(metric, points, start=None, end=None):
+    from . import oura_metrics
+    if metric in oura_metrics.NEW_METRICS:
+        return oura_metrics.metadata(metric, points, start, end)
     if metric not in METRICS:
         raise ValueError("unknown metric: " + str(metric))
     policy = ("all sources averaged" if METRICS[metric][2] == "mean"
@@ -305,6 +308,9 @@ def _metadata(metric, points, start=None, end=None):
 
 
 def _points(samples, metric, start=None, end=None):
+    from . import oura_metrics
+    if metric in oura_metrics.NEW_METRICS:
+        return oura_metrics.points(samples, metric, start, end)
     if metric not in METRICS:
         raise ValueError("unknown metric: " + str(metric))
     sql, args = "SELECT * FROM daily_rollup WHERE metric=?", [metric]

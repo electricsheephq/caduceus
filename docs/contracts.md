@@ -297,6 +297,25 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
 - **`trends.sleep_morning(moment: datetime) -> date`:** names a noon-to-noon night by its morning in the supplied
   offset: the date plus one day when the hour is at least 12. Used by both HAE partitions and sleep rollups.
 
+**Oura API v2.** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
+scopes=())` retains the 0.5.1 collections, rollup rules and import history. A separate `oura-ext` job fetches the
+additional collections using a stored credential with more than 300 seconds remaining. It does not refresh
+credentials. The extension records its own result in `oura_ext_state`.
+
+The extension checks account identity before publishing a window. An unverified response can add new keys.
+Both versions of a verified conflict with an unowned row are retained, and the window stays retryable.
+Content holds preserve valid records and allow later windows to finish. The next sync fetches the normal span
+first, then rotates through up to 16 held windows. Transport failures preserve the first affected day.
+Extension writes use short transactions and close the samples connection before the next request.
+Opening a 0.6.0 samples database copies extension records into the additive tables and verifies the copy.
+It preserves the original rows and does not create samples or rollups for the extension.
+
+`oura_views.enrich_scores`, `tags`, `records` and `status` expose the additional data. Extension views read the
+existing samples database on a separate read-only connection. They do not initialize tables or copy older rows.
+Tags, workouts and sessions
+with hidden text are withheld as a whole. Tag comparisons use visible events only. Personal email is removed
+before storage. Collection pages omit interval arrays and cap the response at 32 KiB.
+
 **Trend results:**
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.

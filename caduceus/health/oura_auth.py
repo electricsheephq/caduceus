@@ -39,7 +39,7 @@ DEFAULTS = {
     "oura_authorize_url": "https://cloud.ouraring.com/oauth/authorize",
     "oura_token_url": "https://api.ouraring.com/oauth/token",
     "oura_redirect_uri": "http://localhost:8765/callback",
-    "oura_scopes": "daily heartrate workout spo2 heart_health stress".split(),
+    "oura_scopes": "daily heartrate workout spo2 heart_health stress tag session personal ring_configuration".split(),
     "oura_backfill_days": 365,
 }
 CONNECT_FIRST = "Oura is not connected. Run /caduceus oura connect."

@@ -1,0 +1,117 @@
+"""The frozen byte pins generated from v0.5.1, with no tag required in CI."""
+import ast
+import hashlib
+from pathlib import Path
+
+from caduceus.health import oura, oura_metrics, trends
+
+ROOT = Path(__file__).resolve().parents[1]
+
+W = {
+    'caduceus/health/oura.py': '3fecabd070ab2a26090460e933555c4c35f77e6c517f2b34a4ad8f6eb0e3ffcd',
+    'caduceus/health/hae.py': '5d289cdf55858da358f93f9ddaf057b6cb057832918a37557f4a0da542018913',
+    'caduceus/core/sources.py': '3aeb088bc9a477821d7a0b695c47677b8241b237ac1ab2b89cc7aa4017805062',
+    'caduceus/core/jobs.py': '63f52e0e327ad05ff97b5d9214adcfebc5254e7d66b8f755dbabadf602f96ef4',
+    'caduceus/core/contracts.py': 'bf80992601059e3e322bb1f3ead637377ef318ee3f45ee4d8c8954670118ffe6',
+    'caduceus/core/schema/samples/20_samples.sql': '796d8bedccbd8bb2e3b0abafc5fb9692ecff674fa13ac2484cc2bbd7f15ab698',
+    'caduceus/core/schema/samples/21_oura.sql': '8cbc408587055a7af7538cb85717500c6d22e646a8b9673f2f1aa060cf1063f2',
+}
+F = {
+    'caduceus/core/db.py': {
+        'SCHEMA': 'ea688acb5cbc5479608423dec2522922611db2a70e429341a19247bd7158131c',
+        'SCHEMA_VERSION': 'b5e8357a1a238f42540fc80fe8d7f2386915816be606b27f20887301f03ea1aa',
+        '_WRITE': 'bd891036fbeb9ad7601e13b6e60c6e5b4f4444724c4a4e16d7ea20947f320400',
+        'connect': 'e80704833248dfe97804b5a85c2724e85e4d0e0782bb43deee5240da58a30702',
+        'apply_schema': 'ffb14039cf79f44ec1e3627b2d3b514a627c7c5327752c3a8a849b8308da5187',
+        'open_vault': '23653703176e056903b792de09046054d0c87d5abbb75b409bdcbd7203d003b0',
+        '_migrate_vault': '648c1388ca9d082faeec007179660536efa6ed40128e8adbf41e20c1ef1d5c17',
+        '_reindex_reports': '936a4b56604429e5f781b9ebfc5abfcba9d0b64c7e53fb99772695640fd233a5',
+        '_reindex_observation_ranges': '9b39dc54780a48672510d622ee8c69f1acfba23e107ecf45a609602418f68919',
+        '_migrate_samples': '7f78a528166393839697fe45d4ca9de58adc93d0c8615524f45a8868633befee',
+        'db_dir': 'adf944d8d51fa3896dc4fcd27458f1e4e58eb9f0f981920b3110346f8c5a0eea',
+        'write_txn': '3276f5837b748bb49ec1289600e159b81976933e1f925bcc11e1952a10d2e14d',
+    },
+    'caduceus/health/trends.py': {
+        'CALC_VERSION': 'b7eb3bc0be963d6e560cd258610fc254cd8884826097753b0ac13543b77d320e',
+        'ROLLUP_MARK': '31c10126171172d208ba320c5d3a65de65c4fd940843b92e9ca55352f2130b63',
+        'METRICS': '57819d56f8f80eb12eb0510f6f88930a828b2690f172563fcbda03764391fc0f',
+        'DEFAULT_PREFERENCE': '5f541da1563fa4c72924c4afa1e7f222981802d2040c4299ad18f2b0d8aeb56c',
+        '_PROVIDERS': '43fe178c1b27380be9d015c1bd3deb7f9fa3383b482d4cce953061199ede2f39',
+        'PREFERENCE_WARNING': '0171288f7996f5633ead73ed1ebdd00d922243869afc4b537141bc4d5e52f0ae',
+        'parse_preference': '4eee639f13cb68554851019ab10a17e764f0ead3f50327c3de87b5da6184a48c',
+        '_preference_json': '066d8ea7421aac76f0214cbe362c87b53a5353acf6b3115e685d451d8e5dfc23',
+        '_version': '44dc0a5f56ce5d5fa19c8c3ea7b77d8c190cec9768f2523d23cda12aaf672594',
+        'type_id': '63c87a6a812c61601f4e2539cf4429435d80cdf6e7e161dcf3290692dc4a0575',
+        '_known_types': '274997a3beb90963d39a4e6fc23e0a97b84f8593a51af3d463dcd185df063af4',
+        '_version_mismatch': '507a81f349151d428516a3b412fb0b39460f65084b50e71484433666a9927e06',
+        'rollups_stale': '7d29ff9dd569700f50c91db01bb3b4132e293a579e034e6ee2a49d5817ef1369',
+        'sleep_morning': '2eca00423a2c55998568b3e4d1e9853c2edeee9b4bca6dbaafa26293ec9545c1',
+        '_rollup_rows': 'e4ccbfd672d70af022bf3d7680b9b4b6937098d95f4bfc3d792404420ddaa883',
+        '_replace_rollups': 'a7974bd9900408899dc400e7225fc6503353c846132af9990d3dcf3f8628ba57',
+        'recompute_rollups': '53f7ec41fcfbdc1e79ed9bb1ba46f76e6161bf3aecf12af0fe5a8366963854d1',
+        'rebuild_rollups': 'fc14f35e23a078c64724b5d03fb689f1e4783b4d22e58aa3e8e8c843c191f079',
+        '_day': 'eeb874d7f4eb85c80d050473b16b0cc9ecfbcc08176b4c0afa795978cdbfc82c',
+        '_bound': '1b6b5bd7e4231e49bb13cfa7948d191b22b242c376c0716c2178c06e55973d18',
+        'coverage': '7ed40566d77bfa10c10e45b930e2749382990b5af08c1166a4b1c3205251a75f',
+        'metrics': '9a02b2a81b296f1f784513d6b34be09e67c50780272185928f666fcf6ebf5e54',
+        'trend': 'a954cdfd67758babcb080713c515378249831628bcd627d63a2856fb4dbec434',
+        '_slope': '1acee824afdaf3d8f72855d78ee7c1c4eac29a6606d6c9ac6486a45b863f3387',
+        '_window': '4f28c5009e9ea98b5a4e73825d1460bdaa40047df52f112851a3169bcf0b73a0',
+        'compare_windows': 'c8c372ae98a52fb18e8326d9e0ffc90a04af1b7737a54aca49e0d08ad3bb512c',
+        'daily_check': 'ab2d69f37ddde152058b0cbe38d485f38f18f14f80ffd795d1b3717cc9fb7145',
+        '_tick': '7826648fef53941b7265323c1e2bf9368467d53617c7415a11aae065b5cad0d2',
+        '_when': '2cfe401c9d72bc31170673daca5025c843e9a297a598a15b8d32b8ad31e6d50c',
+        'trend_svg': '9ce279dda5c60bac16b8e1a9b75dda53f9abf64d9f9aa1db58e3c7479b9e532a',
+        '_xml_text': 'f7bd2ad94130850997fc1da618ead29ff838fafae467c70a34ac0097b2257c2c',
+    },
+    'caduceus/ops.py': {
+        '_sync_job': '8da0dfa919da85446f59d236d47263ee27ab17e78ca9dd45d3a8c90abb6b2045',
+        '_sync': '31f6658ac8ab2f94c4368e9a4811cdd902540db0d95ed263e0c4fe95baaf1888',
+        '_refresh_rollups': 'feedc3c8d21809d50c204a7ae232c9ce5bc7f033b5e7feccb55cd483ca98f28c',
+        '_erase': '0d6fa63b3a26af8ad6fb7708464397639d1ca9d4cd2c410b69838128ef3d5530',
+        '_ERASE_FILES': '41a85c9d80bdfdbf35466e99d52d26086a7d93f25452e7e7df64470717ff4226',
+        '_sync_oura.run:oura.sync_oura': '45f3f7cb4781b7f6d78fb4e24a4bf2c65dd23da681966745cd54911b08478a04',
+    },
+}
+
+
+def _source_objects(source):
+    objects = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        else:
+            continue
+        objects[name] = ast.get_source_segment(source, node).encode()
+        if name == "_sync_oura":
+            call = next(child for child in ast.walk(node) if isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and isinstance(child.func.value, ast.Name) and child.func.value.id == "oura"
+                        and child.func.attr == "sync_oura")
+            objects["_sync_oura.run:oura.sync_oura"] = ast.get_source_segment(source, call).encode()
+    return objects
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_frozen_whole_files():
+    for path, expected in W.items():
+        assert _sha((ROOT / path).read_bytes()) == expected, path
+
+
+def test_frozen_objects():
+    for path, objects in F.items():
+        actual = _source_objects((ROOT / path).read_text(encoding="utf-8"))
+        for name, expected in objects.items():
+            assert _sha(actual[name]) == expected, (path, name)
+
+
+def test_extension_registry_disjoint_from_frozen_rollups():
+    assert oura.PARSER_VERSION == "1"
+    assert not (oura_metrics.NEW_METRICS.keys() & trends.METRICS.keys())

@@ -324,7 +324,7 @@ def test_ops_auto_adds_oura_and_keeps_shapes_and_distinct_job_key(fake_ctx, monk
     assert multi["sources"]["conduit"] == conduit_result
     one = json.loads(handler({"op": "sync", "source": "oura"}))
     assert one["status"] == "succeeded" and one["kind"] == "oura_sync" and one["file"] == "Oura Ring (Oura API)"
-    assert keys == ["oura-sync", "oura-sync"]
+    assert keys == ["oura-sync", "oura-ext", "oura-sync", "oura-ext"]
     assert multi["sources"]["oura"]["source_id"] == one["source_id"]
     health = json.loads(handler({"op": "settings"}))["health_sources"]
     assert health["oura"]["last_sync"]["status"] == "succeeded"

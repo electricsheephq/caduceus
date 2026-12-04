@@ -25,7 +25,8 @@ from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
                           hidden_sensitive, medication_category, text_visible, visible)
-from .health import oura_auth
+from .health import oura_auth, oura_ext
+from .health import oura_metrics, oura_views
 from .tools import MEDICATION_RULE, ToolError
 
 _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90,
@@ -624,7 +625,7 @@ def _genome_summary(store, policy) -> dict:
 
 # ---------------------------------------------------------------- caduceus_trend
 
-_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores")
+_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores", "tags", "oura")
 
 
 def canonical_drug(text) -> str | None:
@@ -744,6 +745,8 @@ def trend_tool(ctx, args: dict) -> dict:
             if allowed(policy, Category.WELLNESS):
                 note = _refresh_rollups(store, ctx)
                 result["metrics"] = _lane(_need("health.trends", "metrics"), store.samples)
+                with oura_ext.read_samples() as extension:
+                    result["metrics"].extend(_lane(oura_metrics.metrics, extension))
             else:
                 result["metrics"] = []
                 withheld += 1
@@ -757,19 +760,38 @@ def trend_tool(ctx, args: dict) -> dict:
             start = _date(args.get("from"), "from") or end - timedelta(days=30)
             if not 0 <= (end - start).days < 31:
                 raise ToolError("Give an Oura score date range of at most 31 days, from earliest to latest.")
-            return _need("health.oura", "scores")(store.samples, start, end)
-        note = _refresh_rollups(store, ctx)
+            base = _need("health.oura", "scores")(store.samples, start, end)
+            with oura_ext.read_samples() as extension:
+                return oura_views.enrich_scores(extension, base, start, end, policy, args.get("show_comments") is True)
+        if op in ("tags", "oura"):
+            return _oura_trend(policy, args)
+        metric = str(args.get("metric") or "").strip() if op != "check" else ""
+        extended = metric in oura_metrics.NEW_METRICS
+        note = None if extended else _refresh_rollups(store, ctx)
         if op == "check":
             return _lane(_need("health.trends", "daily_check"), store.samples)
-        metric = str(args.get("metric") or "").strip()
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")
+        extension = store._stack.enter_context(oura_ext.read_samples()) if extended else None
         drug = str(args.get("drug") or "").strip()
         if op == "series":
             end = _date(args.get("end"), "end")
-            result = _lane(_need("health.trends", "trend"), store.samples, metric,
-                           start=_date(args.get("start"), "start"), end=end,
+            start = _date(args.get("start"), "start")
+            result = _lane(_need("health.trends", "trend"), extension if extended else store.samples, metric,
+                           start=start, end=end,
                            bucket=args.get("bucket") or "week")
+            if metric == "heart_rate_oura":
+                stats = {}
+                for point in oura_metrics.points(extension, metric, start, end):
+                    day = date.fromisoformat(point["day"])
+                    if result["bucket"] == "week":
+                        day -= timedelta(days=day.weekday())
+                    elif result["bucket"] == "month":
+                        day = day.replace(day=1)
+                    minimum, maximum = stats.get(day.isoformat(), (point["min"], point["max"]))
+                    stats[day.isoformat()] = min(minimum, point["min"]), max(maximum, point["max"])
+                for point in result["points"]:
+                    point["min"], point["max"] = stats[point["day"]]
         else:
             before_days, after_days = _int(args, "before_days", 28, 1, 730), _int(args, "after_days", None, 1, 730)
             pivot = _date(args.get("pivot"), "pivot")
@@ -785,8 +807,14 @@ def trend_tool(ctx, args: dict) -> dict:
                     return result
             explicit_after = after_days is not None
             if not explicit_after:
-                after_days = default_after_days(store.samples, metric, pivot)
-            result = _lane(_need("health.trends", "compare_windows"), store.samples, metric, pivot=pivot,
+                if extended:
+                    points = oura_metrics.points(extension, metric, pivot, date.today())
+                    last = date.fromisoformat(points[-1]["day"]) if points else pivot
+                    after_days = min(365, max(28, (last - pivot).days + 1))
+                else:
+                    after_days = default_after_days(store.samples, metric, pivot)
+            result = _lane(_need("health.trends", "compare_windows"), extension if extended else store.samples,
+                           metric, pivot=pivot,
                            before_days=before_days, after_days=after_days)
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
@@ -797,8 +825,11 @@ def trend_tool(ctx, args: dict) -> dict:
                                        f"call caduceus_genome op=pgx drug={drug}.")
         if op == "compare" or drug:
             result["guidance"] = GUIDANCE
-        first, last = store.samples.execute(
-            "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
+        if extended:
+            first, last = oura_metrics.data_range(extension, metric)
+        else:
+            first, last = store.samples.execute(
+                "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
         if first is not None:
             result["data_range"] = {"first_day": first, "last_day": last}
             if end is not None and end.isoformat() < last:
@@ -813,6 +844,30 @@ def trend_tool(ctx, args: dict) -> dict:
         if note:
             result["rebuilding"] = note
         return result
+
+
+def _oura_trend(policy, args):
+    start = _date(args.get("from") or args.get("start"), "from")
+    end = _date(args.get("to") or args.get("end"), "to")
+    show_comments = args.get("show_comments") is True
+    if args["op"] == "oura":
+        collection = args.get("collection")
+        if not collection:
+            return {"collections": list(oura_views.COLLECTIONS)}
+        if start and end and end < start:
+            raise ToolError("Give an Oura date range from earliest to latest.")
+        with oura_ext.read_samples() as db:
+            return _lane(oura_views.records, db, collection, policy=policy, start=start, end=end,
+                         show_comments=show_comments, limit=_int(args, "limit", 20, 1, 50),
+                         offset=_int(args, "offset", 0, 0, 10_000_000))
+    end = end or date.today()
+    start = start or end - timedelta(days=30)
+    if not 0 <= (end - start).days < 366:
+        raise ToolError("Give an Oura tags date range of at most 366 days, from earliest to latest.")
+    metric = str(args.get("metric") or "").strip()
+    with oura_ext.read_samples() as db:
+        return _lane(oura_views.tags, db, start, end, policy=policy, metric=metric,
+                     tag=str(args.get("tag") or "").strip(), show_comments=show_comments)
 
 
 def default_after_days(samples, metric: str, pivot: date, today: date | None = None) -> int:
@@ -1070,8 +1125,10 @@ def _sync_oura(ctx, preference, _session_id):
 
     def run(samples, vault):
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
-        return oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
+        result = oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
                               preference=preference, scopes=status["scopes"])
+        oura_ext.start_extension(result.status, status["scopes"], backfill, date.today())
+        return result
 
     return _sync_job(oura.PARSER, lambda vault: (oura.source_for(vault), None), run, "Oura")
 
@@ -1396,11 +1453,11 @@ def _watch_run(ctx, args: dict) -> dict:
 
 # ---------------------------------------------------------------- caduceus_capture: settings and the rest
 
-def _oura_status(vault):
+def _oura_status(vault, policy):
     row = vault.execute(
         "SELECT status, COALESCE(finished_at,started_at) AS date FROM import_run WHERE parser='oura_sync' "
         "ORDER BY id DESC LIMIT 1").fetchone()
-    return {**oura_auth.status(), "last_sync": dict(row) if row else None}
+    return {**oura_auth.status(), "last_sync": dict(row) if row else None, "extension": oura_views.status(policy)}
 
 
 def _settings(ctx) -> dict:
@@ -1410,7 +1467,7 @@ def _settings(ctx) -> dict:
     with _Store() as store:
         v = store.vault
         clinical_replay = _need("health.replay", "settings")(v)
-        oura = _oura_status(v)
+        oura = _oura_status(v, policy)
         counts = {
             "files": _count(v, "SELECT count(*) FROM source_artifact"),
             "dna_callsets": _count(v, "SELECT count(*) FROM callset"),
@@ -1712,11 +1769,12 @@ def _oura_command(ctx, parts):
     except oura_auth.OuraAuthError as exc:
         return str(exc)
     with _Store() as store:
-        status = _oura_status(store.vault)
+        status = _oura_status(store.vault, policy_for(ctx))
+    extension_line = oura_views.status_line(status["extension"])
     last = status["last_sync"]
     last_sync = f"Last sync {last['status']} on {last['date'][:10]}." if last else "No Oura sync yet."
     if not status["connected"]:
-        return f"{oura_auth.CONNECT_FIRST} {last_sync}"
+        return f"{oura_auth.CONNECT_FIRST} {last_sync}" + extension_line
     seconds = status["expires_in_s"]
     expiry = "has expired"
     if seconds:
@@ -1724,7 +1782,7 @@ def _oura_command(ctx, parts):
         amount = max(1, round(seconds / scale))
         expiry = f"expires in about {amount} {unit if amount == 1 else unit + 's'}"
     connection = oura_auth.RECONNECT if status["needs_reconnect"] else "Oura is connected."
-    return f"{connection} Scopes: {', '.join(status['scopes']) or 'none recorded'}. The access token {expiry}. {last_sync}"
+    return f"{connection} Scopes: {', '.join(status['scopes']) or 'none recorded'}. The access token {expiry}. {last_sync}" + extension_line
 
 
 def command(ctx, raw: str) -> str:

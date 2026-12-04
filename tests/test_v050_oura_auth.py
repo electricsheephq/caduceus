@@ -81,7 +81,7 @@ def test_consent_listener_state_pkce_and_token_permissions(allow_loopback, crede
     parsed, params = consent(auth.start_connect(credentials, opener=exchange))
     assert (parsed.netloc, parsed.path) == ("cloud.ouraring.com", "/oauth/authorize")
     assert params["client_id"] == "app-1" and params["response_type"] == "code"
-    assert params["scope"] == "daily heartrate workout spo2 heart_health stress"
+    assert params["scope"] == "daily heartrate workout spo2 heart_health stress tag session personal ring_configuration"
     assert params["code_challenge_method"] == "S256" and len(params["state"]) >= 43
     assert "client_secret" not in params
     port = urlsplit(params["redirect_uri"]).port
