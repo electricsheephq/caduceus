@@ -214,12 +214,9 @@ def test_oura_scope_exchange_limits_sync_to_daily(allow_loopback, credentials, s
     result = sync(client, samples, vault, scopes=scopes)
     assert scopes == ["daily"]
     assert result.status == "succeeded"
-    assert [collection for collection, _, _ in client.calls] == [
-        "sleep", "daily_sleep", "daily_readiness", "daily_activity", "rest_mode_period", "sleep_time",
-    ]
+    assert [collection for collection, _, _ in client.calls] == ["sleep", "daily_sleep", "daily_readiness", "daily_activity"]
     assert result.warnings == [
-        "Oura collections daily_stress, daily_resilience, daily_spo2, daily_cardiovascular_age, vO2_max, workout, heartrate, "
-        "enhanced_tag, tag, session, ring_battery_level, ring_configuration, personal_info "
+        "Oura collections daily_stress, daily_resilience, daily_spo2, daily_cardiovascular_age, vO2_max, workout "
         "were not approved on Oura's consent page; run /caduceus oura connect again to approve it."
     ]
 

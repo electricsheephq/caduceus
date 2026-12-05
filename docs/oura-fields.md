@@ -10,10 +10,11 @@ Omit the collection name to see the available collections.
 
 Documents retain their JSON, capped at 256 KB. Caduceus never requests the `email` scope and
 never stores or displays the `email` returned by `personal_info`. Heart-rate and battery readings
-are timestamp-keyed samples. Their collection rows use the sample's UTC timestamp and stored value.
+retain their original timestamp-based keys. The collection view displays UTC timestamps and stored values.
 Battery flags reflect the stored state, with charging taking precedence over in-charger.
-All Oura reads respect wellness visibility and check displayed text for hidden topics. A blocked
-string withholds the entire tag, session, or workout.
+Oura reads respect wellness visibility. Collection pages and extension score fields check displayed text
+for hidden topics. A blocked string withholds the entire tag, session, or workout. Legacy score fields
+follow the 0.5.1 behavior.
 
 | Collection | Fields stored | Metrics (name and unit) | Where to ask |
 |---|---|---|---|
@@ -39,14 +40,15 @@ string withholds the entire tag, session, or workout.
 | Webhooks | — | — | Webhooks require a public HTTPS endpoint. Caduceus runs locally and polls, so it leaves webhooks unused. |
 
 Oura duration fields shown in minutes are divided by 60. The numbered `resilience_level` runs from
-1 (limited) to 5 (exceptional). Day metrics use the document's offset when available and the latest
-stored sleep offset otherwise, with UTC as the fallback. Timestamp-only heart rate and battery readings
-use the latest stored sleep offset to assign local days. Heart-rate series include a minimum, mean,
-maximum and reading count for each day at the rollup level. Session and workout totals use Oura's
-local `day`, with durations calculated from the start and end timestamps.
+1 (limited) to 5 (exceptional). The extension derives metrics from stored records when asked. For heart rate
+and battery, each day's UTC boundaries use the winning sleep night's offset. A missing offset uses the nearest
+earlier night, then the nearest later night, then UTC. Day boundaries never move backward through travel.
+Heart-rate buckets show the mean, minimum, and maximum. Session and workout totals use Oura's `day`,
+with durations calculated from the start and end timestamps.
 
 The longest `long_sleep` supplies the day's night measurements and HRV series, with the longest
-`sleep` as a fallback. HRV samples use the series timestamp and interval and omit null readings.
+`sleep` as a fallback. `hrv_rmssd` averages the night's numeric readings when the array has a valid timestamp
+and a positive interval. `hrv_rmssd_sleep` reports the night's `average_hrv`.
 The sleep heart-rate array stays in its document. To trend heart rate, use `heart_rate_oura`.
 Asleep phase runs still contribute to `sleep_hours` using noon-to-noon nights. Oura workouts stay
 out of the Apple Health workout table.
@@ -56,7 +58,7 @@ comparisons. A `tag` filter matches a visible type code or custom name. Pass `sh
 include visible comments and legacy tag text. Comparisons describe tagged versus untagged days and
 cannot establish cause. Battery readings are available on request.
 
-Run `/caduceus oura connect` again to approve new permissions. Each dated collection has its own cursor,
-so a newly approved collection can backfill independently. `/caduceus oura status` shows the ring
-details and the outcome of the last sync by collection. Disconnect keeps local data. Erase removes
-it along with the rest of the vault.
+Run `/caduceus oura connect` again to approve new permissions. The extension reconciles the last seven days
+and retries up to 16 held windows per collection on each sync. Its status includes held counts and the last
+pass outcome. A verified conflict is shown beside the stored row with `conflict_version: true`, while trends
+use the stored row. Disconnect keeps local data. Erase removes it along with the rest of the vault.

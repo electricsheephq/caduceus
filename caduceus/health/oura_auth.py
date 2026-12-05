@@ -201,7 +201,7 @@ def _scopes(value, *, granted=False):
     names = (item for item in value if isinstance(item, str))
     if granted:
         names = (name.removeprefix("extapi:") for name in names)
-    return list(dict.fromkeys(name for name in names if name != "email" and _SCOPE_NAME.fullmatch(name)))
+    return list(dict.fromkeys(name for name in names if _SCOPE_NAME.fullmatch(name)))
 
 
 def status():

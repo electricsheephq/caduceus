@@ -2,6 +2,39 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.0 — 2026-12-05
+
+**Every Oura data point, with syncing that is never worse than 0.5.1.** 0.7.0 reads every Oura collection and field that 0.6.0 reads: 64 metrics, tags, sessions, workouts, heart-rate and ring-battery series, and the raw-record reader. 0.6.0 is a pre-release, and the 0.6.1 and 0.6.2 candidates were never released.
+
+- **0.5.1's Oura sync is unchanged.** The code that stores 0.5.1's Oura collections is byte for byte the 0.5.1 code, pinned by a test. Every row and every result 0.5.1 produces is produced the same way.
+- **The added collections are stored as Oura sends them.**
+  - They go into new tables, filled by a second sync step that runs after the 0.5.1 sync.
+  - New metrics, totals and tag lists are worked out from those stored records when you ask.
+  - Nothing is ever deleted by sync.
+- **One Oura account per vault.** Caduceus checks which Oura account sent the data.
+  - A sync from a different account stores nothing, and status says so.
+  - A verified correction never overwrites a record whose owner is unknown. It is kept beside it, marked as a conflict version, and shown in `op=oura`.
+- **A problem in one date range does not block newer data.**
+  - A range with an unreadable record or a conflict is kept and read again on later syncs, 16 ranges per sync in rotation.
+  - Newer days keep syncing.
+- **The added sync step never renews your Oura token,** so it cannot leave you needing to reconnect.
+
+**Different from the 0.6.0 pre-release:**
+- Events you delete in Oura stay stored until `/caduceus erase` (#78 tracks safe removal).
+- Heart-rate readings are grouped into local days by each night's offset.
+- Each sync reads the last seven days again.
+- Day totals come from stored records.
+- Legacy score details follow 0.5.1 exactly, without 0.6.0's text filter.
+- With two `sleep_time` records on one day, the one Oura changed most recently is used.
+- Oura score requests take their dates from `from` and `to` only, as 0.5.1 does. 0.6.0 also accepted `start` and `end`.
+
+**Upgrading:**
+- **From 0.5.1:** run `/caduceus oura connect` once to approve the added Oura permissions. Until then, syncs work as in 0.5.1. The new tables are additive, and 0.5.1 still opens a 0.7.0 vault.
+- **From 0.6.0:** stored Oura records are copied into the new tables the first time the vault opens, and checked. The originals stay.
+
+**Known limits:**
+- **Clinical replay right after an Oura sync:** when an Oura sync finishes, its extension step starts, with a cooperative deadline of 3 minutes counted from that point. While the step runs, a clinical-records replay is refused with status `blocked` ("an import job is running"), as it is during any sync. Run the replay again once the step has finished.
+
 ## 0.6.0 — 2026-12-01
 
 - **Every Oura collection.** Caduceus now reads all of Oura's API data collections. New ones:

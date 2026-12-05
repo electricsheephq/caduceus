@@ -1,4 +1,12 @@
-"""Stable Oura metric names and the documented fields they project."""
+"""Read-time Oura metrics over frozen documents and the extension's raw rows."""
+from bisect import bisect_right
+from datetime import date
+import json
+from statistics import mean
+
+from . import oura, trends
+from .oura_ext import DAY, EPOCH, SERIES, read_rows
+
 
 # Collection: metric, unit, field path. Contributor values are scores, even when
 # their names describe timing or a physiological measurement.
@@ -73,8 +81,7 @@ DAY_METRICS = {
     ),
 }
 
-# Collection: metric, sample type, unit. Session and workout samples already
-# contain a day's total; their rollup does not sum imported events a second time.
+# Collection: metric, 0.6.0 sample type, unit.
 OTHER_METRICS = {
     "sleep": (("hrv_rmssd", "oura:hrv_rmssd", "ms"),),
     "heartrate": (("heart_rate_oura", "oura:heart_rate", "bpm"),),
@@ -89,3 +96,153 @@ NEW_METRICS = {name: ("oura:" + name, unit, "mean")
                for fields in DAY_METRICS.values() for name, unit, _ in fields}
 NEW_METRICS.update({name: (kind, unit, "mean")
                     for fields in OTHER_METRICS.values() for name, kind, unit in fields})
+
+_FIELDS = {name: (collection, field) for collection, entries in DAY_METRICS.items()
+           for name, _, field in entries}
+_COLLECTION = {name: collection for collection, entries in OTHER_METRICS.items()
+               for name, _, _ in entries}
+_DAY_US = 86_400_000_000
+
+
+def _documents(db, collection, first, last, projection="record_json"):
+    table = "oura_ext_document" if collection == "session" else "oura_document"
+    order = "seq DESC" if collection == "session" else "fetched_at DESC,id DESC"
+    for day, raw in read_rows(db, f"SELECT day,{projection} FROM {table} WHERE collection=? "
+                              f"AND day BETWEEN ? AND ? ORDER BY day,{order}", (collection, str(first), str(last))):
+        yield day, json.loads(raw)
+
+
+def _winners(rows, *, nights):
+    winners = {}
+    for day, doc in rows:
+        if not nights:
+            winners.setdefault(day, doc)
+        elif oura._period_type(doc) is not None:
+            if day not in winners or oura._period_rank(doc) > oura._period_rank(winners[day]):
+                winners[day] = doc
+    return winners
+
+
+def day_boundaries(db, days):
+    projection = "json_object(" + ",".join(
+        f"'{field}',json_extract(record_json,'$.{field}')" for field in
+        ("type", "bedtime_start", "bedtime_end", "total_sleep_duration", "time_in_bed")) + ")"
+    nights = _winners(_documents(db, "sleep", date.min, date.max, projection), nights=True)
+    offsets = {}
+    for day, night in nights.items():
+        moment = oura._localized(night, ("bedtime_start",))
+        if moment is not None and -43200 <= moment.utcoffset().total_seconds() <= 50400:
+            offsets[date.fromisoformat(day)] = int(moment.utcoffset().total_seconds() * 1_000_000)
+    known = list(offsets)
+
+    def midnight(day):
+        offset = offsets[known[max(0, bisect_right(known, day) - 1)]] if known else 0
+        return (day - EPOCH.date()).days * _DAY_US - offset
+
+    return [max(midnight(day), midnight(day - DAY)) if day > date.min else midnight(day) for day in days]
+
+
+def _series_extrema(db, collection):
+    query = "SELECT ts_us FROM oura_ext_series WHERE collection=? ORDER BY ts_us"
+    min_row = next(iter(read_rows(db, query + " LIMIT 1", (collection,))), None)
+    if min_row:
+        max_row = db.execute(query + " DESC LIMIT 1", (collection,)).fetchone()
+        return min_row[0], max_row[0]
+    return ()
+
+
+def _utc_day(instant):
+    return date.fromordinal(EPOCH.date().toordinal() + instant // _DAY_US)
+
+
+def data_range(db, metric):
+    collection = _COLLECTION.get(metric)
+    if collection not in SERIES:
+        rows = points(db, metric)
+        return (rows[0]["day"], rows[-1]["day"]) if rows else (None, None)
+    extrema = _series_extrema(db, collection)
+    if not extrema:
+        return None, None
+    labels = []
+    for instant in extrema:
+        day = _utc_day(instant)
+        candidates = [day + i * DAY for i in (-1, 0, 1, 2)]
+        bounds = day_boundaries(db, candidates)
+        labels.append(candidates[bisect_right(bounds, instant) - 1].isoformat())
+    return tuple(labels)
+
+
+def _series(db, collection, first, last):
+    extrema = _series_extrema(db, collection)
+    if not extrema:
+        return
+    utc_first, utc_last = map(_utc_day, extrema)
+    first, last = max(first, utc_first - DAY), min(last, utc_last + DAY)
+    days = [first + i * DAY for i in range((last - first).days + 2)]
+    bounds = day_boundaries(db, days)
+    for day, low, high in zip(days, bounds, bounds[1:]):
+        n, average, minimum, maximum = db.execute(
+            "SELECT count(*),avg(value),min(value),max(value) FROM oura_ext_series "
+            "WHERE collection=? AND ts_us>=? AND ts_us<?", (collection, low, high)).fetchone()
+        if n:
+            extra = {"min": minimum, "max": maximum} if collection == "heartrate" else {}
+            yield {"day": day.isoformat(), "value": average, "n": n, "sources": ["Oura"], **extra}
+
+
+def _hrv(doc):
+    hrv = doc.get("hrv")
+    if not isinstance(hrv, dict) or not isinstance(hrv.get("items"), list):
+        return None
+    if not oura._localized(hrv, ("timestamp",)) or (oura._numeric(hrv.get("interval")) or 0) <= 0:
+        return None
+    values = [number for item in hrv["items"] if (number := oura._numeric(item)) is not None]
+    return mean(values) if values else None
+
+
+def _event(metric, doc):
+    if metric.endswith("_minutes"):
+        start, end = [oura._localized(doc, (field,)) for field in ("start_datetime", "end_datetime")]
+        return (end - start).total_seconds() / 60 if start is not None and end is not None and end >= start else None
+    if metric == "session_count":
+        return 1
+    return oura._numeric(doc.get(metric.removeprefix("workout_")))
+
+
+def points(db, metric, start=None, end=None):
+    first = trends._bound(start) if start else date.min
+    last = trends._bound(end, end=True) if end else date.max
+    if first is None or last is None:
+        raise ValueError("invalid date range")
+    collection, field = _FIELDS.get(metric, (_COLLECTION.get(metric), None))
+    if collection in SERIES:
+        return list(_series(db, collection, first, last))
+    rows = _documents(db, collection, first, last)
+    totals = {}
+    if collection in ("session", "workout"):
+        for day, doc in rows:
+            value = _event(metric, doc)
+            if value is not None:
+                totals[day] = totals.get(day, 0) + value
+    else:
+        for day, doc in _winners(rows, nights=collection == "sleep").items():
+            if field:
+                parent, dot, leaf = field.partition(".")
+                raw = doc.get(parent)
+                value = oura._numeric(raw if not dot else raw.get(leaf) if isinstance(raw, dict) else None)
+                if value is not None and NEW_METRICS[metric][1] == "min":
+                    value /= 60
+            else:
+                value = _hrv(doc)
+            if value is not None:
+                totals[day] = value
+    return [{"day": day, "value": value, "n": 1, "sources": ["Oura"]} for day, value in totals.items()]
+
+
+def metadata(metric, points, start=None, end=None):
+    return {"metric": metric, "unit": NEW_METRICS[metric][1], "source_policy": "Oura",
+            "coverage": trends.coverage([point["day"] for point in points], start, end), "calc_version": "oura-ext/1"}
+
+
+def metrics(db):
+    return [{**metadata(name, rows), "sources": ["Oura"]}
+            for name in sorted(NEW_METRICS) if (rows := points(db, name))]

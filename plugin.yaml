@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.6.0"
+version: "0.7.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -69,12 +69,12 @@ config_schema:
     type: list
     default: [daily, heartrate, workout, spo2, heart_health, stress, tag, session, personal, ring_configuration]
     label: "Oura permissions"
-    description: "Oura scopes for sleep, activity, heart rate, workouts, oxygen, cardiovascular health, stress, tags, sessions, profile and ring data. Reconnect to approve new scopes. Email permission is excluded."
+    description: "The list of Oura scopes Caduceus asks you to approve."
   oura_backfill_days:
     type: int
     default: 365
     label: "Oura first sync (days)"
-    description: "How far back each Oura collection starts, from 1 to 3650 days. Later syncs overlap its last successful day by two days."
+    description: "How many days the first Oura sync reads, from 1 to 3650. Later syncs normally start two days before the last synced day. After upgrading from 0.6.0, the first sync reads the history again once (up to 3,650 days) because 0.6.0 used a different parser version."
   sync_sources:
     type: list
     default: ["auto"]

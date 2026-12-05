@@ -166,6 +166,14 @@ def fake_ctx():
     return FakeCtx()
 
 
+@pytest.fixture(autouse=True)
+def join_oura_extension(data_dir, no_network, no_keychain):
+    yield
+    from caduceus.core.jobs import join
+
+    assert join("oura-ext", timeout=190)
+
+
 @pytest.fixture
 def private_dir():
     """Directory with the maintainer's real files, for local-only checks. Never set in CI."""

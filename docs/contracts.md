@@ -297,22 +297,27 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
 - **`trends.sleep_morning(moment: datetime) -> date`:** names a noon-to-noon night by its morning in the supplied
   offset: the date plus one day when the hour is at least 12. Used by both HAE partitions and sleep rollups.
 
-**Oura API v2:** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
-scopes=None)` reads the approved collections. A nonempty scope list limits the collections. With no recorded
-scopes, the sync tries every collection and skips those that Oura denies.
-The client starts with one refresh allowance per run, and uses it only on a collection's HTTP 401.
-Date windows are 90 days and timestamp windows are seven days. A completely read dated collection advances its
-own cursor to two days before the last day read. The first legacy sync seeds only collections with stored
-0.5.x documents from the last successful watermark. Opening samples.db re-derives the new daily metrics, HRV,
-and event day totals from stored documents once, with its marker committed alongside the samples.
-Both migrations are additive and retryable.
+**Oura API v2.** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
+scopes=())` retains the 0.5.1 collections, rollup rules and import history. A separate `oura-ext` job fetches the
+additional collections using a stored credential with more than 300 seconds remaining. It does not refresh
+credentials. The extension records its own result in `oura_ext_state`.
 
-`oura_read.scores`, `oura_read.tags`, `oura_read.records` and `oura_read.ring_status` are wellness views.
-Each applies read-time word checks with the supplied policy. A blocked string withholds the entire tag, workout,
-or session and counts it once. Tag comparisons use only visible events. Comments are checked even when omitted
-from the response. Email is stripped before personal info storage. The collection view pages through stored
-documents or samples with optional dates, omits interval series, and caps each JSON response at 32 KiB.
-Erase removes samples.db, including Oura cursors.
+The extension checks account identity before publishing a window. An unverified response can add new keys.
+Both versions of a verified conflict with an unowned row are retained, and the window stays retryable.
+Content holds preserve valid records and allow later windows to finish. The next sync fetches the normal span
+first, then rotates through up to 16 held windows. Transport failures preserve the first affected day.
+Extension writes use short transactions and close the samples connection before the next request.
+Opening a 0.6.0 samples database copies extension records into the additive tables and verifies the copy.
+It preserves the original rows and does not create samples or rollups for the extension.
+If verification fails, the copy rolls back, leaves the 0.6.0 tables intact and sets `migration:v060_error`,
+which status shows as `migration_error`. Later opens skip the copy. Later syncs re-read extension data from
+Oura within the backfill window. Older extension history stays in the original 0.6.0 tables.
+
+`oura_views.enrich_scores`, `tags`, `records` and `status` expose the additional data. Extension views read the
+existing samples database on a separate read-only connection. They do not initialize tables or copy older rows.
+Tags, workouts and sessions
+with hidden text are withheld as a whole. Tag comparisons use visible events only. Personal email is removed
+before storage. Collection pages omit interval arrays and cap the response at 32 KiB.
 
 **Trend results:**
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
@@ -630,7 +635,6 @@ The six areas always exist, including in an empty vault, in this order:
    in the agenda). Other callers keep the existing default behavior. A comparable finite numeric
    value is `below`, `within`, or `above` its recorded bounds; missing/inverted/mismatched bounds or text give
    `unknown`. Then wellness `metrics`, each with a `daily_check` list of matching descriptive signals.
-   The Oura metrics shown here are limited to those available in 0.5.1.
    Stored rollups are read without rebuilding. The normal `_Store` opens the databases and applies schema
    initialization/migrations, including the phenotype table for old vaults. The agenda itself writes no data rows
    or settings; database creation and normal WAL sidecars are permitted.

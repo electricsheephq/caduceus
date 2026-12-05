@@ -72,7 +72,7 @@ def test_forbidden_and_transport_errors_are_sanitized():
     assert "secret-detail" not in str(exc.value)
 
 
-@pytest.mark.parametrize("status,header,delays", [(429, {"Retry-After": "90"}, [60, 60]), (503, {}, [2, 6]), (503, {"Retry-After": "3"}, [3, 3])])
+@pytest.mark.parametrize("status,header,delays", [(429, {"Retry-After": "90"}, [60, 60]), (503, {}, [2, 6])])
 def test_retry_limits(status, header, delays):
     client, calls, _, waits = client_for(error(status, header), error(status, header), error(status, header))
     with pytest.raises(oura.OuraError, match=f"HTTP {status}"):

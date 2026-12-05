@@ -47,8 +47,9 @@ Use `caduceus_capture op=sync source=conduit` in the main conversation to sync C
 
 Oura supplies sleep stages and HRV, activity, readiness, stress, oxygen, cardiovascular data, heart rate,
 workouts, sessions, tags, bedtime guidance, rest mode, ring settings and battery, and profile fields.
-Run `/caduceus oura connect` again to approve new permissions. Use `/caduceus oura status` to see the ring
-and the outcomes of the last sync, or `/caduceus oura disconnect` to remove local access.
+Run `/caduceus oura connect` again to approve new permissions. Use `/caduceus oura status` to see the
+connection and sync outcomes or `/caduceus oura disconnect` to remove local access. Settings include
+the extension's ring details and held-window counts.
 If the callback page doesn't load because Hermes runs elsewhere, use `/caduceus oura finish <address>`
 with the full redirect address from the browser. `caduceus_capture op=sync source=oura` syncs Oura alone.
 
