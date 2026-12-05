@@ -63,11 +63,13 @@ def nights(db, count, *, end=TODAY, latest=0, previous=0, **kwargs):
         night(db, end - ago * DAY, ago, high=latest if ago == 0 else previous if ago == 1 else 0, **kwargs)
 
 
-def apple(db, day, metric, value, *, provider="apple"):
+def apple(db, day, metric, value, *, provider="apple", offset=0):
     kind, unit = trends.type_id(metric), trends.METRICS[metric][1]
+    local = datetime.combine(day, time.min, timezone(timedelta(minutes=offset)))
+    instant = local.astimezone(timezone.utc).isoformat()
     db.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
-               "local_day,value,dedupe_key) VALUES (1,?,?, 'fixture-watch',?,?,?,0,?,?,?)",
-               (provider, kind, unit, str(day), str(day), str(day), value, f"{provider}-{kind}-{day}"))
+               "local_day,value,dedupe_key) VALUES (1,?,?, 'fixture-watch',?,?,?,?,?,?,?)",
+               (provider, kind, unit, instant, instant, offset, str(day), value, f"{provider}-{kind}-{day}"))
 
 
 def strings(value):
@@ -111,9 +113,6 @@ def test_z_excludes_observed_point_and_logs_hrv(samples, fake_ctx):
     assert scored["value"] == pytest.approx(10, abs=1e-9)
     assert scored["baseline_median"] == pytest.approx(4, abs=1e-9)
     assert scored["z"] == pytest.approx((10 - 4) / (1.4826 * 2), abs=1e-9)
-    recovery = contributor(call(fake_ctx, "recovery"), "hrv_rmssd")
-    assert recovery["value"] == pytest.approx((10 + sum(range(1, 7))) / 7, abs=1e-9)
-    assert recovery["z"] == pytest.approx((recovery["value"] - 4) / (1.4826 * 2), abs=1e-9)
 
 
 @pytest.mark.parametrize("count", [7, 9], ids=["six-prior", "zero-mad"])
@@ -149,7 +148,7 @@ def test_long_apple_history_is_ready_even_with_sparse_recent_days(samples, fake_
     assert history["baseline"] == "full" and history["have"] == 28
     assert history["value"] == 60 and history["baseline_median"] == 64
     oura = contributor(result, "resting_heart_rate")
-    assert (oura["status"], oura["have"], oura["need"]) == ("not_enough_data", 2, 7)
+    assert (oura["status"], oura["have"], oura["need"]) == ("not_enough_data", 0, 7)
 
 
 def test_sources_and_readiness_stay_separate(samples, fake_ctx):
@@ -353,11 +352,15 @@ def test_a7_each_warm_tool_is_under_one_second(data_dir, fake_ctx, record_proper
         seed_signal_history(db)
     tool = make_handler("caduceus_trend", fake_ctx)
     for op in SIGNALS:
-        assert "error" not in json.loads(tool({"op": op}))
+        args = {"op": op, **({"days": 91} if op == "recovery" else {})}
+        assert "error" not in json.loads(tool(args))
         start = perf_counter()
-        received = tool({"op": op})
+        received = tool(args)
         elapsed = perf_counter() - start
-        assert "error" not in json.loads(received)
+        result = json.loads(received)
+        assert "error" not in result
+        if op == "recovery":
+            assert len(result["days"]) == 90
         record_property(f"a7_{op}_seconds", elapsed)
         print(f"A7 {op}: {elapsed:.6f} s warm")
         assert elapsed < 1
@@ -368,3 +371,163 @@ def test_trend_schema_lists_the_ops_without_registering_more_tools():
     trend = next(tool for tool in TOOLS if tool["name"] == "caduceus_trend")
     available = trend["parameters"]["properties"]["op"]["enum"]
     assert all(op in available and op in trend["description"] for op in SIGNALS)
+
+
+def test_a2_f1_readiness_withholds_nonnumeric_values(samples, fake_ctx):
+    nights(samples, 8, end=TODAY - DAY)
+    night(samples, TODAY)
+    samples.execute("UPDATE oura_document SET record_json=? WHERE collection='daily_readiness' AND day=?",
+                    (json.dumps({"contributors": {"valid_int": 83, "valid_float": 1.5, "text": "Anxiety came up overnight.",
+                                                  "nested": {"x": 1}, "bool": True, "null": None}}), str(TODAY)))
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    result = ops.trend_tool(fake_ctx, {"op": "recovery"})
+    assert result["readiness_contributors"] == {"valid_int": 83, "valid_float": 1.5}
+    assert result["withheld"] == 4
+    wording(result)
+
+
+def test_a2_f2_recovery_caps_days_at_90(samples, fake_ctx):
+    nights(samples, 100)
+    result = call(fake_ctx, "recovery", days=91)
+    assert len(result["days"]) == 90
+    assert result == call(fake_ctx, "recovery", days=90)
+
+
+def test_a2_f3_recovery_baseline_precedes_entire_scored_week(samples, fake_ctx):
+    for ago in range(13, -1, -1):
+        logged = ago - 6 if ago >= 7 else 10
+        document(samples, "sleep", TODAY - ago * DAY, type="long_sleep", average_hrv=math.exp(logged))
+    result = contributor(call(fake_ctx, "recovery", days=1), "hrv_rmssd")
+    assert result["value"] == pytest.approx(10, abs=1e-9)
+    assert result["have"] == 7 and result["baseline"] == "provisional"
+    assert result["baseline_median"] == pytest.approx(4, abs=1e-9)
+    assert result["z"] == pytest.approx((10 - 4) / (1.4826 * 2), abs=1e-9)
+
+
+def test_a2_f4_short_winners_never_enter_night_signals(samples, fake_ctx):
+    nights(samples, 23, end=TODAY - 2 * DAY)
+    for day in (TODAY - DAY, TODAY):
+        start = datetime.combine(day, time(7), timezone.utc)
+        document(samples, "sleep", day, type="sleep", total_sleep_duration=3000, lowest_heart_rate=90, average_hrv=15,
+                 bedtime_start=start.isoformat(), bedtime_end=(start + timedelta(minutes=50)).isoformat())
+    fake_ctx.config["checkin_signal"] = True
+    assert call(fake_ctx, "checkin") == {"flag": False, "reason": "no fresh night"}
+    assert call(fake_ctx, "strain")["night"] == str(TODAY - 2 * DAY)
+    assert not call(fake_ctx, "recovery", days=2)["days"]
+    assert call(fake_ctx, "sleep_timing", days=2)["night_count"] == 0
+    document(samples, "sleep", TODAY, suffix="-three-hours", type="sleep", total_sleep_duration=10800,
+             bedtime_start=datetime.combine(TODAY, time(2), timezone.utc).isoformat(),
+             bedtime_end=datetime.combine(TODAY, time(5), timezone.utc).isoformat())
+    assert call(fake_ctx, "sleep_timing", days=2)["night_count"] == 1
+
+
+def _local_night(db, day, start, end, *, high=False):
+    document(db, "sleep", day, type="long_sleep", total_sleep_duration=25200, lowest_heart_rate=90 if high else 55,
+             average_hrv=15 if high else 65, bedtime_start=start, bedtime_end=end)
+    document(db, "daily_readiness", day, temperature_deviation=2 if high else 0)
+
+
+def test_a2_f5_date_line_follows_end_instant(samples, fake_ctx):
+    today, yesterday = str(TODAY), str(TODAY - DAY)
+    _local_night(samples, TODAY, f"{yesterday}T23:00:00+13:00", f"{today}T06:00:00+13:00")
+    _local_night(samples, TODAY - DAY, f"{yesterday}T08:00:00-10:00", f"{yesterday}T16:00:00-10:00")
+    fake_ctx.config["checkin_signal"] = True
+    result = call(fake_ctx, "checkin")
+    assert result["night"] == yesterday
+    assert result["observed_at"] == f"{yesterday}T16:00:00-10:00"
+    assert call(fake_ctx, "strain")["previous"]["night"] == today
+
+
+def test_a2_f5_non_utc_previous_night_can_cross_local_date_gap(samples, fake_ctx):
+    nights(samples, 20, end=TODAY - 3 * DAY)
+    today, yesterday, earlier = (str(TODAY - ago * DAY) for ago in range(3))
+    _local_night(samples, TODAY - 2 * DAY, f"{earlier}T12:00:00-10:00", f"{earlier}T20:00:00-10:00", high=True)
+    _local_night(samples, TODAY, f"{yesterday}T23:00:00+09:00", f"{today}T08:00:00+09:00", high=True)
+    result = call(fake_ctx, "strain")
+    assert result["previous"]["night"] == earlier
+    assert result["unusual"] is True
+
+
+def test_a2_f6_mad_floor_avoids_quantized_heart_rate_spike(samples, fake_ctx):
+    for ago in range(29):
+        day = TODAY - ago * DAY
+        document(samples, "sleep", day, type="long_sleep", lowest_heart_rate=57 if not ago else 55 + ago % 2,
+                 bedtime_end=datetime.combine(day, time(7), timezone.utc).isoformat())
+    row = contributor(call(fake_ctx, "strain"), "resting_heart_rate")
+    assert row["baseline"] == "full"
+    assert row["z"] == pytest.approx(1.5 / 1.4826)
+    assert row["beyond"] is False
+
+
+def test_a2_f7_dst_midpoint_uses_local_clock_endpoints(samples, fake_ctx):
+    spring_forward = TODAY.replace(day=8)
+    _local_night(samples, spring_forward, f"{spring_forward - DAY}T23:00:00-05:00", f"{spring_forward}T09:00:00-04:00")
+    result = call(fake_ctx, "sleep_timing")
+    assert result["nights"][0]["midpoint"] == "04:00:00"
+
+
+def test_a2_f8_apple_recovery_uses_configured_provider_order(samples, fake_ctx):
+    apple(samples, TODAY, "resting_heart_rate", 60)
+    apple(samples, TODAY, "resting_heart_rate", 90, provider="conduit")
+    fake_ctx.config["source_preference"] = ["resting_heart_rate:conduit,apple"]
+    assert contributor(call(fake_ctx, "recovery"), "resting_heart_rate", "apple")["value"] == 90
+
+
+def test_a2_f9_existing_unreadable_samples_are_unavailable(data_dir, fake_ctx):
+    with closing(open_samples()) as db:
+        nights(db, 20, latest=2, previous=2)
+    (data_dir / "samples.db-wal").touch()
+    fake_ctx.config["checkin_signal"] = True
+    assert call(fake_ctx, "checkin") == {"flag": False, "reason": "data unavailable"}
+
+
+def test_a2_f9_existing_unreadable_journal_is_named(data_dir, fake_ctx):
+    ops.capture_tool(fake_ctx, {"op": "journal", "text": "Fixture note", "date": str(TODAY)})
+    (data_dir / "vault.db-wal").touch()
+    _, body = report(fake_ctx)
+    assert "Your notes: could not be read" in body
+    assert "Fixture note" not in body
+
+
+def test_a2_f10_breathing_keeps_oxygen_only_days(samples, fake_ctx):
+    for ago in range(7):
+        document(samples, "daily_spo2", TODAY - ago * DAY, spo2_percentage={"average": 95 + ago / 2},
+                 breathing_disturbance_index=20 + ago)
+    result, body = report(fake_ctx)
+    assert result["night_count"] == 7
+    assert f"| {TODAY} | 95 | 20 |  |" in body
+    assert {row["signal"] for row in result["contributors"]} == {"spo2_average", "breathing_disturbance_index"}
+
+
+def test_a2_f11_apple_only_window_uses_stored_local_day(samples, fake_ctx):
+    apple(samples, TODAY, "resting_heart_rate", 60, offset=540)
+    apple(samples, TODAY + DAY, "resting_heart_rate", 88, offset=540)
+    result = call(fake_ctx, "recovery", days=1)
+    assert [row["day"] for row in result["days"]] == [str(TODAY + DAY)]
+    row = contributor(result, "resting_heart_rate", "apple")
+    assert row["day"] == str(TODAY + DAY)
+
+
+def test_a2_f12_readiness_uses_its_own_latest_day(samples, fake_ctx):
+    nights(samples, 8, end=TODAY - DAY)
+    document(samples, "daily_readiness", TODAY, contributors={"resting_heart_rate": 91})
+    assert call(fake_ctx, "recovery")["readiness_contributors"] == {"resting_heart_rate": 91}
+
+
+def test_a2_f13_hidden_journal_notes_are_counted_once(vault, fake_ctx):
+    journal(vault, TODAY, "Hidden anxiety note.", "mental_health")
+    journal(vault, TODAY - DAY, "Another anxiety note.")
+    journal(vault, TODAY, "Visible note.")
+    journal(vault, TODAY - 30 * DAY, "Out of range anxiety note.")
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    result, body = report(fake_ctx)
+    assert result["withheld"] == 2
+    assert "Visible note." in body and "anxiety note" not in body
+
+
+def test_a2_nit_checkin_setting_is_declared_bool(fake_ctx):
+    manifest = (Path(__file__).resolve().parents[1] / "plugin.yaml").read_text(encoding="utf-8")
+    setting = re.search(r"^  checkin_signal:\n((?:^    .*\n)+)", manifest, re.M)
+    assert setting and "    type: bool" in setting[1].splitlines()
+    fake_ctx.config["checkin_signal"] = "true"
+    assert call(fake_ctx, "checkin") == {"enabled": False}

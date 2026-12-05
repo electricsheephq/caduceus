@@ -23,7 +23,7 @@ from pathlib import Path
 from .core import jobs, search as search_index, sources
 from .core.contracts import SourceKind
 from .core.db import open_samples, open_vault, write_txn
-from .core.paths import check_user_path, data_dir, reports_dir, vault_path
+from .core.paths import check_user_path, data_dir, reports_dir, samples_path, vault_path
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
                           hidden_sensitive, medication_category, text_visible, visible)
 from .health import oura_auth, oura_ext
@@ -128,7 +128,7 @@ def _withheld(count: int) -> dict:
     return {"withheld": count, "withheld_note": "hidden by your privacy settings"} if count else {}
 
 
-def _int(args: dict, key: str, default: int, low: int, high: int) -> int:
+def _int(args: dict, key: str, default: int, low: int, high: int, *, clamp_high=False) -> int:
     """A whole-number argument within its schema bounds, or a clear error (never an internal one)."""
     value = args.get(key)
     if value in (None, ""):
@@ -141,6 +141,8 @@ def _int(args: dict, key: str, default: int, low: int, high: int) -> int:
             raise ValueError
     except (TypeError, ValueError, OverflowError):
         raise ToolError(f"{key} must be a whole number") from None
+    if clamp_high:
+        number = min(number, high)
     if not low <= number <= high:
         raise ToolError(f"{key} must be between {low} and {high}")
     return number
@@ -880,16 +882,20 @@ def _signal_trend(ctx, args, policy):
         now = datetime.now(timezone.utc)
         with oura_ext.read_samples() as db:
             if op == "checkin":
-                return compute(db, now, _cfg(ctx, "checkin_signal") is True)
+                enabled = _cfg(ctx, "checkin_signal") is True
+                if enabled and db is None and samples_path().is_file():
+                    return {"flag": False, "reason": "data unavailable"}
+                return compute(db, now, enabled)
             if op == "strain":
                 return compute(db, now)
             if op == "sleep_timing":
                 return _lane(compute, db, now, _int(args, "days", 28, 1, 90), args.get("free_days"))
             if op == "recovery":
-                return compute(db, now, _int(args, "days", 28, 1, date.max.toordinal()))
+                return compute(db, now, _int(args, "days", 28, 1, 90, clamp_high=True), _preference(ctx)[0])
             days = _int(args, "days", 30, 1, 90)
-            with oura_ext.read_samples(vault_path()) as vault:
-                result, markdown = compute(db, vault, policy, now, days)
+            path = vault_path()
+            with oura_ext.read_samples(path) as vault:
+                result, markdown = compute(db, vault, policy, now, days, journal_unavailable=vault is None and path.is_file())
         fd, filename = tempfile.mkstemp(dir=reports_dir(), prefix="breathing-review-", suffix=".part")
         part = Path(filename)
         path = part.with_suffix(".md")

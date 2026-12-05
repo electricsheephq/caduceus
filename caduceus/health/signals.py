@@ -1,6 +1,7 @@
 """Computed wellness signals over read-only snapshots, with each source kept separate."""
 from bisect import bisect_right
-from datetime import date
+from collections import deque
+from datetime import date, datetime, timedelta
 import math
 import re
 from statistics import mean, median
@@ -33,6 +34,8 @@ _STRAIN = (("temperature_deviation", "temperature_deviation", "degC", "up"),
 _BREATHING = (("spo2_average", "SpO2 average", "%"),
               ("breathing_disturbance_index", "Breathing disturbance index", "index"),
               ("respiratory_rate", "Respiratory rate", "breaths/min"))
+_MAD_FLOOR = {"bpm": 1.0, "ln(ms)": 0.05, "degC": 0.1, "breaths/min": 0.25, "s": 600}
+_APPLE_PROVIDERS = "('apple','conduit','hae')"
 
 
 def _projection(*fields):
@@ -59,11 +62,6 @@ def _series(days, field, unit):
             if (value := _numeric(record.get(field), unit=unit)) is not None}
 
 
-def _prior(values, day, *, use_valid_days=False):
-    first = date.min if use_valid_days else _before(day, _BASELINE_DAYS)
-    return [value for label, value in values.items() if first <= label < day][-_BASELINE_DAYS:]
-
-
 def _score(signal, source, value, unit, prior, *, direction=None):
     result = {"signal": signal, "source": source, "value": value, "unit": unit,
               "baseline_median": None, "z": None, "direction": direction, "have": len(prior)}
@@ -73,7 +71,7 @@ def _score(signal, source, value, unit, prior, *, direction=None):
     mad = median(abs(point - center) for point in prior)
     result.update(baseline="full" if len(prior) >= _FULL else "provisional", baseline_median=center)
     if mad and value is not None:
-        z = (value - center) / (1.4826 * mad)
+        z = (value - center) / (1.4826 * max(mad, _MAD_FLOOR[unit]))
         if math.isfinite(z):
             result["z"] = z
     if direction is None and value is not None:
@@ -87,13 +85,21 @@ def _before(day, days):
 
 def _days(db, collection, first, last, *, projection="record_json"):
     rows = _documents(db, collection, first, last, projection)
-    return {date.fromisoformat(day): record for day, record in _winners(rows, nights=collection == "sleep").items()}
+    sleep = collection == "sleep"
+    winners = _winners(rows, nights=sleep)
+    return {date.fromisoformat(day): doc for day, doc in winners.items()
+            if not sleep or doc.get("type") == "long_sleep" or (oura._numeric(doc.get("total_sleep_duration")) or 0) >= 10800}
 
 
 def _local_day(db, now):
     utc_day = now.date()  # the operation supplies UTC
     candidates = [utc_day + delta * DAY for delta in (-1, 0, 1)]
-    index = bisect_right(day_boundaries(db, candidates), timestamp_us(now)) - 1
+    rows = read_rows(db, f"SELECT tz_offset_min FROM sample WHERE provider IN {_APPLE_PROVIDERS} "
+                     "AND typeof(tz_offset_min)='integer' AND tz_offset_min BETWEEN -720 AND 840 "
+                     "AND julianday(start_utc)<=julianday(?) ORDER BY start_utc DESC,id DESC LIMIT 1", (now.isoformat(),))
+    offset_minutes, = next(iter(rows), (0,))
+    bounds = day_boundaries(db, candidates, fallback_offset_us=offset_minutes * 60_000_000)
+    index = bisect_right(bounds, timestamp_us(now)) - 1
     return candidates[max(0, index)]
 
 
@@ -104,6 +110,10 @@ def _clock_minutes(moment):
 def _clock_vector(minutes):
     return (mean(math.cos(point * _ANGLERATE) for point in minutes),
             mean(math.sin(point * _ANGLERATE) for point in minutes))
+
+
+def _clock_delta(minutes):
+    return (minutes + 720) % 1440 - 720
 
 
 def _circular_sd(minutes):
@@ -124,7 +134,7 @@ def _midpoint_difference(midpoints, free_days):
     if min(math.hypot(*a), math.hypot(*b)) <= 1e-12:
         return {"status": "unavailable", "reason": "no mean midpoint on the clock"}
     delta = (math.atan2(a[1], a[0]) - math.atan2(b[1], b[0])) / _ANGLERATE
-    signed = (delta + 720) % 1440 - 720
+    signed = _clock_delta(delta)
     return {"signed_minutes": signed, "absolute_minutes": abs(signed),
             "free_nights": len(free), "work_nights": len(work)}
 
@@ -153,13 +163,15 @@ def sleep_timing(db, now, days, free_days):
         end = oura._localized(doc, ("bedtime_end",))
         if start is None or end is None or not start < end <= now:
             continue
-        midpoint = start + (end - start) / 2
-        moments = {"onset": start, "offset": end, "midpoint": midpoint}
+        onset, offset = _clock_minutes(start), _clock_minutes(end)
+        midpoint = (onset + _clock_delta(offset - onset) / 2) % 1440
+        midpoint_clock = (datetime.min + timedelta(minutes=midpoint)).time()
         rows.append({"day": day.isoformat(), "source": "oura",
-                     **{name: moment.time().isoformat() for name, moment in moments.items()}})
-        for name, moment in moments.items():
-            times[name].append(_clock_minutes(moment))
-        midpoints[day] = _clock_minutes(midpoint)
+                     "onset": start.time().isoformat(), "offset": end.time().isoformat(),
+                     "midpoint": midpoint_clock.isoformat()})
+        for name, minutes in (("onset", onset), ("offset", offset), ("midpoint", midpoint)):
+            times[name].append(minutes)
+        midpoints[day] = midpoint
     count = len(rows)
     sd = {key: _circular_sd(values) for key, values in times.items()} if count >= _MINIMUM else _insufficient(count)
     contributors = ([{"signal": name, "source": "oura", "value": value, "unit": "min",
@@ -173,13 +185,13 @@ def sleep_timing(db, now, days, free_days):
     return result
 
 
-def _apple_series(db, end):
+def _apple_series(db, end, preference):
     # Read the raw samples: daily_rollup may have selected an Oura provider instead.
     metrics = {trends.type_id(metric): (metric, trends.METRICS[metric][1]) for _, metric, _ in _APPLE_RECOVERY}
     units = [field for kind, (_, unit) in metrics.items() for field in (kind, unit)]
     rows = read_rows(db, "SELECT type,local_day,provider,avg(value) FROM sample WHERE local_day<=? "
                      "AND (type,unit) IN ((?,?),(?,?)) "
-                     "AND provider IN ('apple','conduit','hae') AND value>0 AND value<1e999 "
+                     f"AND provider IN {_APPLE_PROVIDERS} AND value>0 AND value<1e999 "
                      "GROUP BY type,local_day,provider ORDER BY local_day", (str(end), *units))
     selected = {metric: {} for _, metric, _ in _APPLE_RECOVERY}
     for kind, label, provider, value in rows:
@@ -187,7 +199,7 @@ def _apple_series(db, end):
         if day is None or oura._numeric(value) is None:
             continue
         metric, _ = metrics[kind]
-        priority = trends.DEFAULT_PREFERENCE[metric].index(provider)
+        priority = preference[metric].index(provider)
         current = selected[metric].get(day)
         if current is None or priority < current[0]:
             selected[metric][day] = (priority, value)
@@ -195,52 +207,64 @@ def _apple_series(db, end):
             for _, metric, unit in _APPLE_RECOVERY}
 
 
-def _recovery_score(signal, source, unit, values, day):
-    first = _before(day, 6)
-    recent = [value for label, value in values.items() if first <= label <= day]
-    prior = _prior(values, day, use_valid_days=source == "apple")
-    return _score(signal, source, mean(recent) if recent else None, unit, prior)
+def _recovery_scores(signal, source, unit, values, first):
+    recent = deque()
+    prior = deque(maxlen=_BASELINE_DAYS)
+    for day, value in values.items():
+        week_start = _before(day, 6)
+        while recent and recent[0][0] < week_start:
+            prior.append(recent.popleft())
+        if source == "oura":
+            baseline_start = _before(week_start, _BASELINE_DAYS)
+            while prior and prior[0][0] < baseline_start:
+                prior.popleft()
+        recent.append((day, value))
+        if day >= first:
+            yield day, _score(signal, source, mean(point for _, point in recent), unit, [point for _, point in prior])
 
 
-def recovery(db, now, days):
+def recovery(db, now, days, preference):
     today = _local_day(db, now)
     first = _before(today, days - 1)
-    nights = _days(db, "sleep", _before(first, _BASELINE_DAYS), today, projection=_SLEEP_FIELDS)
-    apple = _apple_series(db, today)
+    nights = _days(db, "sleep", _before(first, _BASELINE_DAYS + 6), today, projection=_SLEEP_FIELDS)
+    apple = _apple_series(db, today, preference)
     series = [(signal, "oura", unit, _series(nights, field, unit)) for signal, field, unit in _OURA_RECOVERY]
     series.extend((signal, "apple", unit, apple[metric]) for signal, metric, unit in _APPLE_RECOVERY)
     points, latest = {}, []
     for signal, source, unit, values in series:
-        scores = []
-        for day in values:
-            if day >= first:
-                score = _recovery_score(signal, source, unit, values, day)
-                scores.append({"day": day.isoformat(), **score})
-                points.setdefault(day, []).append(score)
-        latest.append(scores[-1] if scores else _score(signal, source, None, unit, []))
-    last_night = max((day for day in nights if day >= first), default=None)
-    readiness = (_days(db, "daily_readiness", last_night, last_night).get(last_night, {})
-                 if last_night is not None else {})
+        last_score = _score(signal, source, None, unit, [])
+        for day, score in _recovery_scores(signal, source, unit, values, first):
+            last_score = {"day": day.isoformat(), **score}
+            points.setdefault(day, []).append(score)
+        latest.append(last_score)
+    readiness = _days(db, "daily_readiness", first, today)
+    raw = readiness[next(reversed(readiness))].get("contributors", {}) if readiness else {}
+    numeric = {key: value for key, value in raw.items() if type(value) is int
+               or (type(value) is float and math.isfinite(value))} if isinstance(raw, dict) else {}
+    withheld = len(raw) - len(numeric) if isinstance(raw, dict) else 1
     return {"contributors": latest, "days": [{"day": day.isoformat(), "contributors": points[day]} for day in sorted(points)],
-            "readiness_contributors": readiness.get("contributors", {}),
-            "note": "Each value averages the available readings over seven days and uses its own source baseline."}
+            "readiness_contributors": numeric,
+            "note": "Each value averages the available readings over seven days and uses its own source baseline.",
+            **({"withheld": withheld} if withheld else {})}
 
 
 def _finalized_night(db, now):
-    # The upper day can be ahead of UTC. Look for actual end instants, not a local date alone.
+    # Local labels can run backward across time zones. Compare the aware end instants.
     nights = _days(db, "sleep", date.min, now.date() + DAY, projection=_SLEEP_FIELDS)
-    for day in reversed(nights):
-        ended = oura._localized(nights[day], ("bedtime_end",))
-        if ended is not None and ended <= now:
-            return day, ended, nights
-    return None, None, nights
+    ends = {day: ended for day, doc in nights.items()
+            if (ended := oura._localized(doc, ("bedtime_end",))) is not None}
+    latest = max((day for day, ended in ends.items() if ended <= now), key=ends.get, default=None)
+    return latest, ends, nights
 
 
-def _strain_night(nights, readiness, day):
+def _strain_night(nights, readiness, ends, day):
+    first = _before(day, _BASELINE_DAYS)
+    prior_days = {label for label in nights if first <= label < day and (label not in ends or ends[label] < ends[day])}
     rows = []
     for signal, field, unit, direction in _STRAIN:
         values = _series(readiness if field == "temperature_deviation" else nights, field, unit)
-        row = _score(signal, "oura", values.get(day), unit, _prior(values, day), direction=direction)
+        prior = [value for label, value in values.items() if label in prior_days]
+        row = _score(signal, "oura", values.get(day), unit, prior, direction=direction)
         z = row["z"]
         row["beyond"] = bool(row.get("baseline") == "full" and z is not None
                              and (z > 2 if direction == "up" else z < -2))
@@ -248,24 +272,28 @@ def _strain_night(nights, readiness, day):
     return rows
 
 
-def _strain(db, day, nights, now):
-    previous = _before(day, 1)
-    first = _before(previous, _BASELINE_DAYS)
-    nights = {key: doc for key, doc in nights.items() if first <= key <= day}
-    readiness = {key: doc for key, doc in _days(db, "daily_readiness", first, day).items() if key in nights}
-    current = _strain_night(nights, readiness, day)
-    previous_end = oura._localized(nights.get(previous, {}), ("bedtime_end",))
-    prior = _strain_night(nights, readiness, previous) if previous < day and previous_end and previous_end <= now else []
+def _strain(db, day, nights, ends):
+    start = oura._localized(nights[day], ("bedtime_start",))
+    earliest_end = ends[day] - timedelta(hours=36)
+    previous = max((label for label, end in ends.items()
+                    if start is not None and earliest_end <= end < min(start, ends[day])), key=ends.get, default=None)
+    first = _before(min(day, previous or day), _BASELINE_DAYS)
+    last = max(day, previous or day)
+    nights = {key: doc for key, doc in nights.items() if first <= key <= last}
+    readiness = {key: doc for key, doc in _days(db, "daily_readiness", first, last).items() if key in nights}
+    current = _strain_night(nights, readiness, ends, day)
+    prior = _strain_night(nights, readiness, ends, previous) if previous is not None else []
     unusual = sum(row["beyond"] for row in current) >= 2 and sum(row["beyond"] for row in prior) >= 2
     return {"night": day.isoformat(), "unusual": unusual, "contributors": current,
-            "previous": {"night": previous.isoformat(), "contributors": prior}, "note": _CONFOUNDERS}
+            "previous": {"night": previous.isoformat(), "contributors": prior} if previous is not None else None,
+            "note": _CONFOUNDERS}
 
 
 def strain(db, now):
-    day, _, nights = _finalized_night(db, now)
+    day, ends, nights = _finalized_night(db, now)
     if day is None:
         return {**_insufficient(0), "unusual": False, "contributors": [], "note": _CONFOUNDERS}
-    return _strain(db, day, nights, now)
+    return _strain(db, day, nights, ends)
 
 
 def _stress_context(db, day):
@@ -277,11 +305,11 @@ def _stress_context(db, day):
 def checkin(db, now, enabled):
     if not enabled:
         return {"enabled": False}
-    day, ended, nights = _finalized_night(db, now)
-    if ended is None or now - ended > DAY:
+    day, ends, nights = _finalized_night(db, now)
+    if day is None or now - ends[day] > DAY:
         return {"flag": False, "reason": "no fresh night"}
-    result = _strain(db, day, nights, now)
-    return {"flag": result["unusual"], "night": day.isoformat(), "observed_at": ended.isoformat(),
+    result = _strain(db, day, nights, ends)
+    return {"flag": result["unusual"], "night": day.isoformat(), "observed_at": ends[day].isoformat(),
             "contributors": result["contributors"], "context": _stress_context(db, day), "note": _CONFOUNDERS,
             **({"ask": _ASK} if result["unusual"] else {})}
 
@@ -289,14 +317,18 @@ def checkin(db, now, enabled):
 def _quoted_journal(vault, first, last, policy):
     rows = read_rows(vault, "SELECT substr(ts,1,10),text,category FROM journal "
                      "WHERE substr(ts,1,10) BETWEEN ? AND ? ORDER BY ts,id", (str(first), str(last)))
+    quoted, withheld = [], 0
     for day, text, category in rows:
         if visible(policy, category, kind="journal") and text_visible(policy, text):
             # Keep user text literal in Markdown, including backticks, HTML and line breaks.
             fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
-            yield f"\n{day}\n\n{fence}\n{text}\n{fence}"
+            quoted.append(f"\n{day}\n\n{fence}\n{text}\n{fence}")
+        else:
+            withheld += 1
+    return quoted, withheld
 
 
-def breathing_review(db, vault, policy, now, days):
+def breathing_review(db, vault, policy, now, days, *, journal_unavailable=False):
     today = _local_day(db, now)
     first = _before(today, days - 1)
     nights = _days(db, "sleep", first, today, projection=_SLEEP_FIELDS)
@@ -306,7 +338,8 @@ def breathing_review(db, vault, policy, now, days):
              "| Night | SpO2 average (%) | Breathing disturbance index | Respiratory rate (breaths/min) |",
              "| --- | --- | --- | --- |"]
     count = 0
-    for day, doc in nights.items():
+    for day in sorted(nights.keys() | spo2.keys()):
+        doc = nights.get(day, {})
         oxygen = spo2.get(day, {})
         percent = oxygen.get("spo2_percentage")
         raw = (percent.get("average") if isinstance(percent, dict) else None,
@@ -317,6 +350,8 @@ def breathing_review(db, vault, policy, now, days):
         label = day.isoformat()
         count += 1
         cells = [f"{value:g}" if value is not None else "—" for value in values]
+        if day not in nights:
+            cells[2] = ""
         lines.append("| " + " | ".join([label, *cells]) + " |")
         for (signal, _, _), value in zip(_BREATHING, values):
             if value is not None:
@@ -333,7 +368,12 @@ def breathing_review(db, vault, policy, now, days):
         contributors.append({"signal": signal, "source": "oura", "value": slope, "unit": f"{unit}/day",
                              "baseline_median": None, "z": None,
                              "direction": "up" if slope > 0 else "down" if slope < 0 else "steady"})
-    lines.extend(["", "## Your notes", *list(_quoted_journal(vault, first, today, policy)), ""])
     result = {"night_count": count, "contributors": contributors,
               "note": "The breathing review was written on this machine."}
+    if journal_unavailable:
+        lines.extend(["", "## Your notes: could not be read", ""])
+    else:
+        quoted, withheld = _quoted_journal(vault, first, today, policy)
+        result["withheld"] = withheld
+        lines.extend(["", "## Your notes", *quoted, ""])
     return result, "\n".join(lines)

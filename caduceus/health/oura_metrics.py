@@ -123,7 +123,7 @@ def _winners(rows, *, nights):
     return winners
 
 
-def day_boundaries(db, days):
+def day_boundaries(db, days, *, fallback_offset_us=0):
     projection = "json_object(" + ",".join(
         f"'{field}',json_extract(record_json,'$.{field}')" for field in
         ("type", "bedtime_start", "bedtime_end", "total_sleep_duration", "time_in_bed")) + ")"
@@ -136,7 +136,7 @@ def day_boundaries(db, days):
     known = list(offsets)
 
     def midnight(day):
-        offset = offsets[known[max(0, bisect_right(known, day) - 1)]] if known else 0
+        offset = offsets[known[max(0, bisect_right(known, day) - 1)]] if known else fallback_offset_us
         return (day - EPOCH.date()).days * _DAY_US - offset
 
     return [max(midnight(day), midnight(day - DAY)) if day > date.min else midnight(day) for day in days]

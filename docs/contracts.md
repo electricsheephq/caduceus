@@ -325,23 +325,29 @@ before storage. Collection pages omit interval arrays and cap the response at 32
 0.6.0 copy can still run through the normal readiness path on first use. Signal calculations store no scores.
 Each contributor names the signal, source, value, unit, baseline median, z and direction when available.
 
-- `sleep_timing` lists local onset, end and midpoint for the requested nights and reports their circular
+- `sleep_timing` lists local onset, end and their shorter-arc clock midpoint, and reports their circular
   standard deviations after seven valid nights. `free_days` compares circular mean midpoints with at least
   two nights in each group. SRI requires five complete 24-hour day-pairs, which Oura's night data cannot supply.
-- `recovery` compares a trailing seven-day mean with prior daily values from each source. Oura nightly
+- `recovery` compares a trailing seven-day mean with daily values before that week. Requests are capped at 90 days. Oura nightly
   ln(rMSSD), lowest heart rate and duration stay separate from Apple daily ln(SDNN) and resting heart rate.
-  The latest Oura readiness contributors in the window pass through unchanged.
-- `strain` describes the latest finalized night and the preceding calendar night. Both need at least two
+  Apple uses stored local dates and the configured provider ranking. The latest Oura readiness day in the
+  window supplies numeric contributors independently of sleep availability. Other values are withheld and counted.
+- `strain` selects the latest finalized night by its end instant and the latest night ending before it starts
+  and within 36 hours of its end. Both need at least two
   full-tier signals beyond z = 2 in their adverse direction before `unusual` can be true.
-- `breathing_review` writes one local Markdown file with nightly Oura oxygen and breathing readings. Each
-  trend needs seven valid readings. Policy-visible journal text appears verbatim under **Your notes**.
+- `breathing_review` writes one local Markdown file with nightly Oura oxygen and breathing readings, including
+  oxygen-only days. Each trend needs seven valid readings. Policy-visible journal text appears verbatim under
+  **Your notes**. Hidden notes are counted and an unreadable journal is identified in the report.
 - `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
   ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
+  If the samples file exists but cannot be read, check-in reports that data is unavailable.
 
-Robust z uses the median and 1.4826 times the median absolute deviation of the preceding 28 days, excluding
-the scored day. Apple can use the latest 28 valid days even when older. Seven to thirteen prior values give
+The winning sleep period qualifies as a night when it is marked `long_sleep` or contains at least three hours
+of sleep. Robust z uses the median and 1.4826 times the median absolute deviation (MAD) of the preceding 28
+days, ending before the scored day for strain and before the scored week for recovery. Apple can use the
+latest 28 valid days even when older. Seven to thirteen prior values give
 the provisional tier, fourteen or more give the full tier, and fewer than seven give `not_enough_data`.
-Zero MAD leaves z unscored. Generated text uses descriptive terms and excludes SPEC-080's closed list,
+Positive MAD uses a signal-specific floor. Zero MAD leaves z unscored. Generated text excludes SPEC-080's closed list,
 apart from the fixed breathing disclaimer. Quoted journal text is exempt and remains subject to privacy.
 
 **Trend results:**

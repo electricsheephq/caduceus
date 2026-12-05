@@ -100,7 +100,7 @@ TOOLS = (
             "after_days": {"type": "integer", "minimum": 1, "maximum": 730},
             "days": {"type": "integer", "minimum": 1, "description": "Window for sleep_timing, recovery or breathing_review. "
                      "Defaults to 28 for sleep_timing and recovery and 30 for breathing_review. "
-                     "Sleep timing and breathing review allow up to 90 days."},
+                     "Sleep timing and breathing review allow up to 90 days. Recovery caps the window at 90 days."},
             "free_days": {"type": "array", "items": {"type": "string"},
                           "description": "Weekday names to treat as free days in sleep_timing, e.g. Saturday and Sunday."},
         }, required=["op"]),
