@@ -85,6 +85,11 @@ config_schema:
     default: []
     label: "Trend source preference"
     description: "One ranking per metric, for example steps:conduit,apple,hae. Caduceus uses the highest-ranked provider with data each day."
+  checkin_signal:
+    type: bool
+    default: false
+    label: "Retrospective check-in signal"
+    description: "Allow op=checkin to flag a change in your recent Oura readings and offer a check-in question. You can turn it off at any time."
   privacy_level:
     type: str
     default: "open"
