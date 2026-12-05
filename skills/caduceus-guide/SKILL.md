@@ -65,8 +65,8 @@ take to a clinician. Relay its limits and leave quoted notes in the file. Descri
 diagnosing or inferring causes. A provisional baseline is for trends only.
 
 `op=checkin` is opt-in. The Travel Steward's morning hello reads it once after syncing Oura. Use `night`
-as the deduplication key and relay the exact `ask` only on a fresh flagged night. The setting can be turned
-off at any time.
+as the deduplication key and relay the exact `ask` only on a fresh flagged night. A result without
+`flag: true`, including `status: unavailable`, is no flag. The setting can be turned off at any time.
 
 ## Which tool for what
 

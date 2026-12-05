@@ -327,7 +327,9 @@ Each contributor names the signal, source, value, unit, baseline median, z and d
 All five ops return `status: unavailable` when the samples file exists but cannot be read.
 
 - `sleep_timing` lists local onset, end and the clock midpoint of the recorded interval, accounting for an
-  offset change between onset and end. It reports their circular
+  offset change between onset and end. On a night the clock changes, the midpoint is the halfway point
+  between the two clock readings. It can differ from the local time at the halfway instant by half the change,
+  and on a spring-forward night it can name a time the clock skipped. It reports their circular
   standard deviations after seven valid nights. `free_days` compares circular mean midpoints with at least
   two nights in each group. SRI requires five complete 24-hour day-pairs, which Oura's night data cannot supply.
 - `recovery` compares a trailing seven-day mean with daily values before that week. Requests are capped at 90 days. Oura nightly

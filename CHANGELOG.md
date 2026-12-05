@@ -2,6 +2,30 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.8.0 — 2026-12-05
+
+**Computed signals from your Oura and Apple Health data, and an opt-in check-in flag.** Five new `caduceus_trend` ops work out signals when you ask, from records Caduceus already stores. Nothing new is synced, no new permission is needed, and no score is stored. The four tools are unchanged.
+
+- **`op=sleep_timing`:** your sleep onset, end and midpoint, and how much they vary from night to night (after 7 nights). With work and free days labelled, it compares their midpoints. The Sleep Regularity Index needs full 24-hour sleep and wake data, which Oura's night records do not give, so it says so instead of guessing.
+- **`op=recovery`:** your last 7 days against your own earlier baseline. Oura's nightly HRV (rMSSD), lowest heart rate and sleep duration stay separate from Apple's HRV (SDNN) and resting heart rate; they are never blended or converted. Oura's own readiness contributors are shown as numbers under Oura's documented names; anything else is withheld and counted.
+- **`op=strain`:** temperature deviation, night-time heart rate, HRV and breathing rate, each compared with your own last 28 nights. It reports `unusual` only when 2 or more signals are well outside your usual range (beyond 2 robust deviations) on 2 consecutive nights. It lists what changed and common causes such as alcohol, travel, poor sleep or heat. It never names an illness.
+- **`op=breathing_review`:** writes a report file for a clinician: nightly blood-oxygen average, Oura's breathing disturbance index and breathing-rate trend, with any symptoms you noted in your journal. It states plainly that this is not an apnea test.
+- **`op=checkin`:** off by default; turn it on with the `checkin_signal` setting. After a night that ended within the last 24 hours, it uses the strain rule and returns a flag with the night it describes, the contributors and a gentle question rather than a conclusion. It only reads: the caller shows it at most once per night.
+
+**How the signals are worked out:**
+- Each signal is compared with your own baseline: the median and spread of the previous 28 days, with the day being scored left out. HRV is compared on a log scale.
+- **Coverage first.** With fewer than 7 earlier values the answer is "not enough data yet", never a zero. 7 to 13 values give a trend marked "provisional", which never raises a flag. 14 or more give the full result.
+- Signals with a long Apple history use the latest 28 valid days straight away.
+- Oura's stress and recovery durations are shown in minutes.
+- If the samples file cannot be read, every op says `unavailable` instead of showing empty results.
+
+**Privacy:** under a policy that hides wellness, every new op returns only a withheld count. Hidden journal notes are counted, not shown.
+
+**Upgrading:** nothing to do. 0.7.0's storage and syncing are unchanged, and no table is added or altered.
+
+**Known limits:**
+- **Sleep midpoint on a clock-change night:** the midpoint is the halfway point between the bedtime and wake-time clock readings. On a night the clock changes, it can be up to 30 minutes from the local time at the halfway instant, and on a spring-forward night it can name a time the clock skipped. It affects only `op=sleep_timing`, never a flag.
+
 ## 0.7.0 — 2026-12-05
 
 **Every Oura data point, with syncing that is never worse than 0.5.1.** 0.7.0 reads every Oura collection and field that 0.6.0 reads: 64 metrics, tags, sessions, workouts, heart-rate and ring-battery series, and the raw-record reader. 0.6.0 is a pre-release, and the 0.6.1 and 0.6.2 candidates were never released.
