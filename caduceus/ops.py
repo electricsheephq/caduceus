@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import ExitStack, closing
@@ -22,7 +23,7 @@ from pathlib import Path
 from .core import jobs, search as search_index, sources
 from .core.contracts import SourceKind
 from .core.db import open_samples, open_vault, write_txn
-from .core.paths import check_user_path, data_dir, reports_dir
+from .core.paths import check_user_path, data_dir, reports_dir, vault_path
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
                           hidden_sensitive, medication_category, text_visible, visible)
 from .health import oura_auth, oura_ext
@@ -30,7 +31,8 @@ from .health import oura_metrics, oura_views
 from .tools import MEDICATION_RULE, ToolError
 
 _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90,
-                    "conduit_backfill_days": 365, "sync_sources": ["auto"], "source_preference": []}
+                    "conduit_backfill_days": 365, "sync_sources": ["auto"], "source_preference": [],
+                    "checkin_signal": False}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
@@ -78,8 +80,9 @@ def _preference(ctx):
 class _Store:
     """Opens the vault (and samples on demand) for one tool call and closes them after."""
 
-    def __init__(self):
+    def __init__(self, *, include_vault=True):
         self._stack = ExitStack()
+        self._include_vault = include_vault
         self.vault = None
         self._samples = None
 
@@ -92,7 +95,8 @@ class _Store:
     def __enter__(self):
         try:
             self._stack.enter_context(jobs.preparing())
-            self.vault = self._stack.enter_context(closing(open_vault()))
+            if self._include_vault:
+                self.vault = self._stack.enter_context(closing(open_vault()))
         except BaseException:
             self._stack.close()
             raise
@@ -625,7 +629,8 @@ def _genome_summary(store, policy) -> dict:
 
 # ---------------------------------------------------------------- caduceus_trend
 
-_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores", "tags", "oura")
+_SIGNAL_OPS = ("sleep_timing", "recovery", "strain", "breathing_review", "checkin")
+_TREND_OPS = ("metrics", "series", "compare", "labs", "check", "scores", "tags", "oura", *_SIGNAL_OPS)
 
 
 def canonical_drug(text) -> str | None:
@@ -731,6 +736,10 @@ def trend_tool(ctx, args: dict) -> dict:
     if op not in _TREND_OPS:
         raise ToolError("op must be one of " + ", ".join(_TREND_OPS))
     policy = policy_for(ctx)
+    if op in _SIGNAL_OPS:
+        if not allowed(policy, Category.WELLNESS):
+            return _withheld(1)
+        return _signal_trend(ctx, args, policy)
     with _Store() as store:
         if op == "labs":
             lab = str(args.get("lab") or "").strip()
@@ -861,6 +870,36 @@ def _oura_samples_ready(store, ctx, metric=None):
     if metric and rollups:
         return _refresh_rollups(store, ctx)
     return None
+
+
+def _signal_trend(ctx, args, policy):
+    op = args["op"]
+    compute = _need("health.signals", op)
+    with _Store(include_vault=False) as store:
+        _oura_samples_ready(store, ctx)
+        now = datetime.now(timezone.utc)
+        with oura_ext.read_samples() as db:
+            if op == "checkin":
+                return compute(db, now, _cfg(ctx, "checkin_signal") is True)
+            if op == "strain":
+                return compute(db, now)
+            if op == "sleep_timing":
+                return _lane(compute, db, now, _int(args, "days", 28, 1, 90), args.get("free_days"))
+            if op == "recovery":
+                return compute(db, now, _int(args, "days", 28, 1, date.max.toordinal()))
+            days = _int(args, "days", 30, 1, 90)
+            with oura_ext.read_samples(vault_path()) as vault:
+                result, markdown = compute(db, vault, policy, now, days)
+        fd, filename = tempfile.mkstemp(dir=reports_dir(), prefix="breathing-review-", suffix=".part")
+        part = Path(filename)
+        path = part.with_suffix(".md")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(markdown)
+            os.replace(part, path)
+        finally:
+            part.unlink(missing_ok=True)
+        return {**result, **_file_url(path)}
 
 
 def _oura_trend(store, ctx, policy, args):
