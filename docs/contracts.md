@@ -324,7 +324,8 @@ before storage. Collection pages omit interval arrays and cap the response at 32
 `caduceus_trend` checks wellness visibility before reading the existing samples snapshot. The existing
 0.6.0 copy can still run through the normal readiness path on first use. Signal calculations store no scores.
 Each contributor names the signal, source, value, unit, baseline median, z and direction when available.
-All five ops return `status: unavailable` when the samples file exists but cannot be read.
+All five ops return `status: unavailable` when the samples file exists but cannot be opened, or while a write
+is between its two sidecar files. A damaged database file gives the tool's error instead (#86).
 
 - `sleep_timing` lists local onset, end and the clock midpoint of the recorded interval, accounting for an
   offset change between onset and end. On a night the clock changes, the midpoint is the halfway point
@@ -343,7 +344,8 @@ All five ops return `status: unavailable` when the samples file exists but canno
   full-tier signals beyond z = 2 in their adverse direction before `unusual` can be true.
 - `breathing_review` writes one local Markdown file with nightly Oura oxygen and breathing readings, including
   oxygen-only days. Each trend needs seven valid readings. Policy-visible journal text appears verbatim under
-  **Your notes**. Hidden notes are counted and an unreadable journal is identified in the report.
+  **Your notes**. Hidden notes are counted. A journal that cannot be opened is identified in the report; a damaged
+  journal database gives the tool's error and no report (#86).
 - `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
   ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
 

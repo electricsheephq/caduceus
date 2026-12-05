@@ -17,7 +17,7 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 - **Coverage first.** With fewer than 7 earlier values the answer is "not enough data yet", never a zero. 7 to 13 values give a trend marked "provisional", which never raises a flag. 14 or more give the full result.
 - Signals with a long Apple history use the latest 28 valid days straight away.
 - Oura's stress and recovery durations are shown in minutes.
-- If the samples file cannot be read, every op says `unavailable` instead of showing empty results.
+- If the samples file exists but cannot be opened, every op says `unavailable` instead of showing empty results. A damaged database file gives an error instead (#86).
 
 **Privacy:** under a policy that hides wellness, every new op returns only a withheld count. Hidden journal notes are counted, not shown.
 
