@@ -1,14 +1,15 @@
 # Roadmap
 
-Updated 2026-11-30, after 0.5.0.
+Updated 2026-12-05, after 0.7.0.
 
-**Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request.
+**Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, and 0.7.0 added every Oura data point on 0.5.1's unchanged sync.
 
 The work is grouped into Now, Next and Later. Only Now and Next count toward progress. Later items have no release date, and a version number is set only when a release is cut. The [CHANGELOG](CHANGELOG.md) lists what shipped. The [VISION](VISION.md) gives the goal and the non-goals.
 
-## Now: 0.5.x follow-ups
+## Now: 0.7.x follow-ups
 
-- [ ] **First live Oura connection:** 0.5.0 is a pre-release until one real Oura login and sync pass. It becomes the latest release after that.
+- [ ] **Remove events deleted in Oura, safely (#78, stage 2):** only after a live check shows how Oura reports a deleted event. Until then, sync never deletes, and `/caduceus erase` removes stored records.
+- [ ] **0.7.0 review follow-ups (#79):** each one has a revisit trigger.
 - [ ] **Oura permission approved later (#70):** read the skipped days once when a permission is approved later.
 
 ## Next (paused): reports from PDFs and photos
@@ -39,3 +40,5 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.3:** the Health Auto Export sync, gene views with every relevant marker, and the first guided-session skill.
 - **0.4:** lab and vital series with reference ranges, clinical reports and documents, remembered consent, phenotype notes, specialty briefs, and the first guided session agenda. 0.4.1 and 0.4.2 fixed privacy gaps in report text.
 - **0.5:** Conduit and Oura Ring as health sources, one count per day when sources overlap, word checks on every field (#50), and no duplicate condition after a category conflict (#39).
+- **0.6:** a pre-release that read every Oura collection. 0.7 replaced it.
+- **0.7:** every Oura data point: 64 metrics, tags, sessions, workouts, heart-rate and ring-battery series, and the raw-record reader. It keeps 0.5.1's Oura sync byte for byte, stores the added data in new tables, keeps one Oura account per vault, and never deletes during sync.
