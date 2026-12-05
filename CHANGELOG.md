@@ -26,6 +26,7 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 - Day totals come from stored records.
 - Legacy score details follow 0.5.1 exactly, without 0.6.0's text filter.
 - With two `sleep_time` records on one day, the one Oura changed most recently is used.
+- Oura score requests take their dates from `from` and `to` only, as 0.5.1 does. 0.6.0 also accepted `start` and `end`.
 
 **Upgrading:**
 - **From 0.5.1:** run `/caduceus oura connect` once to approve the added Oura permissions. Until then, syncs work as in 0.5.1. The new tables are additive, and 0.5.1 still opens a 0.7.0 vault.
