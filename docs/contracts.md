@@ -319,6 +319,44 @@ Tags, workouts and sessions
 with hidden text are withheld as a whole. Tag comparisons use visible events only. Personal email is removed
 before storage. Collection pages omit interval arrays and cap the response at 32 KiB.
 
+### Computed wellness signals (`health/signals.py`)
+
+`caduceus_trend` checks wellness visibility before reading the existing samples snapshot. The existing
+0.6.0 copy can still run through the normal readiness path on first use. Signal calculations store no scores.
+Each contributor names the signal, source, value, unit, baseline median, z and direction when available.
+All five ops return `status: unavailable` when the samples file exists but cannot be opened, or while a write
+is between its two sidecar files. A damaged database file gives the tool's error instead (#86).
+
+- `sleep_timing` lists local onset, end and the clock midpoint of the recorded interval, accounting for an
+  offset change between onset and end. On a night the clock changes, the midpoint is the halfway point
+  between the two clock readings. It can differ from the local time at the halfway instant by half the change,
+  and on a spring-forward night it can name a time the clock skipped. It reports their circular
+  standard deviations after seven valid nights. `free_days` compares circular mean midpoints with at least
+  two nights in each group. SRI requires five complete 24-hour day-pairs, which Oura's night data cannot supply.
+- `recovery` compares a trailing seven-day mean with daily values before that week. Requests are capped at 90 days. Oura nightly
+  ln(rMSSD), lowest heart rate and duration stay separate from Apple daily ln(SDNN) and resting heart rate.
+  Apple uses stored local dates and the configured provider ranking. Without an Oura offset, the local day
+  uses the offset of the most recently stored Apple sample, including Conduit and HAE samples. The latest
+  Oura readiness day supplies numeric contributors under documented Oura keys. Other entries are withheld
+  and counted, and a missing contributors object has no effect on the count.
+- `strain` selects the latest finalized night by its end instant and the latest night ending before it starts
+  and within 36 hours of its end. Both need at least two
+  full-tier signals beyond z = 2 in their adverse direction before `unusual` can be true.
+- `breathing_review` writes one local Markdown file with nightly Oura oxygen and breathing readings, including
+  oxygen-only days. Each trend needs seven valid readings. Policy-visible journal text appears verbatim under
+  **Your notes**. Hidden notes are counted. A journal that cannot be opened is identified in the report; a damaged
+  journal database gives the tool's error and no report (#86).
+- `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
+  ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
+
+The winning sleep period qualifies as a night when it is marked `long_sleep` or contains at least three hours
+of sleep. Robust z uses the median and 1.4826 times the median absolute deviation (MAD) of the preceding 28
+days, ending before the scored day for strain and before the scored week for recovery. Apple can use the
+latest 28 valid days even when older. Seven to thirteen prior values give
+the provisional tier, fourteen or more give the full tier, and fewer than seven give `not_enough_data`.
+Positive MAD uses a signal-specific floor. Zero MAD leaves z unscored. Generated text excludes SPEC-080's closed list,
+apart from the fixed breathing disclaimer. Quoted journal text is exempt and remains subject to privacy.
+
 **Trend results:**
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.

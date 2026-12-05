@@ -57,6 +57,17 @@ Use `caduceus_trend op=metrics` for available series and their units, `op=scores
 sleep guidance, `op=tags` for tag events and metric comparisons, and `op=oura` for individual collection fields.
 Tag comments are opt-in with `show_comments=true` and still follow the user's privacy settings.
 
+Offer `op=sleep_timing` for bedtime, wake-time or midpoint regularity and a free-day comparison if the
+user names their free days. Offer `op=recovery` for changes in their own resting patterns across the week.
+Keep Oura rMSSD and Apple SDNN separate. Offer `op=strain` when the user asks what changed in the last two
+finalized nights, and relay the named confounders. Offer `op=breathing_review` for a local file the user can
+take to a clinician. Relay its limits and leave quoted notes in the file. Describe readings and gaps without
+diagnosing or inferring causes. A provisional baseline is for trends only.
+
+`op=checkin` is opt-in. The Travel Steward's morning hello reads it once after syncing Oura. Use `night`
+as the deduplication key and relay the exact `ask` only on a fresh flagged night. A result without
+`flag: true`, including `status: unavailable`, is no flag. The setting can be turned off at any time.
+
 ## Which tool for what
 
 | Question | Call |

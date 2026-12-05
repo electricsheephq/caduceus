@@ -74,12 +74,14 @@ TOOLS = (
             "include units, source, coverage gaps and the calculation version. Quote numbers exactly. "
             "Oura: op=scores shows daily scores, bedtime guidance, rest mode and tags. op=tags lists tags or "
             "compares a metric on tagged and untagged days. op=oura reads collection fields. See op=metrics for every metric. "
+            "Computed signals: op=sleep_timing, op=recovery, op=strain, op=breathing_review and opt-in op=checkin. "
             "For a question about how a medication is working, also call caduceus_genome op=pgx for that drug. "
             "Leave out after_days to cover the data after the start, up to a year; before_days defaults to 28 days. "
             + MEDICATION_RULE
         ),
         "parameters": _obj({
-            "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores", "tags", "oura"]},
+            "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores", "tags", "oura",
+                                               "sleep_timing", "recovery", "strain", "breathing_review", "checkin"]},
             "metric": {"type": "string", "description": "e.g. weight, lean_mass, protein, waist, steps, resting_heart_rate, sleep_hours."},
             "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'."},
             "start": {"type": "string", "description": "ISO date."},
@@ -96,6 +98,11 @@ TOOLS = (
             "drug": {"type": "string", "description": "Compare around this medication's start date instead."},
             "before_days": {"type": "integer", "minimum": 1, "maximum": 730},
             "after_days": {"type": "integer", "minimum": 1, "maximum": 730},
+            "days": {"type": "integer", "minimum": 1, "description": "Window for sleep_timing, recovery or breathing_review. "
+                     "Defaults to 28 for sleep_timing and recovery and 30 for breathing_review. "
+                     "Sleep timing and breathing review allow up to 90 days. Recovery caps the window at 90 days."},
+            "free_days": {"type": "array", "items": {"type": "string"},
+                          "description": "Weekday names to treat as free days in sleep_timing, e.g. Saturday and Sunday."},
         }, required=["op"]),
     },
     {

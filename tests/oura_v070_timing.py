@@ -140,6 +140,43 @@ def build(ops, *, resume=False):
     print(json.dumps({"rows": rows, "series_target": N}, sort_keys=True))
 
 
+def seed_signal_history(db):
+    """Materialize A7's stored series and documents, plus the 0.8.0 input fields, without running sync."""
+    from types import SimpleNamespace
+
+    from caduceus.core.db import write_txn
+    from caduceus.health import oura_ext, trends
+
+    first_us = oura_ext.timestamp_us(FIRST_UTC)
+    with write_txn(db):
+        db.execute("WITH RECURSIVE ticks(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM ticks WHERE i+1<?) "
+                   "INSERT INTO oura_ext_series "
+                   "SELECT 'fixture-' || i, 'heartrate', ?+i*300000000, 50+i%20, NULL, i+1, NULL, 'v060', NULL, i+1 FROM ticks",
+                   (N, first_us))
+        for collection in ("daily_readiness", "daily_activity", "daily_sleep", "sleep", "workout", "tag", "sleep_time"):
+            request = SimpleNamespace(full_url=f"/{collection}?start_date={FIRST}&end_date={TODAY + DAY}")
+            for record in json.load(opener(request))["data"]:
+                day = date.fromisoformat(record["day"])
+                variation = day.toordinal() % 9
+                if collection == "sleep":
+                    end = datetime.combine(day, time(8), offset(day))
+                    record.update(bedtime_end=end.isoformat(), lowest_heart_rate=54 + variation,
+                                  average_breath=13 + variation / 3)
+                elif collection == "daily_readiness":
+                    record["temperature_deviation"] = variation / 10
+                db.execute("INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) "
+                           "VALUES (1,?,?,?,?,?)",
+                           (collection, record["id"], str(day), json.dumps(record), str(TODAY)))
+        for index in range(WIDTH):
+            label = str(FIRST + index * DAY)
+            for metric, base in (("hrv", 40), ("resting_heart_rate", 56)):
+                db.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
+                           "local_day,value,dedupe_key) VALUES (1,'apple',?,'fixture-watch',?,?,?,0,?,?,?)",
+                           (trends.type_id(metric), trends.METRICS[metric][1], label, label, label, base + index % 9,
+                            f"{metric}-{label}"))
+    assert db.execute("SELECT count(*) FROM oura_ext_series WHERE collection='heartrate'").fetchone()[0] == N
+
+
 def _prefix(i):
     cycles, tail = divmod(i, 20)
     return 50 * i + 190 * cycles + tail * (tail - 1) // 2
