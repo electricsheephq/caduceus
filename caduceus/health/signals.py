@@ -9,7 +9,7 @@ from statistics import mean, median
 from ..core.policy import text_visible, visible
 from . import oura, trends
 from .oura_ext import DAY, read_rows, timestamp_us
-from .oura_metrics import _documents, _winners, day_boundaries
+from .oura_metrics import DAY_METRICS, _documents, _winners, day_boundaries
 
 
 _BASELINE_DAYS = 28
@@ -36,6 +36,8 @@ _BREATHING = (("spo2_average", "SpO2 average", "%"),
               ("respiratory_rate", "Respiratory rate", "breaths/min"))
 _MAD_FLOOR = {"bpm": 1.0, "ln(ms)": 0.05, "degC": 0.1, "breaths/min": 0.25, "s": 600}
 _APPLE_PROVIDERS = "('apple','conduit','hae')"
+_READINESS_CONTRIBUTORS = frozenset(field.removeprefix("contributors.") for _, _, field in DAY_METRICS["daily_readiness"]
+                                   if field.startswith("contributors."))
 
 
 def _projection(*fields):
@@ -94,11 +96,15 @@ def _days(db, collection, first, last, *, projection="record_json"):
 def _local_day(db, now):
     utc_day = now.date()  # the operation supplies UTC
     candidates = [utc_day + delta * DAY for delta in (-1, 0, 1)]
-    rows = read_rows(db, f"SELECT tz_offset_min FROM sample WHERE provider IN {_APPLE_PROVIDERS} "
-                     "AND typeof(tz_offset_min)='integer' AND tz_offset_min BETWEEN -720 AND 840 "
-                     "AND julianday(start_utc)<=julianday(?) ORDER BY start_utc DESC,id DESC LIMIT 1", (now.isoformat(),))
-    offset_minutes, = next(iter(rows), (0,))
-    bounds = day_boundaries(db, candidates, fallback_offset_us=offset_minutes * 60_000_000)
+
+    def apple_offset_us():
+        rows = read_rows(db, f"SELECT tz_offset_min FROM sample WHERE provider IN {_APPLE_PROVIDERS} "
+                         "AND typeof(tz_offset_min)='integer' AND tz_offset_min BETWEEN -720 AND 840 "
+                         "AND julianday(start_utc)<=julianday(?) ORDER BY id DESC LIMIT 1", (now.isoformat(),))
+        offset_minutes, = next(iter(rows), (0,))
+        return offset_minutes * 60_000_000
+
+    bounds = day_boundaries(db, candidates, fallback_offset=apple_offset_us)
     index = bisect_right(bounds, timestamp_us(now)) - 1
     return candidates[max(0, index)]
 
@@ -113,7 +119,8 @@ def _clock_vector(minutes):
 
 
 def _clock_delta(minutes):
-    return (minutes + 720) % 1440 - 720
+    delta = (minutes + 720) % 1440 - 720
+    return 720 if delta == -720 and minutes > 0 else delta
 
 
 def _circular_sd(minutes):
@@ -164,7 +171,8 @@ def sleep_timing(db, now, days, free_days):
         if start is None or end is None or not start < end <= now:
             continue
         onset, offset = _clock_minutes(start), _clock_minutes(end)
-        midpoint = (onset + _clock_delta(offset - onset) / 2) % 1440
+        interval = end - start + end.utcoffset() - start.utcoffset()
+        midpoint = (onset + interval.total_seconds() / 120) % 1440
         midpoint_clock = (datetime.min + timedelta(minutes=midpoint)).time()
         rows.append({"day": day.isoformat(), "source": "oura",
                      "onset": start.time().isoformat(), "offset": end.time().isoformat(),
@@ -238,10 +246,12 @@ def recovery(db, now, days, preference):
             points.setdefault(day, []).append(score)
         latest.append(last_score)
     readiness = _days(db, "daily_readiness", first, today)
-    raw = readiness[next(reversed(readiness))].get("contributors", {}) if readiness else {}
-    numeric = {key: value for key, value in raw.items() if type(value) is int
-               or (type(value) is float and math.isfinite(value))} if isinstance(raw, dict) else {}
-    withheld = len(raw) - len(numeric) if isinstance(raw, dict) else 1
+    raw = readiness[next(reversed(readiness))].get("contributors") if readiness else None
+    numeric = {}
+    if isinstance(raw, dict):
+        numeric = {key: value for key, value in raw.items() if key in _READINESS_CONTRIBUTORS
+                   and (type(value) is int or (type(value) is float and math.isfinite(value)))}
+    withheld = len(raw) - len(numeric) if isinstance(raw, dict) else int(raw is not None)
     return {"contributors": latest, "days": [{"day": day.isoformat(), "contributors": points[day]} for day in sorted(points)],
             "readiness_contributors": numeric,
             "note": "Each value averages the available readings over seven days and uses its own source baseline.",

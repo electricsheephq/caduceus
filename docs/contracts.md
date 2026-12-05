@@ -324,14 +324,18 @@ before storage. Collection pages omit interval arrays and cap the response at 32
 `caduceus_trend` checks wellness visibility before reading the existing samples snapshot. The existing
 0.6.0 copy can still run through the normal readiness path on first use. Signal calculations store no scores.
 Each contributor names the signal, source, value, unit, baseline median, z and direction when available.
+All five ops return `status: unavailable` when the samples file exists but cannot be read.
 
-- `sleep_timing` lists local onset, end and their shorter-arc clock midpoint, and reports their circular
+- `sleep_timing` lists local onset, end and the clock midpoint of the recorded interval, accounting for an
+  offset change between onset and end. It reports their circular
   standard deviations after seven valid nights. `free_days` compares circular mean midpoints with at least
   two nights in each group. SRI requires five complete 24-hour day-pairs, which Oura's night data cannot supply.
 - `recovery` compares a trailing seven-day mean with daily values before that week. Requests are capped at 90 days. Oura nightly
   ln(rMSSD), lowest heart rate and duration stay separate from Apple daily ln(SDNN) and resting heart rate.
-  Apple uses stored local dates and the configured provider ranking. The latest Oura readiness day in the
-  window supplies numeric contributors independently of sleep availability. Other values are withheld and counted.
+  Apple uses stored local dates and the configured provider ranking. Without an Oura offset, the local day
+  uses the offset of the most recently stored Apple sample, including Conduit and HAE samples. The latest
+  Oura readiness day supplies numeric contributors under documented Oura keys. Other entries are withheld
+  and counted, and a missing contributors object has no effect on the count.
 - `strain` selects the latest finalized night by its end instant and the latest night ending before it starts
   and within 36 hours of its end. Both need at least two
   full-tier signals beyond z = 2 in their adverse direction before `unusual` can be true.
@@ -340,7 +344,6 @@ Each contributor names the signal, source, value, unit, baseline median, z and d
   **Your notes**. Hidden notes are counted and an unreadable journal is identified in the report.
 - `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
   ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
-  If the samples file exists but cannot be read, check-in reports that data is unavailable.
 
 The winning sleep period qualifies as a night when it is marked `long_sleep` or contains at least three hours
 of sleep. Robust z uses the median and 1.4826 times the median absolute deviation (MAD) of the preceding 28

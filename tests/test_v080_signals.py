@@ -377,11 +377,13 @@ def test_a2_f1_readiness_withholds_nonnumeric_values(samples, fake_ctx):
     nights(samples, 8, end=TODAY - DAY)
     night(samples, TODAY)
     samples.execute("UPDATE oura_document SET record_json=? WHERE collection='daily_readiness' AND day=?",
-                    (json.dumps({"contributors": {"valid_int": 83, "valid_float": 1.5, "text": "Anxiety came up overnight.",
-                                                  "nested": {"x": 1}, "bool": True, "null": None}}), str(TODAY)))
+                    (json.dumps({"contributors": {"resting_heart_rate": 83, "sleep_balance": 1.5,
+                                                  "body_temperature": "Anxiety came up overnight.",
+                                                  "hrv_balance": {"x": 1}, "previous_night": True,
+                                                  "recovery_index": None}}), str(TODAY)))
     fake_ctx.config["hidden_categories"] = ["mental_health"]
     result = ops.trend_tool(fake_ctx, {"op": "recovery"})
-    assert result["readiness_contributors"] == {"valid_int": 83, "valid_float": 1.5}
+    assert result["readiness_contributors"] == {"resting_heart_rate": 83, "sleep_balance": 1.5}
     assert result["withheld"] == 4
     wording(result)
 
@@ -473,12 +475,14 @@ def test_a2_f8_apple_recovery_uses_configured_provider_order(samples, fake_ctx):
     assert contributor(call(fake_ctx, "recovery"), "resting_heart_rate", "apple")["value"] == 90
 
 
-def test_a2_f9_existing_unreadable_samples_are_unavailable(data_dir, fake_ctx):
+@pytest.mark.parametrize("op", SIGNALS)
+def test_a3_f17_every_signal_reports_unreadable_samples(data_dir, fake_ctx, op):
     with closing(open_samples()) as db:
         nights(db, 20, latest=2, previous=2)
     (data_dir / "samples.db-wal").touch()
     fake_ctx.config["checkin_signal"] = True
-    assert call(fake_ctx, "checkin") == {"flag": False, "reason": "data unavailable"}
+    assert call(fake_ctx, op) == {"status": "unavailable", "reason": "data unavailable"}
+    assert not (data_dir / "reports").exists()
 
 
 def test_a2_f9_existing_unreadable_journal_is_named(data_dir, fake_ctx):
@@ -531,3 +535,91 @@ def test_a2_nit_checkin_setting_is_declared_bool(fake_ctx):
     assert setting and "    type: bool" in setting[1].splitlines()
     fake_ctx.config["checkin_signal"] = "true"
     assert call(fake_ctx, "checkin") == {"enabled": False}
+
+
+def test_a3_f14_readiness_keys_are_allowlisted(samples, fake_ctx):
+    key = "Anxiety came up overnight"
+    documented = dict.fromkeys(("activity_balance", "body_temperature", "hrv_balance", "previous_day_activity",
+                                "previous_night", "recovery_index", "resting_heart_rate", "sleep_balance",
+                                "sleep_regularity"), 80)
+    document(samples, "daily_readiness", TODAY, contributors={**documented, key: 3})
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    result = ops.trend_tool(fake_ctx, {"op": "recovery"})
+    assert key not in json.dumps(result)
+    assert result["readiness_contributors"] == documented
+    assert result["withheld"] == 1
+
+
+@pytest.mark.parametrize(("onset", "wake", "midpoint"), [
+    ("22:00:00", "10:00:00", "04:00:00"),
+    ("20:00:00", "09:00:00", "02:30:00"),
+])
+def test_a3_f15_midpoint_follows_recorded_interval(samples, fake_ctx, onset, wake, midpoint):
+    _local_night(samples, TODAY, f"{TODAY - DAY}T{onset}+00:00", f"{TODAY}T{wake}+00:00")
+    assert call(fake_ctx, "sleep_timing")["nights"][0]["midpoint"] == midpoint
+
+
+def test_a3_f15_half_day_delta_keeps_direction():
+    from caduceus.health.signals import _clock_delta
+
+    assert (_clock_delta(720), _clock_delta(-720)) == (720, -720)
+
+
+@pytest.mark.parametrize(("oura_tail", "limit"), [(0, 0.050), (10_000, 0.200)], ids=["apple-tail", "oura-tail"])
+def test_a3b_f16_local_day_stops_at_latest_stored_apple_sample(record_property, oura_tail, limit):
+    from caduceus.health.signals import _local_day
+
+    def history(db, count, provider):
+        db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) "
+                   "INSERT INTO sample(source_id,provider,type,source_name,start_utc,end_utc,tz_offset_min,local_day,"
+                   "dedupe_key) SELECT 1,?,'fixture','fixture-watch','2000-01-01T00:00:00Z',"
+                   "'2000-01-01T00:00:00Z',0,'2000-01-01',? || i FROM n", (count, provider, provider))
+
+    with closing(open_samples(":memory:")) as db:
+        # A later timestamp at a lower ID must lose to a more recently stored reading.
+        apple(db, TODAY, "resting_heart_rate", 60)
+        db.execute("UPDATE sample SET start_utc=?", (str(TODAY) + "T17:00:00Z",))
+        history(db, 2_000_000 - oura_tail - 3, "apple")
+        apple(db, TODAY + DAY, "resting_heart_rate", 88, offset=540)
+        apple(db, TODAY + 2 * DAY, "resting_heart_rate", 72, offset=0)
+        if oura_tail:
+            history(db, oura_tail, "oura")
+        assert db.execute("SELECT count(*) FROM sample").fetchone()[0] == 2_000_000
+        db.execute("PRAGMA query_only=ON")
+        queries = []
+        db.set_trace_callback(queries.append)
+        start = perf_counter()
+        local_day = _local_day(db, NOW)
+        elapsed = perf_counter() - start
+        db.set_trace_callback(None)
+        assert local_day == TODAY + DAY
+        lookup = next(query for query in queries if query.startswith("SELECT tz_offset_min FROM sample"))
+        plan = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + lookup)]
+        record_property(f"apple_clock_lookup_oura_tail_{oura_tail}_seconds", elapsed)
+        print(f"F16 Apple clock (2M rows, Oura tail {oura_tail}): {elapsed:.6f} s")
+        assert elapsed < limit
+        assert "ORDER BY id DESC LIMIT 1" in lookup
+        assert not any("TEMP B-TREE" in step for step in plan)
+        assert "sample_apple_clock" not in {row[1] for row in db.execute("PRAGMA index_list(sample)")}
+
+
+def test_a3b_f16_oura_offset_skips_apple_fallback(samples):
+    from caduceus.health.signals import _local_day
+
+    apple(samples, TODAY + DAY, "resting_heart_rate", 88, offset=540)
+    _local_night(samples, TODAY, f"{TODAY - DAY}T23:00:00+00:00", f"{TODAY}T07:00:00+00:00")
+    queries = []
+    samples.set_trace_callback(queries.append)
+    try:
+        assert _local_day(samples, NOW) == TODAY
+    finally:
+        samples.set_trace_callback(None)
+    assert not any(query.startswith("SELECT tz_offset_min FROM sample") for query in queries)
+
+
+@pytest.mark.parametrize("fields", [{}, {"contributors": None}], ids=["absent", "null"])
+def test_a3_f18_missing_readiness_contributors_are_not_withheld(samples, fake_ctx, fields):
+    document(samples, "daily_readiness", TODAY, **fields)
+    result = call(fake_ctx, "recovery")
+    assert result["readiness_contributors"] == {}
+    assert result.get("withheld", 0) == 0

@@ -123,7 +123,8 @@ def _winners(rows, *, nights):
     return winners
 
 
-def day_boundaries(db, days, *, fallback_offset_us=0):
+def day_boundaries(db, days, *, fallback_offset=None):
+    """UTC microsecond boundaries, with a lazy offset in microseconds if Oura has none."""
     projection = "json_object(" + ",".join(
         f"'{field}',json_extract(record_json,'$.{field}')" for field in
         ("type", "bedtime_start", "bedtime_end", "total_sleep_duration", "time_in_bed")) + ")"
@@ -134,6 +135,7 @@ def day_boundaries(db, days, *, fallback_offset_us=0):
         if moment is not None and -43200 <= moment.utcoffset().total_seconds() <= 50400:
             offsets[date.fromisoformat(day)] = int(moment.utcoffset().total_seconds() * 1_000_000)
     known = list(offsets)
+    fallback_offset_us = fallback_offset() if not known and fallback_offset is not None else 0
 
     def midnight(day):
         offset = offsets[known[max(0, bisect_right(known, day) - 1)]] if known else fallback_offset_us

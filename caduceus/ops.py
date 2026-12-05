@@ -881,11 +881,10 @@ def _signal_trend(ctx, args, policy):
         _oura_samples_ready(store, ctx)
         now = datetime.now(timezone.utc)
         with oura_ext.read_samples() as db:
+            if db is None and samples_path().is_file():
+                return {"status": "unavailable", "reason": "data unavailable"}
             if op == "checkin":
-                enabled = _cfg(ctx, "checkin_signal") is True
-                if enabled and db is None and samples_path().is_file():
-                    return {"flag": False, "reason": "data unavailable"}
-                return compute(db, now, enabled)
+                return compute(db, now, _cfg(ctx, "checkin_signal") is True)
             if op == "strain":
                 return compute(db, now)
             if op == "sleep_timing":
