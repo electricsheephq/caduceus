@@ -217,14 +217,19 @@ def dispatch(ctx, tool: str, args: dict, *, session_id=None) -> dict:
     if tool not in handlers:
         raise ToolError(f"unknown tool {tool}")
     if tool == "caduceus_capture" and args.get("op") == "sync":
-        from .health import conduit
-
-        bound = conduit.bind_context(ctx)  # the frozen _sync reaches Conduit through this plugin's ctx
-        try:
-            return _sync(ctx, args, session_id)
-        finally:
-            conduit.unbind_context(bound)
+        return _bound_sync(ctx, args, session_id)
     return handlers[tool](ctx, args)
+
+
+def _bound_sync(ctx, args, session_id=None):
+    """Every sync entry: the frozen _sync reaches Conduit through this call's plugin ctx."""
+    from .health import conduit
+
+    bound = conduit.bind_context(ctx)
+    try:
+        return _sync(ctx, args, session_id)
+    finally:
+        conduit.unbind_context(bound)
 
 
 # ---------------------------------------------------------------- caduceus_search
@@ -1576,7 +1581,7 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "import":
         return _import(args, ctx=ctx)
     if op == "sync":
-        return _sync(ctx, args)
+        return _bound_sync(ctx, args)
     if op == "medication":
         return _medication(ctx, args)
     if op == "journal":

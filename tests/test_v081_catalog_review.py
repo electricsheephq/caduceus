@@ -194,3 +194,41 @@ def test_a_secret_never_becomes_the_client_id(fake_ctx, darwin):
     with pytest.raises(auth.OuraCredentialsError) as caught:
         auth._credentials(fake_ctx, keychain({"OURA_CLIENT_SECRET": "sec-k"}, []))
     assert "sec-k" not in str(caught.value)
+
+
+def test_client_id_never_reads_the_secret_item(fake_ctx, hermes_secret_scope, monkeypatch, darwin):
+    names = {"OURA_CLIENT_SECRET": "sec-hermes"}  # the profile's secret comes from Hermes
+    monkeypatch.setattr(hermes_secret_scope, "get_secret", lambda name, default=None: names.get(name, default))
+    fake_ctx.config.update(oura_client_id_keychain_service="OURA_CLIENT_SECRET")  # both settings name one item
+    calls = []
+    with pytest.raises(auth.OuraCredentialsError) as caught:
+        auth._credentials(fake_ctx, keychain({"OURA_CLIENT_SECRET": "sec-other-app"}, calls))
+    assert str(caught.value) == auth._SAME_ITEM and calls == []
+
+
+def test_direct_capture_sync_binds_its_own_ctx(fake_ctx):
+    fake_ctx.plugins.add(conduit.CONDUIT_PLUGIN)
+    seen = []
+
+    def conduit_health(args, **kwargs):
+        seen.append(args["action"])
+        return json.dumps({"ok": True, "devices": []})
+
+    fake_ctx.tool_handlers["conduit_health"] = conduit_health
+    fake_ctx.call_mcp = lambda *a, **kw: {"data": {"metrics": [], "workouts": []}}
+    fake_ctx.config.update(hae_backfill_days=1)
+    other = type(fake_ctx)()  # an enclosing binding for a different ctx must not be used
+    bound = conduit.bind_context(other)
+    try:
+        result = ops.capture_tool(fake_ctx, {"op": "sync"})
+    finally:
+        conduit.unbind_context(bound)
+    assert seen == ["overview"] and result["kind"] == "hae_sync"
+    assert conduit.conduit_available() is False
+
+
+def test_equal_values_from_different_items_are_refused(fake_ctx, darwin):
+    fake_ctx.config.update(oura_client_id_keychain_service="synthetic-id", oura_keychain_service="synthetic-secret")
+    with pytest.raises(auth.OuraCredentialsError) as caught:
+        auth._credentials(fake_ctx, keychain({"synthetic-id": "same-k", "synthetic-secret": "same-k"}, []))
+    assert str(caught.value) == auth._SAME_ITEM

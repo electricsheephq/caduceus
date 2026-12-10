@@ -92,6 +92,8 @@ def _keychain(service, runner):
         return ""
 
 
+_SAME_ITEM = ("The Oura client ID and client secret must come from different places. Check the Keychain items that "
+              "oura_client_id_keychain_service and oura_keychain_service name.")
 _SCOPE_ERROR = ("Hermes could not read the Oura credentials for this profile here. "
                 "Run the Oura step again from a conversation in this profile.")
 
@@ -113,8 +115,12 @@ def _credentials(ctx, runner):
     runner = runner or subprocess.run
     # A Keychain item named in the settings is a read-only fallback. The secret goes only to Oura's token endpoint;
     # the client ID is public and also appears in the consent link.
-    client_id = (_config(ctx, "oura_client_id") or _secret("OURA_CLIENT_ID") or
-                 _keychain(_config(ctx, "oura_client_id_keychain_service"), runner))
+    client_id = _config(ctx, "oura_client_id") or _secret("OURA_CLIENT_ID")
+    if not client_id:
+        id_service = _config(ctx, "oura_client_id_keychain_service")
+        if id_service == _config(ctx, "oura_keychain_service"):  # never read the secret's item as the public ID
+            raise OuraCredentialsError(_SAME_ITEM)
+        client_id = _keychain(id_service, runner)
     secret_value = _secret("OURA_CLIENT_SECRET") or _keychain(_config(ctx, "oura_keychain_service"), runner)
     if not secret_value:
         raise OuraCredentialsError("The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)")
@@ -122,8 +128,7 @@ def _credentials(ctx, runner):
         raise OuraCredentialsError("Set the Oura client ID in Caduceus settings, as the OURA_CLIENT_ID secret in Hermes "
                                    "or in the macOS Keychain.")
     if client_id == secret_value:  # the client ID goes into the consent link shown in chat: never the secret
-        raise OuraCredentialsError("The Oura client ID and client secret are the same value. Check the Keychain items "
-                                   "that oura_client_id_keychain_service and oura_keychain_service name.")
+        raise OuraCredentialsError(_SAME_ITEM)
     return {"client_id": client_id, "client_secret": secret_value}
 
 
