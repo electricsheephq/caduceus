@@ -179,10 +179,17 @@ def fake_ctx():
 
 @pytest.fixture(autouse=True)
 def hermes_secret_scope(monkeypatch):
-    """Stand in for Hermes's agent.secret_scope outside Hermes: with no profile scope and no multiplexing,
-    get_secret reads the process env. Tests that need another answer replace get_secret."""
+    """Hermes's agent.secret_scope: the real one when Hermes is importable (the real-loader job), otherwise a
+    stand-in that behaves like it with no profile scope and no multiplexing (get_secret reads the process env).
+    Tests that need another answer replace get_secret."""
     from types import ModuleType
 
+    try:
+        real = importlib.util.find_spec("agent.secret_scope") is not None
+    except (ImportError, ValueError):
+        real = False
+    if real:  # never shadow a real Hermes "agent" package
+        return importlib.import_module("agent.secret_scope")
     package, module = ModuleType("agent"), ModuleType("agent.secret_scope")
     module.reads = []
 
