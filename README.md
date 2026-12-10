@@ -125,6 +125,10 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
 - A vault holds one person. A second DNA file is compared with the first on shared markers, and if it looks like a
   different person, you are told, and answers carry a warning. Keep each person in their own Hermes profile.
 
+**Caduceus never syncs by itself.** New Health Auto Export, Conduit and Oura data arrives only when you or your agent
+call `caduceus_capture op=sync`, or from a schedule you create. Answers read what is already stored, so ask for a sync
+before a morning summary or check-in.
+
 ### Health Auto Export
 
 For a **JSON export**, use Manual Export in Health Auto Export (HAE), or an automation that saves JSON files to a
