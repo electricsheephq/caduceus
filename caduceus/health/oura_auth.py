@@ -35,6 +35,7 @@ except ImportError:  # Windows still serializes refresh in this process.
 
 DEFAULTS = {
     "oura_client_id": "",
+    "oura_client_id_keychain_service": "OURA_CLIENT_ID",
     "oura_keychain_service": "OURA_CLIENT_SECRET",
     "oura_authorize_url": "https://cloud.ouraring.com/oauth/authorize",
     "oura_token_url": "https://api.ouraring.com/oauth/token",
@@ -91,12 +92,23 @@ def _keychain(service, runner):
         return ""
 
 
+def _secret(name):
+    """A credential from Hermes's profile-scoped secret reader (the profile's .env or process env)."""
+    try:
+        from agent.secret_scope import get_secret
+
+        value = get_secret(name)
+    except Exception:  # outside Hermes, or no profile scope while multiplexing: read it as unset
+        return ""
+    return value if isinstance(value, str) else ""
+
+
 def _credentials(ctx, runner):
     runner = runner or subprocess.run
-    client_id = (_config(ctx, "oura_client_id") or os.environ.get("OURA_CLIENT_ID") or
-                 _keychain("OURA_CLIENT_ID", runner))
-    secret_value = (os.environ.get("OURA_CLIENT_SECRET") or
-                    _keychain(_config(ctx, "oura_keychain_service"), runner))
+    # A Keychain item named in the settings is a read-only fallback; its value goes only to Oura's token endpoint.
+    client_id = (_config(ctx, "oura_client_id") or _secret("OURA_CLIENT_ID") or
+                 _keychain(_config(ctx, "oura_client_id_keychain_service"), runner))
+    secret_value = _secret("OURA_CLIENT_SECRET") or _keychain(_config(ctx, "oura_keychain_service"), runner)
     if not secret_value:
         raise OuraCredentialsError("The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)")
     if not isinstance(client_id, str) or not client_id:

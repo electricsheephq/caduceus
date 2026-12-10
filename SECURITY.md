@@ -46,8 +46,9 @@ The same disclosure appears in the README and the manifest.
   - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`;
   - `oura/token.json`: the per-profile Oura tokens (mode `0600` in a `0700` folder), written with an atomic replace.
 - Oura refresh tokens are single-use. Caduceus locks `oura/token.lock`, re-reads the token before refreshing and
-  saves the reply before releasing the lock. The client secret comes from `OURA_CLIENT_SECRET` in the Hermes
-  environment or from macOS Keychain. Keep it out of plugin config and chat.
+  saves the reply before releasing the lock. The client secret comes from the `OURA_CLIENT_SECRET` secret, read
+  through Hermes's profile-scoped secret reader, or from the macOS Keychain item named in the `oura_keychain_service`
+  setting. It is sent only to Oura's token endpoint. Keep it out of plugin config and chat.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.

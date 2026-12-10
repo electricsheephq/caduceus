@@ -167,8 +167,10 @@ settings govern who can read the data. Conduit's subagent restriction applies to
 ### Oura Ring
 
 Register an app in the [Oura developer portal](https://developer.ouraring.com/) with the redirect URI
-`http://localhost:8765/callback`. Set `oura_client_id` in the plugin settings. Put the client secret in the Hermes
-process environment as `OURA_CLIENT_SECRET` or in the macOS Keychain under that service name. Run
+`http://localhost:8765/callback`. Set `oura_client_id` in the plugin settings, or set the `OURA_CLIENT_ID` secret.
+Put the client secret in Hermes as the `OURA_CLIENT_SECRET` secret (the profile's `.env`), or in the macOS Keychain
+under the service named in the `oura_keychain_service` setting (default `OURA_CLIENT_SECRET`). Caduceus reads both
+through Hermes's profile-scoped secret reader, and sends the secret only to Oura's token endpoint. Run
 `/caduceus oura connect`, then open the link and approve access. Check the connection with `/caduceus oura status`.
 If Hermes runs on another machine and the callback page doesn't load, copy the full address and run
 `/caduceus oura finish <address>`.

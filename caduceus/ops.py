@@ -1144,18 +1144,18 @@ _OVERVIEW_UNSET = object()
 def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     from .health import conduit
 
-    if not conduit.conduit_available():
+    if not conduit.conduit_available(ctx):
         raise ToolError(conduit.MISSING)
     backfill = _backfill_days(ctx, "conduit")
     today = date.today()
     if overview is _OVERVIEW_UNSET:
-        overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+        overview = conduit.dispatch_conduit(ctx, {"action": "overview"}, session_id=session_id)
     devices = conduit.devices_for(overview)
 
     def call(args):
         if args["action"] == "overview":
             return overview
-        return conduit.dispatch_conduit(args, session_id=session_id)
+        return conduit.dispatch_conduit(ctx, args, session_id=session_id)
 
     def sync_device(device_id, label):
         def run(samples, vault):
@@ -1219,8 +1219,8 @@ def _sync(ctx, args, session_id=None) -> dict:
         candidates = [name]
         if name == "auto":
             if overview is _OVERVIEW_UNSET:
-                overview = (conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
-                            if conduit.conduit_available() else None)
+                overview = (conduit.dispatch_conduit(ctx, {"action": "overview"}, session_id=session_id)
+                            if conduit.conduit_available(ctx) else None)
             candidates = ["conduit" if conduit.devices_for(overview) else "hae"]
             if oura_auth.status()["connected"]:
                 candidates.append("oura")
@@ -1548,7 +1548,7 @@ def _settings(ctx) -> dict:
     return {**policy.describe(), "research_watch": _cfg(ctx, "research_watch", True),
             "research_topics": _cfg(ctx, "research_topics", []), "vault_hint": _cfg(ctx, "vault_hint", True),
             "data_dir": str(data_dir()), "counts": counts, "clinical_replay": clinical_replay,
-            "health_sources": {"conduit": {"available": conduit_available()}, "oura": oura,
+            "health_sources": {"conduit": {"available": conduit_available(ctx)}, "oura": oura,
                                "hae": {"server": _hae_server(ctx)},
                                "sync_sources": _sync_sources(ctx), "source_preference": _preference(ctx)[0]},
             "note": ("The vault stays on this machine; tools return only slices of it. Only the user can change "

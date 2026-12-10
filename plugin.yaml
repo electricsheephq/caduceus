@@ -24,6 +24,13 @@ kind: standalone
 requires_hermes: ">=0.23.0"
 license: Apache-2.0
 homepage: https://github.com/electricsheephq/caduceus
+optional_env:
+  - name: OURA_CLIENT_ID
+    description: "Your Oura developer app's client ID, used only by /caduceus oura connect and Oura token refreshes. Optional: the oura_client_id setting or a macOS Keychain item also work."
+    secret: true
+  - name: OURA_CLIENT_SECRET
+    description: "Your Oura developer app's client secret, sent only to Oura's token endpoint. Optional: a macOS Keychain item named in the oura_keychain_service setting also works."
+    secret: true
 config_schema:
   hae_mcp_server:
     type: str
@@ -44,12 +51,17 @@ config_schema:
     type: str
     default: ""
     label: "Oura client ID"
-    description: "The client ID from your Oura developer app. Leave blank to use OURA_CLIENT_ID from the environment or macOS Keychain."
+    description: "The client ID from your Oura developer app. Leave blank to use the OURA_CLIENT_ID secret in Hermes or the macOS Keychain item named in oura_client_id_keychain_service."
+  oura_client_id_keychain_service:
+    type: str
+    default: "OURA_CLIENT_ID"
+    label: "Oura client ID Keychain service"
+    description: "The macOS Keychain service for the Oura client ID when neither the oura_client_id setting nor the OURA_CLIENT_ID secret in Hermes is set."
   oura_keychain_service:
     type: str
     default: "OURA_CLIENT_SECRET"
     label: "Oura Keychain service"
-    description: "The macOS Keychain service for the Oura client secret when OURA_CLIENT_SECRET is absent from the environment."
+    description: "The macOS Keychain service for the Oura client secret when the OURA_CLIENT_SECRET secret in Hermes is not set. Its value is sent only to Oura's token endpoint."
   oura_authorize_url:
     type: str
     default: "https://cloud.ouraring.com/oauth/authorize"

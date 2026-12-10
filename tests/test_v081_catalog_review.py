@@ -1,0 +1,153 @@
+"""0.8.1: Oura credentials through Hermes's secret reader, and Conduit through the public plugin API."""
+import json
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from caduceus import ops
+from caduceus.health import conduit
+from caduceus.health import oura_auth as auth
+from caduceus.tools import ToolError
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def keychain(values, calls):
+    def runner(argv, **kwargs):
+        calls.append(argv[3])
+        value = values.get(argv[3])
+        return SimpleNamespace(returncode=0 if value else 44, stdout=(value or "").encode() + b"\n", stderr=b"")
+
+    return runner
+
+
+@pytest.fixture
+def darwin(monkeypatch):
+    monkeypatch.setattr(auth.sys, "platform", "darwin")
+
+
+def test_credentials_come_from_get_secret(fake_ctx, hermes_secret_scope, monkeypatch):
+    names = {"OURA_CLIENT_ID": "app-s", "OURA_CLIENT_SECRET": "sec-s"}
+    monkeypatch.setattr(hermes_secret_scope, "get_secret", lambda name, default=None: names.get(name, default))
+    calls = []
+    assert auth._credentials(fake_ctx, keychain({}, calls)) == {"client_id": "app-s", "client_secret": "sec-s"}
+    assert calls == []
+
+
+def test_process_env_is_read_only_through_get_secret(fake_ctx, hermes_secret_scope, monkeypatch, darwin):
+    monkeypatch.setenv("OURA_CLIENT_ID", "app-env")
+    monkeypatch.setenv("OURA_CLIENT_SECRET", "sec-env")
+    asked = []
+
+    def scoped(name, default=None):  # a profile scope that does not hold these names
+        asked.append(name)
+        return default
+
+    monkeypatch.setattr(hermes_secret_scope, "get_secret", scoped)
+    calls = []
+    found = auth._credentials(fake_ctx, keychain({"OURA_CLIENT_ID": "app-k", "OURA_CLIENT_SECRET": "sec-k"}, calls))
+    assert found == {"client_id": "app-k", "client_secret": "sec-k"}
+    assert asked == ["OURA_CLIENT_ID", "OURA_CLIENT_SECRET"]
+    assert calls == ["OURA_CLIENT_ID", "OURA_CLIENT_SECRET"]
+
+
+def test_unscoped_read_counts_as_unset(fake_ctx, hermes_secret_scope, monkeypatch, darwin):
+    class UnscopedSecretError(RuntimeError):
+        pass
+
+    def refuse(name, default=None):
+        raise UnscopedSecretError(name)
+
+    monkeypatch.setattr(hermes_secret_scope, "get_secret", refuse)
+    fake_ctx.config["oura_client_id"] = "app-1"
+    calls = []
+    assert auth._credentials(fake_ctx, keychain({"OURA_CLIENT_SECRET": "sec-k"}, calls))["client_secret"] == "sec-k"
+    with pytest.raises(auth.OuraCredentialsError):
+        auth._credentials(fake_ctx, keychain({}, []))
+
+
+def test_outside_hermes_no_env_is_read(fake_ctx, monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", None)  # the import fails
+    monkeypatch.setenv("OURA_CLIENT_SECRET", "sec-env")
+    fake_ctx.config["oura_client_id"] = "app-1"
+    assert auth._secret("OURA_CLIENT_SECRET") == ""
+    with pytest.raises(auth.OuraCredentialsError):
+        auth._credentials(fake_ctx, keychain({}, []))
+
+
+def test_client_id_keychain_service_is_a_setting(fake_ctx, darwin):
+    fake_ctx.config.update(oura_client_id_keychain_service="synthetic-id", oura_keychain_service="synthetic-secret")
+    calls = []
+    found = auth._credentials(fake_ctx, keychain({"synthetic-id": "app-k", "synthetic-secret": "sec-k"}, calls))
+    assert found == {"client_id": "app-k", "client_secret": "sec-k"}
+    assert calls == ["synthetic-id", "synthetic-secret"]
+    assert auth.DEFAULTS["oura_client_id_keychain_service"] == "OURA_CLIENT_ID"
+
+
+def test_sources_hold_no_bare_env_credential_read_or_private_registry_import():
+    package = ROOT / "caduceus"
+    for path in package.rglob("*.py"):
+        text = path.read_text()
+        assert "tools.registry" not in text and not re.search(r"^\s*from tools\b", text, re.M), path
+        assert not re.search(r"environ[^\n]*OURA_", text), path
+
+
+def test_manifest_declares_both_oura_names_as_optional_secrets():
+    manifest = (ROOT / "plugin.yaml").read_text()
+    head = manifest.split("\nconfig_schema:\n", 1)[0]
+    block = head.split("\noptional_env:\n", 1)[1]
+    entries = re.findall(r"- name: (\w+)\n(?:    .*\n)*?    secret: true", block + "\n")
+    assert entries == ["OURA_CLIENT_ID", "OURA_CLIENT_SECRET"]
+    assert "requires_env" not in head  # optional: an install never prompts for Oura
+
+
+def test_conduit_dispatch_goes_through_ctx_with_session(fake_ctx):
+    seen = []
+
+    def handler(args, **kwargs):
+        seen.append((args, kwargs))
+        return json.dumps({"ok": True, "devices": []})
+
+    fake_ctx.tool_handlers["conduit_health"] = handler
+    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}, session_id="s-1") == {"ok": True, "devices": []}
+    assert seen == [({"action": "overview"}, {"session_id": "s-1"})]
+
+
+def test_conduit_failures_stay_quiet(fake_ctx):
+    def boom(args, **kwargs):
+        raise RuntimeError("synthetic private text")
+
+    fake_ctx.tool_handlers["conduit_health"] = boom
+    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) is None
+    fake_ctx.tool_handlers["conduit_health"] = lambda args, **kw: "not json"
+    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) is None
+    fake_ctx.tool_handlers["conduit_health"] = lambda args, **kw: json.dumps(["list"])
+    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) is None
+
+    class NoProbe:
+        def has_plugin(self, plugin_id):
+            raise AttributeError("older host")
+
+    assert conduit.conduit_available(NoProbe()) is False
+
+
+def test_loaded_plugin_without_its_tool_reads_as_missing(fake_ctx):
+    fake_ctx.plugins.add(conduit.CONDUIT_PLUGIN)  # no conduit_health handler: Hermes answers "Unknown tool"
+    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) == {"ok": False, "error": "missing"}
+    explicit = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync", "source": "conduit"})
+    assert explicit["status"] == "failed" and conduit.MISSING in explicit["warnings"][-1]
+    fake_ctx.call_mcp = lambda *a, **kw: {"data": {"metrics": [], "workouts": []}}
+    fake_ctx.config.update(hae_backfill_days=1)
+    auto = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync"})
+    assert auto["status"] == "succeeded" and auto["kind"] == "hae_sync"
+
+
+def test_conduit_not_loaded_is_missing_without_a_dispatch(fake_ctx):
+    calls = []
+    fake_ctx.tool_handlers["conduit_health"] = lambda args, **kw: calls.append(args)
+    with pytest.raises(ToolError, match=re.escape(conduit.MISSING)):
+        ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync", "source": "conduit"})
+    assert calls == []
