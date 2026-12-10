@@ -13,7 +13,7 @@ description: >-
   like any message;
   no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
   Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
-  (api.ouraring.com) and stores the replies in your vault on this machine. It sends your client credentials only to Oura's token endpoint.
+  (api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
   Includes a report-a-problem skill: the agent drafts a bug report, asks you to
   check it holds no health data, and files it to this repository with `gh` only after you
   approve the draft.

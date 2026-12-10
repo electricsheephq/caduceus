@@ -33,7 +33,8 @@ def test_conduit_disclosure_and_setup_match_the_manifest(fake_ctx):
 def test_oura_disclosure_matches_manifest_and_security():
     disclosure = ("Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges "
                   "to Oura's API (api.ouraring.com) and stores the replies in your vault on this machine. "
-                  "It sends your client credentials only to Oura's token endpoint.")
+                  "It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); "
+                  "the client ID, which is public, is also part of the consent link.")
     for path in ("plugin.yaml", "README.md", "SECURITY.md"):
         assert disclosure in " ".join((ROOT / path).read_text().split())
 

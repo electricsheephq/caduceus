@@ -92,20 +92,27 @@ def _keychain(service, runner):
         return ""
 
 
+_SCOPE_ERROR = ("Hermes could not read the Oura credentials for this profile here. "
+                "Run the Oura step again from a conversation in this profile.")
+
+
 def _secret(name):
     """A credential from Hermes's profile-scoped secret reader (the profile's .env or process env)."""
     try:
         from agent.secret_scope import get_secret
-
-        value = get_secret(name)
-    except Exception:  # outside Hermes, or no profile scope while multiplexing: read it as unset
+    except ImportError:  # not running inside Hermes
         return ""
+    try:
+        value = get_secret(name)
+    except Exception:  # e.g. no profile scope while multiplexing: never substitute another store's value
+        raise OuraCredentialsError(_SCOPE_ERROR) from None
     return value if isinstance(value, str) else ""
 
 
 def _credentials(ctx, runner):
     runner = runner or subprocess.run
-    # A Keychain item named in the settings is a read-only fallback; its value goes only to Oura's token endpoint.
+    # A Keychain item named in the settings is a read-only fallback. The secret goes only to Oura's token endpoint;
+    # the client ID is public and also appears in the consent link.
     client_id = (_config(ctx, "oura_client_id") or _secret("OURA_CLIENT_ID") or
                  _keychain(_config(ctx, "oura_client_id_keychain_service"), runner))
     secret_value = _secret("OURA_CLIENT_SECRET") or _keychain(_config(ctx, "oura_keychain_service"), runner)
@@ -246,6 +253,15 @@ def _endpoint(url):
     raise OuraAuthError("Oura authorize and token endpoints must be HTTPS URLs.")
 
 
+def _token_endpoint(url):
+    """The client secret and refresh tokens go only to an HTTPS endpoint on Oura's own domain."""
+    parts = _endpoint(url)
+    host = parts.hostname.lower().rstrip(".")
+    if host != "ouraring.com" and not host.endswith(".ouraring.com"):
+        raise OuraAuthError("The Oura token endpoint must be an HTTPS address on ouraring.com.")
+    return parts
+
+
 def _usable_string(value):
     return isinstance(value, str) and bool(value) and all("!" <= char <= "~" for char in value)
 
@@ -258,7 +274,7 @@ def _token_reply(response):
 
 
 def _post(url, form, opener, *, refresh=None, scopes=()):
-    _endpoint(url)
+    _token_endpoint(url)
     try:
         request = Request(url, data=urlencode(form).encode(), method="POST", headers={
             "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
@@ -472,7 +488,7 @@ def start_connect(ctx, *, opener=None, runner=None) -> str:
     redirect = _redirect(_config(ctx, "oura_redirect_uri"))
     authorize = _endpoint(_config(ctx, "oura_authorize_url"))
     token_url = _config(ctx, "oura_token_url")
-    _endpoint(token_url)
+    _token_endpoint(token_url)
     scopes = _scopes(_config(ctx, "oura_scopes"))
     if not scopes:
         raise OuraAuthError("Set oura_scopes to a list of Oura permission names.")

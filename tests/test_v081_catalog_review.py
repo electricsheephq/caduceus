@@ -54,19 +54,35 @@ def test_process_env_is_read_only_through_get_secret(fake_ctx, hermes_secret_sco
     assert calls == ["OURA_CLIENT_ID", "OURA_CLIENT_SECRET"]
 
 
-def test_unscoped_read_counts_as_unset(fake_ctx, hermes_secret_scope, monkeypatch, darwin):
+def test_unscoped_read_is_an_error_not_a_keychain_substitute(fake_ctx, hermes_secret_scope, monkeypatch, darwin):
     class UnscopedSecretError(RuntimeError):
         pass
 
     def refuse(name, default=None):
-        raise UnscopedSecretError(name)
+        raise UnscopedSecretError(f"synthetic detail for {name}")
 
     monkeypatch.setattr(hermes_secret_scope, "get_secret", refuse)
     fake_ctx.config["oura_client_id"] = "app-1"
     calls = []
-    assert auth._credentials(fake_ctx, keychain({"OURA_CLIENT_SECRET": "sec-k"}, calls))["client_secret"] == "sec-k"
-    with pytest.raises(auth.OuraCredentialsError):
-        auth._credentials(fake_ctx, keychain({}, []))
+    with pytest.raises(auth.OuraCredentialsError) as caught:
+        auth._credentials(fake_ctx, keychain({"OURA_CLIENT_SECRET": "sec-k"}, calls))
+    assert str(caught.value) == auth._SCOPE_ERROR and caught.value.__cause__ is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("url", ["https://token.example/oauth/token", "https://ouraring.com.example/t",
+                                 "https://evilouraring.com/t", "http://api.ouraring.com/oauth/token"])
+def test_secret_bearing_requests_go_only_to_oura(url):
+    sent = []
+    with pytest.raises(auth.OuraAuthError):
+        auth._post(url, {"client_secret": "sec-1"}, lambda request, **kw: sent.append(request))
+    assert sent == []
+
+
+@pytest.mark.parametrize("url", ["https://api.ouraring.com/oauth/token", "https://cloud.ouraring.com/oauth/token",
+                                 "https://API.OURARING.COM./oauth/token"])
+def test_oura_token_hosts_pass(url):
+    assert auth._token_endpoint(url).scheme == "https"
 
 
 def test_outside_hermes_no_env_is_read(fake_ctx, monkeypatch):
@@ -112,7 +128,7 @@ def test_conduit_dispatch_goes_through_ctx_with_session(fake_ctx):
         return json.dumps({"ok": True, "devices": []})
 
     fake_ctx.tool_handlers["conduit_health"] = handler
-    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}, session_id="s-1") == {"ok": True, "devices": []}
+    assert conduit.dispatch_conduit({"action": "overview"}, session_id="s-1", ctx=fake_ctx) == {"ok": True, "devices": []}
     assert seen == [({"action": "overview"}, {"session_id": "s-1"})]
 
 
@@ -121,24 +137,44 @@ def test_conduit_failures_stay_quiet(fake_ctx):
         raise RuntimeError("synthetic private text")
 
     fake_ctx.tool_handlers["conduit_health"] = boom
-    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) is None
+    assert conduit.dispatch_conduit({"action": "overview"}, ctx=fake_ctx) is None
     fake_ctx.tool_handlers["conduit_health"] = lambda args, **kw: "not json"
-    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) is None
+    assert conduit.dispatch_conduit({"action": "overview"}, ctx=fake_ctx) is None
     fake_ctx.tool_handlers["conduit_health"] = lambda args, **kw: json.dumps(["list"])
-    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) is None
+    assert conduit.dispatch_conduit({"action": "overview"}, ctx=fake_ctx) is None
 
     class NoProbe:
         def has_plugin(self, plugin_id):
             raise AttributeError("older host")
 
     assert conduit.conduit_available(NoProbe()) is False
+    assert conduit.conduit_available() is False and conduit.dispatch_conduit({"action": "overview"}) is None  # unbound
+
+
+def test_frozen_sync_entry_reaches_conduit_through_the_bound_ctx(fake_ctx):
+    fake_ctx.plugins.add(conduit.CONDUIT_PLUGIN)
+    fake_ctx.tool_handlers["conduit_health"] = lambda args, **kw: json.dumps({"ok": True, "devices": []})
+    bound = conduit.bind_context(fake_ctx)
+    try:
+        assert conduit.conduit_available() is True
+        assert conduit.dispatch_conduit({"action": "overview"}) == {"ok": True, "devices": []}
+    finally:
+        conduit.unbind_context(bound)
+    assert conduit.conduit_available() is False
+
+
+def test_only_hermes_exact_missing_tool_reply_means_missing(fake_ctx):
+    for reply in ({"error": "Unknown tool: something_else"}, {"error": "Unknown tool: conduit_health", "hint": "x"},
+                  {"ok": False, "error": "Unknown tool: conduit_health"}):
+        fake_ctx.tool_handlers["conduit_health"] = lambda args, reply=reply, **kw: json.dumps(reply)
+        assert conduit.dispatch_conduit({"action": "overview"}, ctx=fake_ctx) == reply
 
 
 def test_loaded_plugin_without_its_tool_reads_as_missing(fake_ctx):
     fake_ctx.plugins.add(conduit.CONDUIT_PLUGIN)  # no conduit_health handler: Hermes answers "Unknown tool"
-    assert conduit.dispatch_conduit(fake_ctx, {"action": "overview"}) == {"ok": False, "error": "missing"}
+    assert conduit.dispatch_conduit({"action": "overview"}, ctx=fake_ctx) == {"ok": False, "error": "missing"}
     explicit = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync", "source": "conduit"})
-    assert explicit["status"] == "failed" and conduit.MISSING in explicit["warnings"][-1]
+    assert explicit["status"] == "failed" and conduit._ERRORS["missing"] in explicit["warnings"][-1]
     fake_ctx.call_mcp = lambda *a, **kw: {"data": {"metrics": [], "workouts": []}}
     fake_ctx.config.update(hae_backfill_days=1)
     auto = ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync"})

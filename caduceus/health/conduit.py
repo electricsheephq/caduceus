@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, deque
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,8 +18,10 @@ PARSER = "conduit_sync"
 PARSER_VERSION = "1"
 MISSING = "Conduit is not installed in this Hermes profile."
 CONDUIT_PLUGIN = "conduit_push"  # the Conduit plugin that provides the conduit_health tool
+_UNKNOWN_TOOL = "Unknown tool: conduit_health"  # Hermes's reply when no conduit_health tool is registered
+_CTX = ContextVar("caduceus_conduit_ctx", default=None)
 _ERRORS = {
-    "missing": MISSING,
+    "missing": "Conduit is loaded, but its health tool is not available in this Hermes profile.",
     "subagent": "Conduit shares health data only with the main conversation. Run the sync there.",
     "nothing_shared": "Conduit has no health data shared with this Hermes profile. "
                       "Turn it on in Conduit's Health settings on the phone.",
@@ -51,17 +54,30 @@ _REPLY_KEYS = {"daily": "days", "sleep": "nights", "workouts": "workouts"}
 _KINDS = {"daily": "metrics", "sleep": "sleep", "workouts": "workouts"}
 
 
-def conduit_available(ctx) -> bool:
+def bind_context(ctx):
+    """Name the plugin ctx for calls that do not pass one (the frozen 0.5.1 sync entry point)."""
+    return _CTX.set(ctx)
+
+
+def unbind_context(bound) -> None:
+    _CTX.reset(bound)
+
+
+def conduit_available(ctx=None) -> bool:
     """Whether the Conduit plugin is loaded and enabled in this Hermes profile."""
+    ctx = _CTX.get() if ctx is None else ctx
     try:
-        return ctx.has_plugin(CONDUIT_PLUGIN) is True
+        return ctx is not None and ctx.has_plugin(CONDUIT_PLUGIN) is True
     except Exception:
         return False
 
 
-def dispatch_conduit(ctx, args: dict, *, session_id=None) -> dict | None:
+def dispatch_conduit(args: dict, *, session_id=None, ctx=None) -> dict | None:
     """Call conduit_health through Hermes's public plugin API (in this plugin's scope), passing the session so
     Conduit's own conversation access check still applies."""
+    ctx = _CTX.get() if ctx is None else ctx
+    if ctx is None:
+        return None
     try:
         reply = ctx.dispatch_tool("conduit_health", args, session_id=session_id)
         if isinstance(reply, str):
@@ -70,9 +86,8 @@ def dispatch_conduit(ctx, args: dict, *, session_id=None) -> dict | None:
         return None  # reply text and exception details may contain health data
     if not isinstance(reply, dict):
         return None
-    error = reply.get("error")
-    if "ok" not in reply and isinstance(error, str) and error.startswith("Unknown tool"):
-        return {"ok": False, "error": "missing"}  # Conduit is loaded but its health tool is not
+    if set(reply) == {"error"} and reply["error"] == _UNKNOWN_TOOL:
+        return {"ok": False, "error": "missing"}  # the plugin is loaded, but its health tool is not registered
     return reply
 
 

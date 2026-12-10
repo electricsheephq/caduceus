@@ -217,7 +217,13 @@ def dispatch(ctx, tool: str, args: dict, *, session_id=None) -> dict:
     if tool not in handlers:
         raise ToolError(f"unknown tool {tool}")
     if tool == "caduceus_capture" and args.get("op") == "sync":
-        return _sync(ctx, args, session_id)
+        from .health import conduit
+
+        bound = conduit.bind_context(ctx)  # the frozen _sync reaches Conduit through this plugin's ctx
+        try:
+            return _sync(ctx, args, session_id)
+        finally:
+            conduit.unbind_context(bound)
     return handlers[tool](ctx, args)
 
 
@@ -1149,13 +1155,13 @@ def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     backfill = _backfill_days(ctx, "conduit")
     today = date.today()
     if overview is _OVERVIEW_UNSET:
-        overview = conduit.dispatch_conduit(ctx, {"action": "overview"}, session_id=session_id)
+        overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id, ctx=ctx)
     devices = conduit.devices_for(overview)
 
     def call(args):
         if args["action"] == "overview":
             return overview
-        return conduit.dispatch_conduit(ctx, args, session_id=session_id)
+        return conduit.dispatch_conduit(args, session_id=session_id, ctx=ctx)
 
     def sync_device(device_id, label):
         def run(samples, vault):
@@ -1219,8 +1225,8 @@ def _sync(ctx, args, session_id=None) -> dict:
         candidates = [name]
         if name == "auto":
             if overview is _OVERVIEW_UNSET:
-                overview = (conduit.dispatch_conduit(ctx, {"action": "overview"}, session_id=session_id)
-                            if conduit.conduit_available(ctx) else None)
+                overview = (conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+                            if conduit.conduit_available() else None)
             candidates = ["conduit" if conduit.devices_for(overview) else "hae"]
             if oura_auth.status()["connected"]:
                 candidates.append("oura")
