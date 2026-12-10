@@ -1,8 +1,8 @@
 # Roadmap
 
-Updated 2026-12-05, after 0.8.0.
+Updated 2026-12-10, after 0.8.1.
 
-**Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, and 0.8.0 added computed signals and an opt-in check-in at the owner's request.
+**Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
 The work is grouped into Now, Next and Later. Only Now and Next count toward progress. Later items have no release date, and a version number is set only when a release is cut. The [CHANGELOG](CHANGELOG.md) lists what shipped. The [VISION](VISION.md) gives the goal and the non-goals.
 
