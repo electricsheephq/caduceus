@@ -35,6 +35,7 @@ except ImportError:  # Windows still serializes refresh in this process.
 
 DEFAULTS = {
     "oura_client_id": "",
+    "oura_client_id_keychain_service": "OURA_CLIENT_ID",
     "oura_keychain_service": "OURA_CLIENT_SECRET",
     "oura_authorize_url": "https://cloud.ouraring.com/oauth/authorize",
     "oura_token_url": "https://api.ouraring.com/oauth/token",
@@ -91,16 +92,43 @@ def _keychain(service, runner):
         return ""
 
 
+_SAME_ITEM = ("The Oura client ID and client secret must come from different places. Check the Keychain items that "
+              "oura_client_id_keychain_service and oura_keychain_service name.")
+_SCOPE_ERROR = ("Hermes could not read the Oura credentials for this profile here. "
+                "Run the Oura step again from a conversation in this profile.")
+
+
+def _secret(name):
+    """A credential from Hermes's profile-scoped secret reader (the profile's .env or process env)."""
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:  # not running inside Hermes
+        return ""
+    try:
+        value = get_secret(name)
+    except Exception:  # e.g. no profile scope while multiplexing: never substitute another store's value
+        raise OuraCredentialsError(_SCOPE_ERROR) from None
+    return value if isinstance(value, str) else ""
+
+
 def _credentials(ctx, runner):
     runner = runner or subprocess.run
-    client_id = (_config(ctx, "oura_client_id") or os.environ.get("OURA_CLIENT_ID") or
-                 _keychain("OURA_CLIENT_ID", runner))
-    secret_value = (os.environ.get("OURA_CLIENT_SECRET") or
-                    _keychain(_config(ctx, "oura_keychain_service"), runner))
+    # A Keychain item named in the settings is a read-only fallback. The secret goes only to Oura's token endpoint;
+    # the client ID is public and also appears in the consent link.
+    client_id = _config(ctx, "oura_client_id") or _secret("OURA_CLIENT_ID")
+    if not client_id:
+        id_service = _config(ctx, "oura_client_id_keychain_service")
+        if id_service == _config(ctx, "oura_keychain_service"):  # never read the secret's item as the public ID
+            raise OuraCredentialsError(_SAME_ITEM)
+        client_id = _keychain(id_service, runner)
+    secret_value = _secret("OURA_CLIENT_SECRET") or _keychain(_config(ctx, "oura_keychain_service"), runner)
     if not secret_value:
         raise OuraCredentialsError("The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)")
     if not isinstance(client_id, str) or not client_id:
-        raise OuraCredentialsError("Set the Oura client ID in Caduceus settings, the environment or the macOS Keychain.")
+        raise OuraCredentialsError("Set the Oura client ID in Caduceus settings, as the OURA_CLIENT_ID secret in Hermes "
+                                   "or in the macOS Keychain.")
+    if client_id == secret_value:  # the client ID goes into the consent link shown in chat: never the secret
+        raise OuraCredentialsError(_SAME_ITEM)
     return {"client_id": client_id, "client_secret": secret_value}
 
 
@@ -234,6 +262,15 @@ def _endpoint(url):
     raise OuraAuthError("Oura authorize and token endpoints must be HTTPS URLs.")
 
 
+def _token_endpoint(url):
+    """The client secret and refresh tokens go only to an HTTPS endpoint on Oura's own domain."""
+    parts = _endpoint(url)
+    host = parts.hostname.lower().rstrip(".")
+    if host != "ouraring.com" and not host.endswith(".ouraring.com"):
+        raise OuraAuthError("The Oura token endpoint must be an HTTPS address on ouraring.com.")
+    return parts
+
+
 def _usable_string(value):
     return isinstance(value, str) and bool(value) and all("!" <= char <= "~" for char in value)
 
@@ -246,7 +283,7 @@ def _token_reply(response):
 
 
 def _post(url, form, opener, *, refresh=None, scopes=()):
-    _endpoint(url)
+    _token_endpoint(url)
     try:
         request = Request(url, data=urlencode(form).encode(), method="POST", headers={
             "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
@@ -460,7 +497,7 @@ def start_connect(ctx, *, opener=None, runner=None) -> str:
     redirect = _redirect(_config(ctx, "oura_redirect_uri"))
     authorize = _endpoint(_config(ctx, "oura_authorize_url"))
     token_url = _config(ctx, "oura_token_url")
-    _endpoint(token_url)
+    _token_endpoint(token_url)
     scopes = _scopes(_config(ctx, "oura_scopes"))
     if not scopes:
         raise OuraAuthError("Set oura_scopes to a list of Oura permission names.")

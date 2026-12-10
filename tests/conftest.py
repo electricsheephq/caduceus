@@ -1,6 +1,7 @@
 """Shared fixtures. FakeCtx follows heartbeat2's Hermes-loader package pattern; the network is
 blocked for every test; each test gets its own data directory; real-file checks are opt-in."""
 import importlib.util
+import json
 import os
 import socket
 import subprocess
@@ -23,6 +24,16 @@ class FakeCtx:
         self.config = dict(config or {})
         self.tools, self.commands, self.cli_commands = {}, {}, {}
         self.skills, self.blueprints, self.hooks = {}, {}, {}
+        self.plugins, self.tool_handlers = set(), {}
+
+    def has_plugin(self, plugin_id):
+        return plugin_id in self.plugins
+
+    def dispatch_tool(self, tool_name, args, **kwargs):
+        handler = self.tool_handlers.get(tool_name)
+        if handler is None:
+            return json.dumps({"error": f"Unknown tool: {tool_name}"})
+        return handler(args, **kwargs)
 
     def register_tool(self, name, **kwargs):
         self.tools[name] = kwargs
@@ -164,6 +175,32 @@ def samples(data_dir):
 @pytest.fixture
 def fake_ctx():
     return FakeCtx()
+
+
+@pytest.fixture(autouse=True)
+def hermes_secret_scope(monkeypatch):
+    """Hermes's agent.secret_scope: the real one when Hermes is importable (the real-loader job), otherwise a
+    stand-in that behaves like it with no profile scope and no multiplexing (get_secret reads the process env).
+    Tests that need another answer replace get_secret."""
+    from types import ModuleType
+
+    try:
+        real = importlib.util.find_spec("agent.secret_scope") is not None
+    except (ImportError, ValueError):
+        real = False
+    if real:  # never shadow a real Hermes "agent" package
+        return importlib.import_module("agent.secret_scope")
+    package, module = ModuleType("agent"), ModuleType("agent.secret_scope")
+    module.reads = []
+
+    def get_secret(name, default=None):
+        module.reads.append(name)
+        return os.environ.get(name, default)
+
+    module.get_secret, package.secret_scope = get_secret, module
+    monkeypatch.setitem(sys.modules, "agent", package)
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", module)
+    return module
 
 
 @pytest.fixture(autouse=True)

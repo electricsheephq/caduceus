@@ -75,8 +75,8 @@ The default sync uses Conduit when it has shared health data and Health Auto Exp
 ### Oura Ring
 
 Offer `/caduceus oura connect` if the user wants to link a ring. They need an Oura developer app with the redirect
-`http://localhost:8765/callback`, a client ID in the plugin settings, and a client secret in the Hermes environment
-or macOS Keychain. After they approve access in their browser, use `caduceus_capture op=sync source=oura` and report
+`http://localhost:8765/callback`, a client ID (the `oura_client_id` setting, the `OURA_CLIENT_ID` secret in Hermes or
+a macOS Keychain item), and a client secret as the `OURA_CLIENT_SECRET` secret in Hermes or in the macOS Keychain. After they approve access in their browser, use `caduceus_capture op=sync source=oura` and report
 the counts. Check `health_sources.oura` in settings for connection and sync status.
 
 Oura can supply daily scores and bedtime guidance, heart rate and HRV, sessions, workouts, tags, ring details

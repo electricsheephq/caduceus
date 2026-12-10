@@ -28,7 +28,7 @@ and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the 
 like any message;
 no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
 Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
-(api.ouraring.com) and stores the replies in your vault on this machine. It sends your client credentials only to Oura's token endpoint.
+(api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
 Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
@@ -46,8 +46,9 @@ The same disclosure appears in the README and the manifest.
   - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`;
   - `oura/token.json`: the per-profile Oura tokens (mode `0600` in a `0700` folder), written with an atomic replace.
 - Oura refresh tokens are single-use. Caduceus locks `oura/token.lock`, re-reads the token before refreshing and
-  saves the reply before releasing the lock. The client secret comes from `OURA_CLIENT_SECRET` in the Hermes
-  environment or from macOS Keychain. Keep it out of plugin config and chat.
+  saves the reply before releasing the lock. The client secret comes from the `OURA_CLIENT_SECRET` secret, read
+  through Hermes's profile-scoped secret reader, or from the macOS Keychain item named in the `oura_keychain_service`
+  setting. It is sent only to Oura's token endpoint. Keep it out of plugin config and chat.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.

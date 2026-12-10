@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.8.0"
+version: "0.8.1"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -13,7 +13,7 @@ description: >-
   like any message;
   no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
   Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
-  (api.ouraring.com) and stores the replies in your vault on this machine. It sends your client credentials only to Oura's token endpoint.
+  (api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
   Includes a report-a-problem skill: the agent drafts a bug report, asks you to
   check it holds no health data, and files it to this repository with `gh` only after you
   approve the draft.
@@ -24,6 +24,13 @@ kind: standalone
 requires_hermes: ">=0.23.0"
 license: Apache-2.0
 homepage: https://github.com/electricsheephq/caduceus
+optional_env:
+  - name: OURA_CLIENT_ID
+    description: "Your Oura developer app's client ID, used only by /caduceus oura connect and Oura token refreshes. Optional: the oura_client_id setting or a macOS Keychain item also work."
+    secret: true
+  - name: OURA_CLIENT_SECRET
+    description: "Your Oura developer app's client secret, sent only to Oura's token endpoint. Optional: a macOS Keychain item named in the oura_keychain_service setting also works."
+    secret: true
 config_schema:
   hae_mcp_server:
     type: str
@@ -44,12 +51,17 @@ config_schema:
     type: str
     default: ""
     label: "Oura client ID"
-    description: "The client ID from your Oura developer app. Leave blank to use OURA_CLIENT_ID from the environment or macOS Keychain."
+    description: "The client ID from your Oura developer app. Leave blank to use the OURA_CLIENT_ID secret in Hermes or the macOS Keychain item named in oura_client_id_keychain_service."
+  oura_client_id_keychain_service:
+    type: str
+    default: "OURA_CLIENT_ID"
+    label: "Oura client ID Keychain service"
+    description: "The macOS Keychain service for the Oura client ID when neither the oura_client_id setting nor the OURA_CLIENT_ID secret in Hermes is set."
   oura_keychain_service:
     type: str
     default: "OURA_CLIENT_SECRET"
     label: "Oura Keychain service"
-    description: "The macOS Keychain service for the Oura client secret when OURA_CLIENT_SECRET is absent from the environment."
+    description: "The macOS Keychain service for the Oura client secret when the OURA_CLIENT_SECRET secret in Hermes is not set. Its value is sent only to Oura's token endpoint."
   oura_authorize_url:
     type: str
     default: "https://cloud.ouraring.com/oauth/authorize"

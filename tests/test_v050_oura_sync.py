@@ -296,7 +296,7 @@ def test_ops_auto_adds_oura_and_keeps_shapes_and_distinct_job_key(fake_ctx, monk
     overview = {"ok": True, "devices": [{"id": "synthetic-phone"}]}
     conduit_result = {"status": "running", "kind": "conduit_sync"}
 
-    def dispatch_conduit(args, *, session_id=None):
+    def dispatch_conduit(args, *, session_id=None, ctx=None):
         assert args == {"action": "overview"}
         return overview
 
@@ -304,7 +304,7 @@ def test_ops_auto_adds_oura_and_keeps_shapes_and_distinct_job_key(fake_ctx, monk
         assert cached_overview is overview
         return {"conduit": conduit_result.copy()}
 
-    monkeypatch.setattr(conduit, "conduit_available", lambda: True)
+    monkeypatch.setattr(conduit, "conduit_available", lambda ctx=None: True)
     monkeypatch.setattr(conduit, "dispatch_conduit", dispatch_conduit)
     monkeypatch.setattr(ops, "_sync_conduit", sync_conduit)
     monkeypatch.setattr(oura, "OuraClient", lambda provider: CollectionClient())

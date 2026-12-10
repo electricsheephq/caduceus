@@ -217,8 +217,19 @@ def dispatch(ctx, tool: str, args: dict, *, session_id=None) -> dict:
     if tool not in handlers:
         raise ToolError(f"unknown tool {tool}")
     if tool == "caduceus_capture" and args.get("op") == "sync":
-        return _sync(ctx, args, session_id)
+        return _bound_sync(ctx, args, session_id)
     return handlers[tool](ctx, args)
+
+
+def _bound_sync(ctx, args, session_id=None):
+    """Every sync entry: the frozen _sync reaches Conduit through this call's plugin ctx."""
+    from .health import conduit
+
+    bound = conduit.bind_context(ctx)
+    try:
+        return _sync(ctx, args, session_id)
+    finally:
+        conduit.unbind_context(bound)
 
 
 # ---------------------------------------------------------------- caduceus_search
@@ -1144,18 +1155,18 @@ _OVERVIEW_UNSET = object()
 def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     from .health import conduit
 
-    if not conduit.conduit_available():
+    if not conduit.conduit_available(ctx):
         raise ToolError(conduit.MISSING)
     backfill = _backfill_days(ctx, "conduit")
     today = date.today()
     if overview is _OVERVIEW_UNSET:
-        overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id)
+        overview = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id, ctx=ctx)
     devices = conduit.devices_for(overview)
 
     def call(args):
         if args["action"] == "overview":
             return overview
-        return conduit.dispatch_conduit(args, session_id=session_id)
+        return conduit.dispatch_conduit(args, session_id=session_id, ctx=ctx)
 
     def sync_device(device_id, label):
         def run(samples, vault):
@@ -1548,7 +1559,7 @@ def _settings(ctx) -> dict:
     return {**policy.describe(), "research_watch": _cfg(ctx, "research_watch", True),
             "research_topics": _cfg(ctx, "research_topics", []), "vault_hint": _cfg(ctx, "vault_hint", True),
             "data_dir": str(data_dir()), "counts": counts, "clinical_replay": clinical_replay,
-            "health_sources": {"conduit": {"available": conduit_available()}, "oura": oura,
+            "health_sources": {"conduit": {"available": conduit_available(ctx)}, "oura": oura,
                                "hae": {"server": _hae_server(ctx)},
                                "sync_sources": _sync_sources(ctx), "source_preference": _preference(ctx)[0]},
             "note": ("The vault stays on this machine; tools return only slices of it. Only the user can change "
@@ -1570,7 +1581,7 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "import":
         return _import(args, ctx=ctx)
     if op == "sync":
-        return _sync(ctx, args)
+        return _bound_sync(ctx, args)
     if op == "medication":
         return _medication(ctx, args)
     if op == "journal":

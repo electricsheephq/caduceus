@@ -1,10 +1,8 @@
 import json
 import sqlite3
-import sys
 from contextlib import closing
 from datetime import date, timedelta
 from threading import Event
-from types import ModuleType
 
 import pytest
 
@@ -43,24 +41,21 @@ def server(*, device=None, days=None, nights=None, workouts=None):
 
 
 @pytest.fixture
-def fake_registry(monkeypatch):
+def fake_registry(fake_ctx):
+    """Conduit as Hermes's public plugin API shows it: the plugin is loaded and its tool is dispatched by name."""
     def install(call=None, *, as_json=False):
         seen = []
+        if call is None:
+            return seen
 
-        class Registry:
-            def get_entry(self, name):
-                assert name == "conduit_health"
-                return object() if call is not None else None
+        def conduit_health(args, **kwargs):
+            assert set(kwargs) == {"session_id"}
+            seen.append((dict(args), kwargs["session_id"]))
+            result = call(args)
+            return json.dumps(result) if as_json else result
 
-            def dispatch(self, name, args, *, session_id=None):
-                assert name == "conduit_health"
-                seen.append((dict(args), session_id))
-                result = call(args)
-                return json.dumps(result) if as_json else result
-
-        module = ModuleType("tools.registry")
-        module.registry = Registry()
-        monkeypatch.setitem(sys.modules, "tools.registry", module)
+        fake_ctx.plugins.add(conduit.CONDUIT_PLUGIN)
+        fake_ctx.tool_handlers["conduit_health"] = conduit_health
         return seen
 
     return install

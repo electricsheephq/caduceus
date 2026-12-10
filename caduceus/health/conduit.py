@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, deque
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,7 +17,11 @@ from .trends import recompute_rollups, type_id
 PARSER = "conduit_sync"
 PARSER_VERSION = "1"
 MISSING = "Conduit is not installed in this Hermes profile."
+CONDUIT_PLUGIN = "conduit_push"  # the Conduit plugin that provides the conduit_health tool
+_UNKNOWN_TOOL = "Unknown tool: conduit_health"  # Hermes's reply when no conduit_health tool is registered
+_CTX = ContextVar("caduceus_conduit_ctx", default=None)
 _ERRORS = {
+    "missing": "Conduit is loaded, but its health tool is not available in this Hermes profile.",
     "subagent": "Conduit shares health data only with the main conversation. Run the sync there.",
     "nothing_shared": "Conduit has no health data shared with this Hermes profile. "
                       "Turn it on in Conduit's Health settings on the phone.",
@@ -49,30 +54,41 @@ _REPLY_KEYS = {"daily": "days", "sleep": "nights", "workouts": "workouts"}
 _KINDS = {"daily": "metrics", "sleep": "sleep", "workouts": "workouts"}
 
 
-def _registry():
+def bind_context(ctx):
+    """Name the plugin ctx for calls that do not pass one (the frozen 0.5.1 sync entry point)."""
+    return _CTX.set(ctx)
+
+
+def unbind_context(bound) -> None:
+    _CTX.reset(bound)
+
+
+def conduit_available(ctx=None) -> bool:
+    """Whether the Conduit plugin is loaded and enabled in this Hermes profile."""
+    ctx = _CTX.get() if ctx is None else ctx
     try:
-        from tools.registry import registry
+        return ctx is not None and ctx.has_plugin(CONDUIT_PLUGIN) is True
     except Exception:
-        return None
-    return registry if registry.get_entry("conduit_health") is not None else None
+        return False
 
 
-def conduit_available() -> bool:
-    return _registry() is not None
-
-
-def dispatch_conduit(args: dict, *, session_id=None) -> dict | None:
-    """Call conduit_health in-process, preserving its conversation access check."""
-    registry = _registry()
-    if registry is None:
+def dispatch_conduit(args: dict, *, session_id=None, ctx=None) -> dict | None:
+    """Call conduit_health through Hermes's public plugin API (in this plugin's scope), passing the session so
+    Conduit's own conversation access check still applies."""
+    ctx = _CTX.get() if ctx is None else ctx
+    if ctx is None:
         return None
     try:
-        reply = registry.dispatch("conduit_health", args, session_id=session_id)
+        reply = ctx.dispatch_tool("conduit_health", args, session_id=session_id)
         if isinstance(reply, str):
             reply = json.loads(reply)
     except Exception:
         return None  # reply text and exception details may contain health data
-    return reply if isinstance(reply, dict) else None
+    if not isinstance(reply, dict):
+        return None
+    if set(reply) == {"error"} and reply["error"] == _UNKNOWN_TOOL:
+        return {"ok": False, "error": "missing"}  # the plugin is loaded, but its health tool is not registered
+    return reply
 
 
 def devices_for(overview):
