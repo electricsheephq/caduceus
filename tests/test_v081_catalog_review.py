@@ -187,3 +187,10 @@ def test_conduit_not_loaded_is_missing_without_a_dispatch(fake_ctx):
     with pytest.raises(ToolError, match=re.escape(conduit.MISSING)):
         ops.dispatch(fake_ctx, "caduceus_capture", {"op": "sync", "source": "conduit"})
     assert calls == []
+
+
+def test_a_secret_never_becomes_the_client_id(fake_ctx, darwin):
+    fake_ctx.config.update(oura_client_id_keychain_service="OURA_CLIENT_SECRET")  # both settings name one item
+    with pytest.raises(auth.OuraCredentialsError) as caught:
+        auth._credentials(fake_ctx, keychain({"OURA_CLIENT_SECRET": "sec-k"}, []))
+    assert "sec-k" not in str(caught.value)

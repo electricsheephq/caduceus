@@ -171,8 +171,9 @@ Register an app in the [Oura developer portal](https://developer.ouraring.com/) 
 secret in Hermes (the profile's `.env`), or in the macOS Keychain under the service named in the
 `oura_client_id_keychain_service` setting (default `OURA_CLIENT_ID`). Put the client secret in Hermes as the
 `OURA_CLIENT_SECRET` secret, or in the macOS Keychain under the service named in the `oura_keychain_service` setting
-(default `OURA_CLIENT_SECRET`). Caduceus reads both secrets through Hermes's profile-scoped secret reader, and sends the
-client secret only to Oura's token endpoint. Keychain items belong to your macOS account, not to a Hermes profile: if
+(default `OURA_CLIENT_SECRET`). Caduceus reads the `OURA_CLIENT_ID` and `OURA_CLIENT_SECRET` secrets through Hermes's
+profile-scoped secret reader and Keychain items directly, and sends the client secret only to Oura's token endpoint.
+Keychain items belong to your macOS account, not to a Hermes profile: if
 several profiles on one Mac use Oura, give each its own service names in these settings. Run
 `/caduceus oura connect`, then open the link and approve access. Check the connection with `/caduceus oura status`.
 If Hermes runs on another machine and the callback page doesn't load, copy the full address and run

@@ -119,7 +119,11 @@ def _credentials(ctx, runner):
     if not secret_value:
         raise OuraCredentialsError("The Oura client secret could not be read (OURA_CLIENT_SECRET or the macOS Keychain)")
     if not isinstance(client_id, str) or not client_id:
-        raise OuraCredentialsError("Set the Oura client ID in Caduceus settings, the environment or the macOS Keychain.")
+        raise OuraCredentialsError("Set the Oura client ID in Caduceus settings, as the OURA_CLIENT_ID secret in Hermes "
+                                   "or in the macOS Keychain.")
+    if client_id == secret_value:  # the client ID goes into the consent link shown in chat: never the secret
+        raise OuraCredentialsError("The Oura client ID and client secret are the same value. Check the Keychain items "
+                                   "that oura_client_id_keychain_service and oura_keychain_service name.")
     return {"client_id": client_id, "client_secret": secret_value}
 
 
