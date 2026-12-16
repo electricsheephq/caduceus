@@ -47,8 +47,8 @@ METRICS = {
     "vo2max_oura": ("oura:vo2max", "mL/min·kg", "mean"),
 }
 
-DEFAULT_PREFERENCE = {metric: ("apple", "conduit", "hae", "oura") for metric in METRICS}
-DEFAULT_PREFERENCE["sleep_hours"] = ("oura", "apple", "conduit", "hae")
+DEFAULT_PREFERENCE = {metric: ("apple", "conduit", "eva01", "hae", "oura") for metric in METRICS}
+DEFAULT_PREFERENCE["sleep_hours"] = ("oura", "apple", "conduit", "eva01", "hae")
 _PROVIDERS = frozenset(DEFAULT_PREFERENCE["sleep_hours"])
 PREFERENCE_WARNING = "Ignored unknown metrics or providers in source_preference."
 
@@ -142,7 +142,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         "FROM json_each(?) AS metric, json_each(metric.value) AS provider), "
         "mapped AS (SELECT *, CASE type " + cases + " END AS metric FROM sample), "
         "normalized AS (SELECT metric,local_day AS day,source_name,provider, "
-        "CASE WHEN provider='conduit' THEN source_id END AS device_source,CASE metric " + normal + " END AS v "
+        "CASE WHEN provider IN ('conduit','eva01') THEN source_id END AS device_source,CASE metric " + normal + " END AS v "
         "FROM mapped WHERE metric IS NOT NULL), "
         "source_totals AS (SELECT metric,day,source_name,provider,device_source,SUM(v) AS total,COUNT(v) AS n "
         "FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider,device_source), "
@@ -179,7 +179,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         offset = timezone(timedelta(minutes=offset_min))
         start = datetime.fromisoformat(first).astimezone(offset)
         end = datetime.fromisoformat(last).astimezone(offset)
-        if provider == "conduit":  # already a summary for Conduit's named night
+        if provider in ("conduit", "eva01"):  # already a summary for Conduit/EVA01's named night
             if start < end:
                 add_interval(day, source, provider, start, end, source_id)
             continue

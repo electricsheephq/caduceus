@@ -2,6 +2,34 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.9.0 — 2026-12-16
+
+**A new health source: EVA01 Connect.** Caduceus can now copy the health data the EVA01 Connect iPhone app already
+synced into this Hermes profile, in the same shape as Conduit.
+
+- **`caduceus_capture op=sync source=eva01`** copies EVA01's day buckets (the same metrics as Conduit), sleep nights and
+  workouts into the vault, one source per device. The first sync reads 365 days (`eva01_backfill_days`); later syncs
+  read again from 62 days before the last successful sync (or `eva01_backfill_days`, if shorter), because EVA01 Connect
+  can upload up to 60 days of data at once. Run it in the main conversation: EVA01 Connect shares health data only
+  there, so a scheduled sync (the Health sync blueprint or another cron job) can't read it.
+- **Trends rank EVA01 after Apple Health and Conduit**, before Health Auto Export; `source_preference` accepts `eva01`.
+  Sleep hours still prefer Oura first.
+- **Day boundaries use the phone's time zone.** If EVA01 doesn't report one, Caduceus uses this machine's time zone and
+  says so in the sync's warnings. Sleep nights keep the phone's offset.
+- **A first sync that finds nothing yet** (a new phone that hasn't uploaded) fails with a clear message, so the next
+  sync reads the same days again.
+- **Settings show whether EVA01 Connect is available** (`health_sources.eva01.available`).
+- **Values Caduceus can't use** (a different unit, an out-of-range number, a summary with no value) are counted in the
+  sync's `skip_reasons` and don't fail the sync.
+- `sync_sources: ["auto"]` is unchanged and does not include EVA01.
+- The setup and guide skills now say that Caduceus never syncs by itself, and when to sync first.
+- CI also runs the real Hermes loader tests on Hermes v1.0.0.
+
+**Upgrading:** nothing to do. On first open the vault's sync index is rebuilt once so repeated EVA01 syncs are allowed,
+and the daily trend rollups are recomputed once because the default source order changed; values for existing sources
+do not change. Going back to 0.8.x keeps any EVA01 rows in the vault; 0.8.x ranks them like Apple Health export data
+and splits an EVA01 night that ends after noon, so its trends can differ on days with EVA01 data.
+
 ## 0.8.1 — 2026-12-10
 
 **Fixes from the Hermes plugin catalog review.** Nothing changes in what Caduceus stores, syncs or answers.

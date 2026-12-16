@@ -31,7 +31,8 @@ from .health import oura_metrics, oura_views
 from .tools import MEDICATION_RULE, ToolError
 
 _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90,
-                    "conduit_backfill_days": 365, "sync_sources": ["auto"], "source_preference": [],
+                    "conduit_backfill_days": 365, "eva01_backfill_days": 365,
+                    "sync_sources": ["auto"], "source_preference": [],
                     "checkin_signal": False}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
@@ -223,12 +224,14 @@ def dispatch(ctx, tool: str, args: dict, *, session_id=None) -> dict:
 
 def _bound_sync(ctx, args, session_id=None):
     """Every sync entry: the frozen _sync reaches Conduit through this call's plugin ctx."""
-    from .health import conduit
+    from .health import conduit, eva01
 
     bound = conduit.bind_context(ctx)
+    bound_eva01 = eva01.bind_context(ctx)
     try:
         return _sync(ctx, args, session_id)
     finally:
+        eva01.unbind_context(bound_eva01)
         conduit.unbind_context(bound)
 
 
@@ -1215,14 +1218,50 @@ def _sync_sources(ctx) -> list:
     return configured if isinstance(configured, list) else _CONFIG_DEFAULTS["sync_sources"]
 
 
+def _sync_eva01(ctx, preference, session_id):
+    from .health import eva01
+
+    if not eva01.eva01_available(ctx):
+        raise ToolError(eva01.MISSING)
+    backfill = _backfill_days(ctx, "eva01")
+    overview = eva01.dispatch_eva01({"kind": "overview"}, session_id=session_id, ctx=ctx)
+    devices = eva01.devices_for(overview)
+
+    def sync_device(device_id, label):
+        def call(args):
+            if args == {"kind": "overview"}:
+                return overview
+            return eva01.dispatch_eva01(args, session_id=session_id, ctx=ctx)
+
+        def run(samples, vault):
+            today = date.today()
+            return eva01.sync_eva01(call, samples, vault, backfill_days=backfill, today=today,
+                                    preference=preference, device_id=device_id or None)
+
+        return _sync_job(eva01.PARSER, lambda vault: eva01.source_for(vault, device_id, label), run, "EVA01")
+
+    if not devices:
+        return {"eva01": sync_device("", "EVA01")}
+    out = {}
+    for device, label in devices:
+        key = "eva01" if len(devices) == 1 else "eva01" + label.removeprefix("EVA01")
+        try:
+            out[key] = sync_device(device["id"], label)
+        except ToolError as exc:
+            if len(devices) == 1:
+                raise
+            out[key] = {"status": "failed", "error": str(exc)}
+    return out
+
+
 def _sync(ctx, args, session_id=None) -> dict:
     from .health import conduit
 
-    syncers = {"hae": _sync_hae, "conduit": _sync_conduit, "oura": _sync_oura}
+    syncers = {"hae": _sync_hae, "conduit": _sync_conduit, "eva01": _sync_eva01, "oura": _sync_oura}
     source = args.get("source", "all")
     explicit = source != "all"
     if explicit and source not in tuple(syncers):
-        raise ToolError("source must be one of hae, conduit, oura or all")
+        raise ToolError("source must be one of hae, conduit, eva01, oura or all")
     preference, warnings = _preference(ctx)
     names = []
     overview = _OVERVIEW_UNSET
@@ -1248,6 +1287,8 @@ def _sync(ctx, args, session_id=None) -> dict:
         try:
             if name == "conduit":
                 results.update(_sync_conduit(ctx, preference, session_id, overview))
+            elif name == "eva01":
+                results.update(_sync_eva01(ctx, preference, session_id))
             else:
                 results[name] = syncers[name](ctx, preference, session_id)
         except ToolError as exc:
@@ -1539,6 +1580,7 @@ def _oura_status(vault, policy):
 
 def _settings(ctx) -> dict:
     from .health.conduit import conduit_available
+    from .health.eva01 import eva01_available
 
     policy = policy_for(ctx)
     with _Store() as store:
@@ -1559,7 +1601,8 @@ def _settings(ctx) -> dict:
     return {**policy.describe(), "research_watch": _cfg(ctx, "research_watch", True),
             "research_topics": _cfg(ctx, "research_topics", []), "vault_hint": _cfg(ctx, "vault_hint", True),
             "data_dir": str(data_dir()), "counts": counts, "clinical_replay": clinical_replay,
-            "health_sources": {"conduit": {"available": conduit_available(ctx)}, "oura": oura,
+            "health_sources": {"conduit": {"available": conduit_available(ctx)},
+                               "eva01": {"available": eva01_available(ctx)}, "oura": oura,
                                "hae": {"server": _hae_server(ctx)},
                                "sync_sources": _sync_sources(ctx), "source_preference": _preference(ctx)[0]},
             "note": ("The vault stays on this machine; tools return only slices of it. Only the user can change "

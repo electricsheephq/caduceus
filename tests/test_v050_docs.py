@@ -24,7 +24,7 @@ def test_conduit_disclosure_and_setup_match_the_manifest(fake_ctx):
     assert "## 0.5.0" in (ROOT / "CHANGELOG.md").read_text().splitlines()
     load_plugin_package().register(fake_ctx)
     schema = fake_ctx.tools["caduceus_capture"]["schema"]["parameters"]["properties"]
-    assert schema["source"]["enum"] == ["hae", "conduit", "oura", "all"]
+    assert schema["source"]["enum"] == ["hae", "conduit", "eva01", "oura", "all"]
     blueprint = fake_ctx.blueprints["hae-sync"]
     assert blueprint["title"] == "Health sync"
     assert all(term in blueprint["prompt_template"] for term in ("[SILENT]", "previous_sync", "sources map"))
