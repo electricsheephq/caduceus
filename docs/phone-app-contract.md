@@ -79,14 +79,17 @@ other. Trends rank `phone` after EVA01 and before Health Auto Export (sleep hour
 - Request dates are calendar days (`YYYY-MM-DD`) in the device's current `time_zone` (an IANA name such as
   `Europe/Berlin`). `start_date` is included, `end_date` is not. Caduceus works out "today" in the device's zone.
 - An entry's `date` is the local day where it happened, so entries recorded in another time zone keep their dates
-  when the user travels. Caduceus checks a night or workout `date` against its own timestamp's offset.
+  when the user travels. Caduceus checks a night or workout `date` against its own timestamp's offset. Daily metrics
+  and workouts without `start` and `end` are placed in the device's current zone; their dates and values don't
+  change.
 - Timestamps (`wake_time`, `start`, `end`, `last_sync`) are ISO 8601 with an offset or `Z`; one without is rejected.
 - **Nights.** Key each sleep segment by when it ends, at that timestamp's local time: a segment ending before 18:00
   belongs to that day's night; one ending at or after 18:00 to the next day's night. Send one entry per night with the
   total `asleep_min` of its segments (0 to 1440; 0 deletes the night) and the `wake_time` of its last segment.
 - **Workouts.** A workout belongs to the local day it starts (at its `start` timestamp's offset). `id` is a non-empty
-  string, unique and stable per device. When `start` and `end` are given they set the times and `duration_min` is
-  informational; otherwise the workout is placed at noon on `date` and lasts `duration_min`.
+  string, unique and stable per device; `type`, if sent, is a string such as `running`. When `start` and `end` are
+  given they set the times and `duration_min` is informational; otherwise the workout is placed at noon on `date` and
+  lasts `duration_min`.
 - Per device: at most one entry per date for days and nights. Device `id`s are stable, non-empty strings, unique within
   one overview. All numbers are finite.
 
