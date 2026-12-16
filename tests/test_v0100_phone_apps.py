@@ -224,13 +224,76 @@ def test_declaration_rejects_before_any_dispatch(bus, case):
     assert ctx.calls == [] and len(ctx.query_ids) == 1
 
 
+def test_sync_on_event_worker_fails_before_emitting_or_dispatching(bus, monkeypatch):
+    ctx = bus(RING)
+    ctx.load("ring", handler())
+
+    def sync_on_worker():
+        with monkeypatch.context() as worker_patch:
+            worker_patch.setattr(current_thread(), "name", "hermes-plugin-events")
+            return sync(ctx)
+
+    result = ctx.executor.submit(sync_on_worker).result(timeout=5)
+    assert result["sources"]["Ring"]["status"] == "failed"
+    assert ctx.query_ids == [] and ctx.calls == []
+
+
+@pytest.mark.parametrize("silent_listener", [False, True], ids=["zero-emitted", "no-answer"])
+def test_missing_declaration_can_retry_with_zero_dispatch_on_failure(bus, silent_listener):
+    ctx = bus(RING)
+    ctx.load("ring", handler(), declare=False)
+    if silent_listener:
+        ctx.subscribe("caduceus:phone_app_query", lambda **_: None, owner="ring")
+
+    result = sync(ctx)["sources"]["Ring"]
+    assert result["status"] == "failed"
+    assert len(ctx.query_ids) == 1 and ctx.calls == []
+
+    ctx.unload("ring")
+    ctx.load("ring", handler())
+    assert sync(ctx)["status"] == "succeeded"
+    assert len(set(ctx.query_ids)) == 2 and {call[0] for call in ctx.calls} == {"ring_health"}
+
+
+@pytest.mark.parametrize("band_answers", [False, True])
+def test_listed_app_cannot_answer_for_another_listed_app(bus, band_answers):
+    ctx = bus(RING, BAND)
+    ctx.load("ring", handler(), declare=False)
+    ctx.load("band", handler(), declare=band_answers)
+    ctx.subscribe("caduceus:phone_app_query", lambda query_id: ctx.emit(
+        "phone_app", {"query_id": query_id, "tool": "band_health", "contract": phoneapp.CONTRACT}, owner="ring"),
+        owner="ring")
+
+    result = sync(ctx)
+    assert result["sources"]["Ring"]["status"] == "failed"
+    assert result["sources"]["Band: Home"]["status"] == ("succeeded" if band_answers else "failed")
+    assert {call[0] for call in ctx.calls} == ({"band_health"} if band_answers else set())
+
+
+def test_register_defers_phone_config_and_subscription_until_sync(bus, monkeypatch):
+    ctx = bus(RING)
+    ctx.load("ring", handler())
+    config_read = ctx.get_config
+    reads = []
+
+    def get_config(key, default=None):
+        reads.append(key)
+        return config_read(key, default)
+
+    monkeypatch.setattr(ctx, "get_config", get_config)
+    assert registration.register(ctx) is True
+    assert reads == [] and not ctx.callbacks["ring:phone_app"]
+    assert sync(ctx)["status"] == "succeeded"
+    assert "phone_apps" in reads and len(ctx.callbacks["ring:phone_app"]) == 1
+
+
 def test_fresh_queries_profiles_reloads_and_late_answers(bus):
     early, late = bus(RING), bus(RING)
     early.load("ring", handler(), delay=0.03)
     registration.register(early)
     registration.register(late)
     late.load("ring", handler(), declare=False)
-    assert len(early.callbacks["ring:phone_app"]) == 1
+    assert not early.callbacks["ring:phone_app"]
     assert sync(early)["status"] == "succeeded"
     assert sync(late)["status"] == "failed" and late.calls == []
     assert sync(early)["status"] == "succeeded"
@@ -341,27 +404,28 @@ def test_truncated_parent_discarded_single_day_fails_and_complete_at_cap(bus, sa
     assert result["status"] == "succeeded" and result["counts"]["since"] == str(DAY - timedelta(days=2))
 
 
-def test_explicit_deletes_require_a_well_formed_window_and_correct_workout_day(bus, samples):
-    ctx = bus(RING)
+def test_explicit_deletes_require_a_well_formed_window_and_scope_workout_id_to_app(bus, samples):
+    ctx = bus(RING, BAND)
     ctx.config["phone_backfill_days"] = 7
     previous = DAY - timedelta(days=1)
     ctx.load("ring", handler(rows={"daily": [day(DAY, steps=500, heart_rate=70), day(previous, steps=400)],
                                    "sleep": [night()], "workouts": [workout(), workout(previous, id="workout-2")]}))
+    ctx.load("band", handler(rows={"workouts": [workout()]}))
     assert sync(ctx)["status"] == "succeeded"
     initial = sample_values(samples)
     ctx.tool_handlers["ring_health"] = handler()
     assert sync(ctx)["status"] == "succeeded" and sample_values(samples) == initial
 
-    delete_workout = {"id": "workout-1", "date": str(DAY), "deleted": True}
+    delete_workout = {"id": "workout-1", "date": str(previous), "deleted": True}
     delete_previous = {"id": "workout-2", "date": str(previous), "deleted": True}
-    wrong_day = {**delete_workout, "date": str(previous)}
     ctx.tool_handlers["ring_health"] = handler(rows={"daily": [day(DAY, steps=None), {"date": str(previous), "metrics": []}],
-                                                    "workouts": [wrong_day, delete_previous],
+                                                    "workouts": [{"date": str(DAY)}, delete_previous],
                                                     "sleep": [night(minutes=0), night(previous, wake=f"{previous}T08:00:00")]})
     result = device_result(sync(ctx))
     assert result["status"] == "failed"
     assert result["counts"]["unreadable_kinds"] == ["metrics", "sleep", "workouts"]
-    assert sample_values(samples) == initial and samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 2
+    assert result["counts"]["skip_reasons"]["workouts"] == {"id": 1}
+    assert sample_values(samples) == initial and samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 3
 
     ctx.tool_handlers["ring_health"] = handler(rows={"daily": [day(DAY, steps=None), {"date": str(previous), "deleted": True}],
                                                     "workouts": [delete_workout], "sleep": [night(minutes=0)]})
@@ -369,7 +433,37 @@ def test_explicit_deletes_require_a_well_formed_window_and_correct_workout_day(b
     assert result["status"] == "succeeded" and result["counts"]["samples_deleted"] == 3
     assert result["counts"]["workouts_deleted"] == 1
     assert sample_values(samples) == {(trends.type_id("heart_rate"), str(DAY)): 70}
-    assert samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 1
+    assert _rows(samples, "SELECT source_name FROM workout ORDER BY source_name") == [["Band: Home"], ["Ring"]]
+
+
+def test_null_min_in_summary_stores_avg(bus, samples):
+    ctx = bus(RING)
+    ctx.load("ring", handler(rows={"daily": [day(
+        heart_rate={"avg": 58, "min": None, "unit": "count/min"}, steps=10)]}))
+    result = device_result(sync(ctx))
+    assert result["status"] == "succeeded"
+    assert result["counts"]["skip_reasons"]["metrics"] == {}
+    assert sample_values(samples)[(trends.type_id("heart_rate"), str(DAY))] == 58
+
+
+def test_summary_ignores_unusable_statistics_and_bare_wrong_shape_still_fails(bus, samples):
+    ctx = bus(RING)
+    ctx.load("ring", handler(rows={"daily": [day(
+        heart_rate={"avg": "invalid", "latest": 61}, steps={"sum": float("inf"), "latest": 12},
+        respiratory_rate={"avg": False, "latest": None}, exercise_time={"sum": "invalid", "latest": []})]}))
+    result = device_result(sync(ctx))
+    assert result["status"] == "succeeded"
+    assert result["counts"]["skip_reasons"]["metrics"] == {"no_value": 2}
+    assert result["counts"]["values_rejected"] == 2
+    assert sample_values(samples) == {
+        (trends.type_id("heart_rate"), str(DAY)): 61,
+        (trends.type_id("steps"), str(DAY)): 12,
+    }
+
+    ctx.tool_handlers["ring_health"] = handler(rows={"daily": [day(steps="12")]})
+    result = device_result(sync(ctx))
+    assert result["status"] == "failed" and result["counts"]["unreadable_kinds"] == ["metrics"]
+    assert result["counts"]["skip_reasons"]["metrics"] == {"number": 1}
 
 
 def test_percentages_and_terminal_metric_rejects(bus, samples):
@@ -423,6 +517,62 @@ def test_device_time_and_named_nights_with_workout_intervals(bus, samples):
         {"day": str(local), "value": 7.0, "n_days": 1, "sources": ["Ring (device-1)"]}]
     assert [tuple(row) for row in samples.execute("SELECT start_utc,duration FROM workout ORDER BY start_utc")] == [
         (f"{local}T22:00:00Z", 1890.0), (f"{DAY}T09:40:00Z", 1500.0)]
+
+
+def test_travel_east_and_home_preserves_rows_and_watermark_progress(bus, samples):
+    ctx = bus(RING)
+    ctx.config["phone_backfill_days"] = 7
+    home = {**DEVICE, "time_zone": "Europe/Berlin"}
+    away = {**DEVICE, "time_zone": "Asia/Tokyo"}
+    previous = DAY - timedelta(days=2)
+    home_rows = {
+        "workouts": [workout(previous, start=f"{previous}T20:00:00+01:00", end=f"{previous}T20:30:00+01:00")],
+        "sleep": [night(previous, wake=f"{previous}T10:30:00+01:00")],
+    }
+
+    def stored_rows():
+        return (_rows(samples, "SELECT * FROM sample ORDER BY id"),
+                _rows(samples, "SELECT * FROM workout ORDER BY id"))
+
+    ctx.load("ring", handler(top=overview(home), rows=home_rows))
+    result = device_result(sync(ctx))
+    assert result["status"] == "succeeded"
+    assert result["counts"]["since"] == str(DAY - timedelta(days=6))
+    initial = stored_rows()
+    assert tuple(map(len, initial)) == (1, 1)
+
+    ctx.tool_handlers["ring_health"] = handler(top=overview(away), rows=home_rows)
+    for elapsed in range(1, 6):
+        Clock.instant += timedelta(days=1)
+        result = device_result(sync(ctx))
+        assert result["status"] == "succeeded"
+        assert result["counts"]["since"] == str(DAY + timedelta(days=elapsed - 8))
+        assert stored_rows() == initial
+
+    away_day = DAY + timedelta(days=4)
+    all_rows = {
+        "workouts": [*home_rows["workouts"], workout(
+            away_day, id="away", start=f"{away_day}T01:00:00+09:00", end=f"{away_day}T01:30:00+09:00")],
+        "sleep": [*home_rows["sleep"], night(away_day + timedelta(days=1), wake=f"{away_day}T19:00:00+09:00")],
+    }
+    ctx.tool_handlers["ring_health"] = handler(top=overview(away), rows=all_rows)
+    assert device_result(sync(ctx))["status"] == "succeeded"
+    before_return = stored_rows()
+    assert tuple(map(len, before_return)) == (2, 2)
+
+    Clock.instant += timedelta(days=1)
+    ctx.tool_handlers["ring_health"] = handler(top=overview(home), rows=all_rows)
+    result = device_result(sync(ctx))
+    assert result["status"] == "succeeded"
+    assert result["counts"]["since"] == str(DAY - timedelta(days=2))
+    assert stored_rows() == before_return
+
+
+def test_zero_duration_workout_ignores_noncontract_metadata(bus, samples):
+    ctx = bus(RING)
+    ctx.load("ring", handler(rows={"workouts": [workout(duration_min=0, activity={"label": "run"}, source=12)]}))
+    assert device_result(sync(ctx))["status"] == "succeeded"
+    assert _rows(samples, "SELECT type, source_name, duration FROM workout") == [["running", "Ring", 0.0]]
 
 
 @pytest.mark.parametrize("wrong", [workout(start=f"{DAY}T15:00:00", end=f"{DAY}T16:00:00Z"),

@@ -90,7 +90,8 @@ before the next. Never ask the user to paste health data into the conversation.
 4. The user lists it in `config.yaml` under `phone_apps` as `plugin:tool:Label` (the tool name ends in `_health`);
    `op=settings` can't change this list. The plugin must declare that tool (docs/phone-app-contract.md).
 5. Call `caduceus_capture op=sync source=phone` in the authorized conversation and report the counts per app. If a
-   check fails, read the message to the user as it is; nothing was called for that app.
+   check fails, read the message to the user as it is: Caduceus called nothing else for that app, and any data it
+   read before the failure stays stored.
 
 Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first.
 

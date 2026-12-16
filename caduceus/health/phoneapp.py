@@ -36,7 +36,6 @@ _ERRORS = {
     "temporarily_unavailable": "The phone app is temporarily unavailable. Try again on the next sync.",
 }
 _PERCENTAGES = {"body_fat_percentage", "oxygen_saturation"}
-_STATISTICS = ("sum", "avg", "min", "max", "latest", "count")
 
 @dataclass(frozen=True)
 class PhoneAppSpec:
@@ -205,20 +204,22 @@ def _day_rows(spec, entry, names, zone, device, source_id, label, counts, delete
             delete_keys.add(_key(key))
             continue
         if isinstance(raw, dict):
-            if not spec.legacy:
-                try:
-                    for field in _STATISTICS:
-                        if field in raw:
-                            _number(raw[field])
-                except _EntryError as exc:
-                    _skip_entry(counts, "metrics", exc.code)
-                    continue
             declared = raw.get("unit")
             if declared != unit and (declared is not None or not spec.legacy and "unit" in raw):
                 _reject(counts, "unit")
                 continue
             order = ("sum", "latest") if name in spec.cumulative else ("avg", "latest")
-            raw = next((raw[key] for key in order if raw.get(key) is not None), None)
+            if spec.legacy:
+                raw = next((raw[field] for field in order if raw.get(field) is not None), None)
+            else:
+                for field in order:
+                    try:
+                        raw = _number(raw.get(field))
+                    except _EntryError:
+                        continue
+                    break
+                else:
+                    raw = None
             if raw is None:
                 _reject(counts, "no_value")
                 continue
@@ -258,7 +259,7 @@ def _sleep_row(spec, entry, zone, device, source_id, label):
         raise _EntryError("interval")
     raw_wake = entry.get("wake_time")
     if not spec.legacy and (minutes or "wake_time" in entry):
-        wake = _timestamp(raw_wake).astimezone(zone)
+        wake = _timestamp(raw_wake)
         night = wake.date() + timedelta(days=wake.hour >= 18)
         if day != night:
             raise _EntryError("time")
@@ -289,7 +290,7 @@ def _workout_row(spec, entry, zone, device, source_id):
     elif isinstance(entry.get("date"), str) and "duration_min" in entry:
         day = _day(entry["date"])
         dur = _number(entry["duration_min"])
-        if dur <= 0:
+        if dur < 0 or (spec.legacy and dur == 0):
             raise _EntryError("interval")
         start = datetime.combine(day, time(12), zone)
         end = (start if spec.legacy else start.astimezone(timezone.utc)) + timedelta(minutes=dur)
@@ -297,8 +298,13 @@ def _workout_row(spec, entry, zone, device, source_id):
         raise _EntryError("time")
     if end < start:
         raise _EntryError("interval")
-    name = entry.get("activity") or entry.get("type") or "workout"
-    source = entry.get("source") or spec.label
+    activity, source = entry.get("activity"), entry.get("source")
+    if not spec.legacy:
+        # These legacy fields are optional metadata outside the generic workout contract.
+        activity = activity if isinstance(activity, str) else None
+        source = source if isinstance(source, str) else None
+    name = activity or entry.get("type") or "workout"
+    source = source or spec.label
     if not isinstance(name, str) or not isinstance(source, str):
         raise _EntryError("source")
     stats = {key: _number(value) for key, value in entry.items() if type(value) in (int, float)}
@@ -312,7 +318,7 @@ def _workout_row(spec, entry, zone, device, source_id):
             json.dumps(stats, sort_keys=True), _key(key_parts))
 
 
-def _validate_entry(entry, action, zone, start, end, entry_ids):
+def _validate_entry(entry, action, start, end, entry_ids):
     day = _day(entry["date"])
     if not start <= day <= end:
         raise _EntryError("window")
@@ -322,7 +328,7 @@ def _validate_entry(entry, action, zone, start, end, entry_ids):
         if not isinstance(key, str) or not key:
             raise _EntryError("id")
         times = {field: _timestamp(entry[field]) for field in ("start", "end") if field in entry}
-        if "start" in times and times["start"].astimezone(zone).date() != day:
+        if "start" in times and times["start"].date() != day:
             raise _EntryError("time")
         if "duration_min" in entry:
             _number(entry["duration_min"])
@@ -331,7 +337,6 @@ def _validate_entry(entry, action, zone, start, end, entry_ids):
     entry_ids.add(key)
     if action != "sleep" and "deleted" in entry and type(entry["deleted"]) is not bool:
         raise _EntryError("deleted")
-    return day
 
 
 def _ingest(spec, samples, entries, action, names, zone, device, source_id, label, seen, counts, cancel,
@@ -342,7 +347,7 @@ def _ingest(spec, samples, entries, action, names, zone, device, source_id, labe
     parsed_before, skipped_before, rejected_before = tally["parsed"], tally["skipped"], counts["values_rejected"]
     rows = []
     delete_keys = set()
-    workout_deletes = {}
+    workout_deletes = set()
     entry_ids = set()
     for entry in entries:
         _check_cancel(cancel)
@@ -350,13 +355,13 @@ def _ingest(spec, samples, entries, action, names, zone, device, source_id, labe
             entry = {}
         try:
             if not spec.legacy:
-                day = _validate_entry(entry, action, zone, start, end, entry_ids)
+                _validate_entry(entry, action, start, end, entry_ids)
                 if action != "sleep" and entry.get("deleted") is True:
                     if action == "daily":
                         delete_keys.update(_key([spec.provider, device, "HKQuantityTypeIdentifier" + suffix,
                                                  entry["date"]]) for suffix, _ in _METRICS.values())
                     else:
-                        workout_deletes[_key([spec.provider, "workout", device, entry["id"]])] = day
+                        workout_deletes.add(_key([spec.provider, "workout", device, entry["id"]]))
                     tally["parsed"] += 1
                     continue
             before_deletes = len(delete_keys)
@@ -383,7 +388,7 @@ def _ingest(spec, samples, entries, action, names, zone, device, source_id, labe
         return (tally["parsed"] - parsed_before + counts["values_rejected"] - rejected_before,
                 tally["skipped"] - skipped_before)
 
-    # A rejected value was read and handled: only a window of nothing but structural skips is unreadable.
+    # A terminal value reject is handled. Only structural skips suppress deletes.
     if not spec.legacy and window()[1]:
         delete_keys.clear()
         workout_deletes.clear()
@@ -392,13 +397,7 @@ def _ingest(spec, samples, entries, action, names, zone, device, source_id, labe
     _check_cancel(cancel)
     with write_txn(samples):
         if action == "workouts":
-            # A tombstone must name the stored workout's start day. Check the whole window before any delete.
-            for key, day in workout_deletes.items():
-                stored = samples.execute("SELECT start_utc FROM workout WHERE source_id=? AND dedupe_key=?",
-                                         (source_id, key)).fetchone()
-                if stored is not None and _timestamp(stored[0]).astimezone(zone).date() != day:
-                    _skip_entry(counts, kind, "window")
-            if not window()[1] and workout_deletes:
+            if workout_deletes:
                 deleted = samples.executemany("DELETE FROM workout WHERE source_id=? AND dedupe_key=?",
                                               ((source_id, key) for key in workout_deletes))
                 counts["workouts_deleted"] += deleted.rowcount

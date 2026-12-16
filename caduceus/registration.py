@@ -172,11 +172,4 @@ def register(ctx):
 
         for key, fields in BLUEPRINTS:
             blueprint(key, **fields)
-    if callable(getattr(ctx, "subscribe", None)):
-        try:
-            apps = parse_phone_apps(ctx.get_config("phone_apps", []))
-        except Exception:
-            apps = []  # invalid config is reported by the settings and sync tools
-        if apps:
-            phone_declarations(ctx).subscribe(ctx, apps)
     return True

@@ -76,15 +76,17 @@ other. Trends rank `phone` after EVA01 and before Health Auto Export (sleep hour
 | `sleep` | same | `{"ok": true, "truncated": <bool>, "nights": [...]}` |
 | `workouts` | same | `{"ok": true, "truncated": <bool>, "workouts": [...]}` |
 
-- Dates are the device's local calendar days (`YYYY-MM-DD`) in its `time_zone` (an IANA name such as
+- Request dates are calendar days (`YYYY-MM-DD`) in the device's current `time_zone` (an IANA name such as
   `Europe/Berlin`). `start_date` is included, `end_date` is not. Caduceus works out "today" in the device's zone.
+- An entry's `date` is the local day where it happened, so entries recorded in another time zone keep their dates
+  when the user travels. Caduceus checks a night or workout `date` against its own timestamp's offset.
 - Timestamps (`wake_time`, `start`, `end`, `last_sync`) are ISO 8601 with an offset or `Z`; one without is rejected.
-- **Nights.** Key each sleep segment by when it ends: a segment ending before 18:00 local belongs to that day's night;
-  one ending at or after 18:00 to the next day's night. Send one entry per night with the total `asleep_min` of its
-  segments (0 to 1440; 0 deletes the night) and the `wake_time` of its last segment.
-- **Workouts.** A workout belongs to the local day it starts. `id` is a non-empty string, unique and stable per device.
-  When `start` and `end` are given they set the times and `duration_min` is informational; otherwise the workout is
-  placed at noon on `date` and lasts `duration_min`.
+- **Nights.** Key each sleep segment by when it ends, at that timestamp's local time: a segment ending before 18:00
+  belongs to that day's night; one ending at or after 18:00 to the next day's night. Send one entry per night with the
+  total `asleep_min` of its segments (0 to 1440; 0 deletes the night) and the `wake_time` of its last segment.
+- **Workouts.** A workout belongs to the local day it starts (at its `start` timestamp's offset). `id` is a non-empty
+  string, unique and stable per device. When `start` and `end` are given they set the times and `duration_min` is
+  informational; otherwise the workout is placed at noon on `date` and lasts `duration_min`.
 - Per device: at most one entry per date for days and nights. Device `id`s are stable, non-empty strings, unique within
   one overview. All numbers are finite.
 
@@ -125,9 +127,10 @@ are rejected); heart rate variability is SDNN.
 | vo2_max | mL/min·kg | average |
 | walking_speed | m/s | average |
 
-Caduceus stores every metric in the table; trend and signal views read a subset (the README lists them). A value with
-another unit, outside the allowed range, or with no usable statistic is reported in the sync's `skip_reasons` and
-doesn't fail the sync. Unknown metric names are ignored.
+Caduceus stores every metric in the table; trend and signal views read a subset (the README lists them). In a summary
+object, a statistic that is `null` or not a number is ignored. A value with another unit, outside the allowed range,
+or with no usable statistic is reported in the sync's `skip_reasons` and doesn't fail the sync. Unknown metric names
+are ignored.
 
 ## 5. Corrections and deletions
 - Sending an entry again replaces what Caduceus stored for the metrics, night or workout it contains.
@@ -135,12 +138,15 @@ doesn't fail the sync. Unknown metric names are ignored.
   refused.
 - To delete, send it explicitly, in the window of the day it belongs to: a metric for a day as `null` in `metrics`; a
   whole day's metrics as `{"date": ..., "deleted": true}` in `days` (nights and workouts are deleted on their own); a
-  night as `asleep_min: 0`; a workout as `{"id": ..., "date": <its start day>, "deleted": true}`. Keep returning a
-  delete for at least the re-read interval (section 6). Deletes affect only that app and device.
+  night as `asleep_min: 0`; a workout as `{"id": ..., "date": <its start day>, "deleted": true}` (the `date` places it
+  in a window; the `id` picks the workout). Keep returning a delete for at least the re-read interval (section 6).
+  Deletes affect only that app and device.
 - A reply whose envelope is malformed (not an object, `ok` missing, the list missing or not a list, `truncated` missing
-  or not a boolean, more entries than the limit) is not used at all. Inside a usable reply, a malformed entry is
-  skipped and reported; Caduceus checks every delete before writing, and if any entry in a window is malformed it
-  applies none of that window's deletes (the next sync reads the window again).
+  or not a boolean, more entries than the limit) is not used at all. Inside a usable reply, an entry that breaks
+  this contract (a missing or invalid field, a `date` that doesn't match its own timestamp, a value that isn't a
+  number, `null` or a summary object) is skipped and reported. That kind then fails for the sync, and later syncs
+  start from the same place until your app sends the entry correctly. Caduceus checks every delete before writing,
+  and if any entry in a window breaks the contract it applies none of that window's deletes.
 
 ## 6. Size, completeness and errors
 - Caduceus asks for at most 92 days per call. Return at most 400 days or nights and 500 workouts per reply, and set
