@@ -258,6 +258,10 @@ def test_a_reply_at_the_bridge_cap_is_split_until_every_day_is_read(eva01_ctx, m
     eva01_ctx.tool_handlers["eva01_health"] = handler
     result = _sync(eva01_ctx)
     assert result["status"] == "succeeded" and result["counts"]["windows_split"] > 0
+    with closing(db.open_vault()) as vault:
+        progress = json.loads(vault.execute(
+            "SELECT progress_json FROM import_run WHERE parser='eva01_sync' ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert progress["windows_done"] == progress["windows_total"]
     assert _rows("SELECT count(*) FROM workout WHERE source_name='EVA01'") == [(10,)]
 
 
@@ -287,3 +291,99 @@ def test_the_default_auto_sync_never_calls_eva01(eva01_ctx):
     eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], calls=calls)
     ops.dispatch(eva01_ctx, "caduceus_capture", {"op": "sync"}, session_id="main-1")
     assert calls == []
+
+
+class _Day(date):
+    current = date.today()
+
+    @classmethod
+    def today(cls):
+        return cls.current
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    monkeypatch.setattr(ops, "date", _Day)
+    _Day.current = date.today()
+    return _Day
+
+
+def _recording(starts, devices=(DEVICE,), **rows):
+    inner = _handler(list(devices), **rows)
+
+    def handler(args, **kwargs):
+        if args["kind"] == "daily":
+            starts.append((args["device_id"], args["start_date"]))
+        return inner(args)
+
+    return handler
+
+
+def _steps(day, value=1):
+    return [{"date": day.isoformat(), "metrics": {"steps": value}}]
+
+
+def test_a_day_uploaded_late_after_a_gap_is_still_read(eva01_ctx, clock):
+    eva01_ctx.config["eva01_backfill_days"] = 365
+    t0 = clock.current
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], days=_steps(t0))
+    assert _sync(eva01_ctx)["status"] == "succeeded"
+    clock.current = t0 + timedelta(days=5)  # no sync for five days; then the phone uploads its last 60 days
+    late = t0 - timedelta(days=55)
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], days=_steps(late, 2))
+    assert _sync(eva01_ctx)["status"] == "succeeded"
+    assert _rows("SELECT local_day FROM sample WHERE provider='eva01' AND value=2") == [(late.isoformat(),)]
+
+
+def test_a_retry_after_a_failed_day_starts_where_the_failed_sync_did(eva01_ctx, clock):
+    eva01_ctx.config["eva01_backfill_days"] = 365
+    t0 = clock.current
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], days=_steps(t0))
+    assert _sync(eva01_ctx)["status"] == "succeeded"
+    starts = []
+    clock.current = t0 + timedelta(days=1)
+    bad = [{"date": clock.current.isoformat(), "asleep_min": "bad"}]
+    eva01_ctx.tool_handlers["eva01_health"] = _recording(starts, nights=bad)
+    assert _sync(eva01_ctx)["status"] == "failed"
+    clock.current = t0 + timedelta(days=2)
+    eva01_ctx.tool_handlers["eva01_health"] = _recording(starts)
+    assert _sync(eva01_ctx)["status"] == "succeeded"
+    assert starts[0] == starts[1] == (DEVICE["id"], (t0 - timedelta(days=62)).isoformat())
+
+
+def test_values_caduceus_cannot_use_are_reported_and_never_retried(eva01_ctx, clock):
+    eva01_ctx.config["eva01_backfill_days"] = 365
+    t0 = clock.current
+    starts = []
+    odd = [{"date": t0.isoformat(), "metrics": {"body_mass": {"avg": 154, "unit": "lb"}, "steps": {"count": 3}}}]
+    eva01_ctx.tool_handlers["eva01_health"] = _recording(starts, days=odd)
+    first = _sync(eva01_ctx)
+    assert first["status"] == "succeeded"
+    assert first["counts"]["skip_reasons"]["metrics"] == {"unit": 1, "no_value": 1}
+    clock.current = t0 + timedelta(days=1)
+    assert _sync(eva01_ctx)["status"] == "succeeded"
+    assert starts[-1][1] == (t0 - timedelta(days=62)).isoformat()  # not the 365-day first-sync range again
+
+
+def test_a_cleared_night_next_to_a_malformed_one_succeeds(eva01_ctx):
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], nights=[{"date": _days_ago(1), "asleep_min": 400}])
+    assert _sync(eva01_ctx)["status"] == "succeeded"
+    nights = [{"date": _days_ago(1), "asleep_min": 0}, {"date": _days_ago(2), "asleep_min": "bad"}]
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], nights=nights)
+    result = _sync(eva01_ctx)
+    assert result["status"] == "succeeded" and result["counts"]["samples_deleted"] == 1
+
+
+def test_each_device_keeps_the_start_of_an_earlier_unidentified_failure(eva01_ctx, clock):
+    eva01_ctx.config["eva01_backfill_days"] = 365
+    t0 = clock.current
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([])  # no device reported yet: the sync fails
+    assert _sync(eva01_ctx)["status"] == "failed"
+    clock.current = t0 + timedelta(days=3)
+    other = {**DEVICE, "id": "dev-bbbb-2222", "name": "Test iPad"}
+    starts = []
+    eva01_ctx.tool_handlers["eva01_health"] = _recording(starts, devices=(DEVICE, other), days=_steps(clock.current))
+    _sync(eva01_ctx)
+    first = (t0 - timedelta(days=364)).isoformat()
+    assert {device: min(day for d, day in starts if d == device) for device, _ in starts} == {
+        DEVICE["id"]: first, other["id"]: first}

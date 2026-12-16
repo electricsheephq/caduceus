@@ -41,8 +41,10 @@ _REPLY_KEYS = {"daily": "days", "sleep": "nights", "workouts": "workouts"}
 _KINDS = {"daily": "metrics", "sleep": "sleep", "workouts": "workouts"}
 # Rows the bridge returns at most per request (pocket/device_store.py); a reply at the cap may be cut short.
 _CAPS = {"daily": 400, "sleep": 400, "workouts": 500}
-# Phone uploads can arrive days late, so every sync reads at least this many recent days again (upserts are idempotent).
-_REREAD_DAYS = 14
+# EVA01 Connect uploads at most its last 60 days at once (HealthCollector: min(days, 60)), so anything that reaches the
+# bridge after a successful sync is dated at most 60 days before that sync's last day. Later syncs therefore read again
+# from this many days before it (one day of slack each way for time zones); upserts make the re-read idempotent.
+_REREAD_DAYS = 62
 # Daily totals; every other metric is a daily summary (average).
 _CUMULATIVE = frozenset({"steps", "distance_walking_running", "distance_cycling", "active_energy", "exercise_time",
                          "stand_time", "flights_climbed"})
@@ -112,7 +114,7 @@ def source_for(vault, device_id, label):
     return sources.virtual_source(vault, PARSER, device_id, label), device_id
 
 
-def _first_retry_start(vault, device_id):
+def _first_retry_start(vault, device_id, source_id):
     if not device_id:
         return None
     unidentified = sources.find_virtual_source(vault, PARSER, "")
@@ -121,8 +123,8 @@ def _first_retry_start(vault, device_id):
     row = vault.execute(
         "SELECT json_extract(counts_json,'$.since') FROM import_run WHERE source_id=? AND parser=? "
         "AND json_extract(counts_json,'$.since') IS NOT NULL "
-        "AND NOT EXISTS (SELECT 1 FROM import_run WHERE parser=? AND status='succeeded') "
-        "ORDER BY id DESC LIMIT 1", (unidentified.id, PARSER, PARSER)).fetchone()
+        "AND NOT EXISTS (SELECT 1 FROM import_run WHERE source_id=? AND parser=? AND status='succeeded') "
+        "ORDER BY id DESC LIMIT 1", (unidentified.id, PARSER, source_id, PARSER)).fetchone()
     return date.fromisoformat(row[0]) if row is not None else None
 
 
@@ -137,6 +139,13 @@ def _check_reply(reply):
             raise _Eva01Error(_ERRORS[error])
 
 
+def _reject(counts, code):
+    """A well-formed value Caduceus can't use (unit, range, no statistic): reported, never retried."""
+    counts["entries_skipped"] += 1
+    reasons = counts["skip_reasons"]["metrics"]
+    reasons[code] = reasons.get(code, 0) + 1
+
+
 def _day_rows(entry, names, zone, device, source_id, label, counts):
     day = _day(entry["date"])
     start = datetime.combine(day, time.min, zone)
@@ -149,10 +158,13 @@ def _day_rows(entry, names, zone, device, source_id, label, counts):
         if isinstance(raw, dict):
             declared = raw.get("unit")
             if declared is not None and declared != unit:
-                _skip_entry(counts, "metrics", "unit")
+                _reject(counts, "unit")
                 continue
             order = ("sum", "latest") if name in _CUMULATIVE else ("avg", "latest")
             raw = next((raw[key] for key in order if raw.get(key) is not None), None)
+            if raw is None:
+                _reject(counts, "no_value")
+                continue
         if raw is None:
             continue
         try:
@@ -161,7 +173,7 @@ def _day_rows(entry, names, zone, device, source_id, label, counts):
             _skip_entry(counts, "metrics", exc.code)
             continue
         if not -_LIMIT <= value <= _LIMIT:
-            _skip_entry(counts, "metrics", "range")
+            _reject(counts, "range")
             continue
         if name in ("body_fat_percentage", "oxygen_saturation") and value > 1:
             value /= 100  # stored as a fraction, like the Apple Health export
@@ -251,6 +263,7 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
                 row, delete_key = _sleep_row(entry, zone, device, source_id, label)
                 if delete_key is not None:
                     delete_keys.add(delete_key)
+                    tally["parsed"] += 1  # a cleared night is a handled entry
                     continue
             else:
                 row = _workout_row(entry, zone, device, source_id)
@@ -333,7 +346,7 @@ def _read_windows(call, samples, vault, run, device, label, names, zone, since, 
             middle = start + (end - start) // 2  # the bridge may have cut this reply short: read each half
             requests.appendleft((middle + timedelta(days=1), end, action))
             requests.appendleft((start, middle, action))
-            total += 1
+            total += 2  # the capped request already counts as done; its two halves are new requests
             counts["windows_split"] += 1
         else:
             readable += 1
@@ -393,12 +406,19 @@ def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, c
             recovering = previous is not None and previous[0] == "interrupted" and previous[1] is not None
             try:
                 since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts,
-                                    first_retry_since=_first_retry_start(vault, device_id))
-                since = min(since, today - timedelta(days=min(_REREAD_DAYS, backfill_days) - 1))
+                                    first_retry_since=_first_retry_start(vault, device_id, src.id))
+                last_success = vault.execute(
+                    "SELECT json_extract(counts_json,'$.through') FROM import_run WHERE source_id=? AND parser=? "
+                    "AND status='succeeded' AND id<? ORDER BY id DESC LIMIT 1", (src.id, PARSER, run.id)).fetchone()
+                synced_before = last_success is not None
+                if synced_before and last_success[0]:
+                    # Anchored on the last success, not on today: the same start after a failed or skipped day.
+                    reread = date.fromisoformat(last_success[0]) - timedelta(days=min(_REREAD_DAYS, backfill_days))
+                    since = max(min(since, reread), today - timedelta(days=3650))
                 counts["since"] = since.isoformat()
-                synced_before = vault.execute(
-                    "SELECT 1 FROM import_run WHERE source_id=? AND parser=? AND status='succeeded' AND id<? LIMIT 1",
-                    (src.id, PARSER, run.id)).fetchone() is not None
+                with write_txn(vault):  # an interrupted run keeps the start it actually used
+                    vault.execute("UPDATE import_run SET counts_json=json_set(counts_json,'$.since',?) WHERE id=?",
+                                  (counts["since"], run.id))
                 _check_reply(overview)
                 if not device:
                     raise _Eva01Error("EVA01's overview could not be read. The next sync reads these days again.")

@@ -51,7 +51,7 @@ config_schema:
     type: int
     default: 365
     label: "EVA01 first sync (days)"
-    description: "How many days the first EVA01 Connect sync reads, from 1 to 3650. Later syncs start two days before the last synced day."
+    description: "How many days the first EVA01 Connect sync reads, from 1 to 3650. Later syncs read again from 62 days before the last successful sync, because EVA01 Connect can upload up to 60 days of data at once."
   oura_client_id:
     type: str
     default: ""
