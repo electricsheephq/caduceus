@@ -43,7 +43,9 @@ _KINDS = {"daily": "metrics", "sleep": "sleep", "workouts": "workouts"}
 _CAPS = {"daily": 400, "sleep": 400, "workouts": 500}
 # EVA01 Connect uploads at most its last 60 days at once (HealthCollector: min(days, 60)), so anything that reaches the
 # bridge after a successful sync is dated at most 60 days before that sync's last day. Later syncs therefore read again
-# from this many days before it (one day of slack each way for time zones); upserts make the re-read idempotent.
+# from this many days before it (one day of slack each way for time zones), or eva01_backfill_days if that is shorter;
+# upserts make the re-read idempotent. If the app ever uploads more than 60 days at once (the bridge accepts 90),
+# raise this to match.
 _REREAD_DAYS = 62
 # Daily totals; every other metric is a daily summary (average).
 _CUMULATIVE = frozenset({"steps", "distance_walking_running", "distance_cycling", "active_energy", "exercise_time",
@@ -142,6 +144,7 @@ def _check_reply(reply):
 def _reject(counts, code):
     """A well-formed value Caduceus can't use (unit, range, no statistic): reported, never retried."""
     counts["entries_skipped"] += 1
+    counts["values_rejected"] += 1
     reasons = counts["skip_reasons"]["metrics"]
     reasons[code] = reasons.get(code, 0) + 1
 
@@ -246,7 +249,7 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
     """Store one window's entries; return how many entries were parsed and skipped in it."""
     kind = _KINDS[action]
     tally = counts["entries_by_kind"][kind]
-    parsed_before, skipped_before = tally["parsed"], tally["skipped"]
+    parsed_before, skipped_before, rejected_before = tally["parsed"], tally["skipped"], counts["values_rejected"]
     rows = []
     delete_keys = set()
     for entry in entries:
@@ -272,7 +275,9 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
             continue
         rows.append(row)
         tally["parsed"] += 1
-    window = (tally["parsed"] - parsed_before, tally["skipped"] - skipped_before)
+    # A rejected value was read and handled: only a window of nothing but structural skips is unreadable.
+    window = (tally["parsed"] - parsed_before + counts["values_rejected"] - rejected_before,
+              tally["skipped"] - skipped_before)
     if not rows and not delete_keys:
         return window
     _check_cancel(cancel)
@@ -357,7 +362,6 @@ def _read_windows(call, samples, vault, run, device, label, names, zone, since, 
                 unreadable.add(action)
         sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
     bad_kinds = {_KINDS[action] for action in unreadable}
-    bad_kinds.update(kind for kind, tally in counts["entries_by_kind"].items() if tally["skipped"] and not tally["parsed"])
     if bad_kinds:
         counts["unreadable_kinds"] = sorted(bad_kinds)
         warnings.append("EVA01 data could not be read for " + ", ".join(sorted(bad_kinds)) +
@@ -394,7 +398,7 @@ def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, c
     src, _ = source_for(vault, device_id, label)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
     counts = {**_counts(), "samples_deleted": 0, "windows": 0, "windows_skipped": 0, "windows_empty": 0,
-              "windows_split": 0, "entries_read": 0,
+              "windows_split": 0, "entries_read": 0, "values_rejected": 0,
               "entries_by_kind": {kind: {"parsed": 0, "skipped": 0} for kind in _KINDS.values()}}
     warnings = []
     try:

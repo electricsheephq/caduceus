@@ -9,9 +9,9 @@ synced into this Hermes profile, in the same shape as Conduit.
 
 - **`caduceus_capture op=sync source=eva01`** copies EVA01's day buckets (the same metrics as Conduit), sleep nights and
   workouts into the vault, one source per device. The first sync reads 365 days (`eva01_backfill_days`); later syncs
-  read again from 62 days before the last successful sync, because EVA01 Connect can upload up to 60 days of data at
-  once. Run it in the main conversation: EVA01 Connect shares health data only there, so a scheduled sync (the Health
-  sync blueprint or another cron job) can't read it.
+  read again from 62 days before the last successful sync (or `eva01_backfill_days`, if shorter), because EVA01 Connect
+  can upload up to 60 days of data at once. Run it in the main conversation: EVA01 Connect shares health data only
+  there, so a scheduled sync (the Health sync blueprint or another cron job) can't read it.
 - **Trends rank EVA01 after Apple Health and Conduit**, before Health Auto Export; `source_preference` accepts `eva01`.
   Sleep hours still prefer Oura first.
 - **Day boundaries use the phone's time zone.** If EVA01 doesn't report one, Caduceus uses this machine's time zone and
@@ -28,7 +28,7 @@ synced into this Hermes profile, in the same shape as Conduit.
 **Upgrading:** nothing to do. On first open the vault's sync index is rebuilt once so repeated EVA01 syncs are allowed,
 and the daily trend rollups are recomputed once because the default source order changed; values for existing sources
 do not change. Going back to 0.8.x keeps any EVA01 rows in the vault; 0.8.x ranks them like Apple Health export data
-and splits EVA01 nights at noon, so its trends can differ on days with EVA01 data.
+and splits an EVA01 night that ends after noon, so its trends can differ on days with EVA01 data.
 
 ## 0.8.1 — 2026-12-10
 

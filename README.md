@@ -125,9 +125,9 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
 - A vault holds one person. A second DNA file is compared with the first on shared markers, and if it looks like a
   different person, you are told, and answers carry a warning. Keep each person in their own Hermes profile.
 
-**Caduceus never syncs by itself.** Live-sync data (Health Auto Export's MCP server, Conduit, EVA01 Connect and Oura) arrives only
-when you or your agent call `caduceus_capture op=sync`, or from a schedule you create; exported files arrive with
-`caduceus_capture op=import`. Answers read what is already stored, so ask for a sync before a morning summary or check-in.
+**Caduceus never syncs by itself.** Live-sync data (Health Auto Export's MCP server, Conduit, EVA01 Connect and Oura)
+arrives only when you or your agent call `caduceus_capture op=sync`, or from a schedule you create (EVA01 Connect only
+from the main conversation, never a schedule); exported files arrive with `caduceus_capture op=import`. Answers read what is already stored, so ask for a sync before a morning summary or check-in.
 
 ### Health Auto Export
 
@@ -172,10 +172,10 @@ settings govern who can read the data. Conduit's subagent restriction applies to
 
 Install the `eva-pocket` plugin in the same Hermes profile and let the EVA01 Connect iPhone app sync. In the main
 conversation, ask for `caduceus_capture op=sync source=eva01`. The first sync reads 365 days by default
-(`eva01_backfill_days`). Later syncs read again from 62 days before the last successful sync, because EVA01 Connect can
-upload up to 60 days of data at once. Caduceus reads the data already in Hermes, so the phone can be offline during this
-step. EVA01 uses the same day buckets, sleep nights and workouts as Conduit; trends rank it after Apple Health and
-Conduit. `sync_sources: ["auto"]` does not include it.
+(`eva01_backfill_days`). Later syncs read again from 62 days before the last successful sync (or `eva01_backfill_days`,
+if shorter), because EVA01 Connect can upload up to 60 days of data at once. Caduceus reads the data already in Hermes,
+so the phone can be offline during this step. EVA01 uses the same day buckets, sleep nights and workouts as Conduit;
+trends rank it after Apple Health and Conduit. `sync_sources: ["auto"]` does not include it.
 
 EVA01 Connect shares health data only with the main conversation, so a scheduled sync (the Health sync
 blueprint or another cron job) can't read it. Ask for `op=sync source=eva01` in the main conversation, for

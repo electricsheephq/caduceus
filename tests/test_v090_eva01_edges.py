@@ -387,3 +387,13 @@ def test_each_device_keeps_the_start_of_an_earlier_unidentified_failure(eva01_ct
     first = (t0 - timedelta(days=364)).isoformat()
     assert {device: min(day for d, day in starts if d == device) for device, _ in starts} == {
         DEVICE["id"]: first, other["id"]: first}
+
+
+def test_a_rejected_value_next_to_a_malformed_one_does_not_fail_the_window(eva01_ctx):
+    days = [{"date": _days_ago(1), "metrics": {"body_mass": {"avg": 154, "unit": "lb"}}},
+            {"date": _days_ago(0), "metrics": {"steps": "many"}}]
+    eva01_ctx.tool_handlers["eva01_health"] = _handler([DEVICE], days=days)
+    result = _sync(eva01_ctx)
+    assert result["status"] == "succeeded"
+    assert result["counts"]["values_rejected"] == 1 and result["counts"]["skip_reasons"]["metrics"]["unit"] == 1
+    assert "unreadable_kinds" not in result["counts"]
