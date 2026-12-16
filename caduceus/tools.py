@@ -111,7 +111,8 @@ TOOLS = (
             "Add to or manage the user's Caduceus vault. op=import copies a file into the vault and imports it in "
             "the background: 23andMe or AncestryDNA raw data (.zip or .txt), a Promethease report (.zip), an "
             "Apple Health export.zip (including its clinical records), FHIR JSON, or a Health Auto Export JSON export; pass its absolute path. "
-            "op=sync reads new data from Conduit, EVA01 Connect (main conversation only), Oura (when connected) or Health Auto Export (when its MCP server is allowed), and returns "
+            "op=sync reads new data from Conduit, EVA01 Connect (main conversation only), listed phone apps, Oura "
+            "(when connected) or Health Auto Export (when its MCP server is allowed), and returns "
             "counts only. Use source to choose one or sync all configured sources. op=status shows import progress. "
             "op=medication records a medication start, dose change or stop: show "
             "the user the details and set confirm=true only after they agree. op=journal stores a note. "
@@ -128,7 +129,7 @@ TOOLS = (
                 "consent", "phenotype", "session_plan", "replay"]},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
             "path": {"type": "string", "description": "Absolute path of the file to import."},
-            "source": {"type": "string", "enum": ["hae", "conduit", "eva01", "oura", "all"],
+            "source": {"type": "string", "enum": ["hae", "conduit", "eva01", "phone", "oura", "all"],
                        "description": "For op=sync. Omit or use all to use your configured health sources."},
             "run_id": {"type": "integer"},
             "drug": STR,

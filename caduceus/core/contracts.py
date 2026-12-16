@@ -17,6 +17,7 @@ class SourceKind(StrEnum):
     HAE_SYNC = "hae_sync"        # virtual MCP source, with no stored file
     CONDUIT_SYNC = "conduit_sync"  # virtual local source, with no stored file
     EVA01_SYNC = "eva01_sync"      # virtual local source from EVA01 Connect (eva-pocket)
+    PHONE_SYNC = "phone_sync"      # virtual local source from a declared phone app
     OURA_SYNC = "oura_sync"      # virtual Oura API source, with no stored file
     OTHER = "other"
 

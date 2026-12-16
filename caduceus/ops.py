@@ -32,6 +32,7 @@ from .tools import MEDICATION_RULE, ToolError
 
 _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-auto-export", "hae_backfill_days": 90,
                     "conduit_backfill_days": 365, "eva01_backfill_days": 365,
+                    "phone_apps": [], "phone_backfill_days": 365,
                     "sync_sources": ["auto"], "source_preference": [],
                     "checkin_signal": False}
 
@@ -1254,14 +1255,87 @@ def _sync_eva01(ctx, preference, session_id):
     return out
 
 
+def _phone_apps(ctx):
+    from .registration import parse_phone_apps
+
+    return parse_phone_apps(_cfg(ctx, "phone_apps"))
+
+
+def _sync_status(results):
+    priority = {"failed": 2, "running": 1, "busy": 1, "succeeded": 0}
+    states = (r["status"] if r["status"] in priority else "failed" for r in results.values())
+    return max(states, key=priority.get, default="succeeded")
+
+
+def _sync_phone_app(ctx, state, spec, backfill, preference, session_id):
+    from .health import phoneapp
+    from .registration import phone_plugin_loaded
+
+    def dispatch(args):
+        if not state.active or not phone_plugin_loaded(ctx, spec.plugin):
+            return {"ok": False, "error": "temporarily_unavailable"}
+        try:
+            reply = ctx.dispatch_tool(spec.tool, args, session_id=session_id)
+            return json.loads(reply) if isinstance(reply, str) else reply
+        except Exception:
+            return {"ok": False, "error": "temporarily_unavailable"}
+
+    overview = dispatch({"kind": "overview"})
+
+    def call(args):
+        return overview if args["kind"] == "overview" else dispatch(args)
+
+    def sync_device(device_id, label):
+        def run(samples, vault):
+            return phoneapp.sync(spec, call, samples, vault, backfill_days=backfill, today=date.today(),
+                                 preference=preference, device_id=device_id or None)
+
+        try:
+            return _sync_job(spec.parser, lambda vault: phoneapp.source_for(spec, vault, device_id, label), run, label)
+        except ToolError as exc:
+            return {"status": "failed", "error": str(exc)}
+        except Exception:
+            return {"status": "failed", "error": "The phone app's sync could not start. Try again on the next sync."}
+
+    devices = [(device["id"], label) for device, label in phoneapp.devices_for(spec, overview)]
+    results = {device_id: sync_device(device_id, label) for device_id, label in devices or [("", spec.label)]}
+    return {"status": _sync_status(results), "sources": results}
+
+
+def _sync_phone(ctx, preference, session_id):
+    from .health import phoneapp
+    from .registration import phone_declarations, phone_plugin_loaded
+
+    apps = _phone_apps(ctx)
+    if not apps:
+        return {"status": "succeeded", "sources": {}}
+    state = phone_declarations(ctx)
+    declared = state.ask(ctx, apps)
+    backfill = _backfill_days(ctx, "phone")
+    results = {}
+    for plugin, tool, label in apps:
+        if not phone_plugin_loaded(ctx, plugin):
+            error = "This phone app is not loaded in this Hermes profile."
+        elif not tool.endswith("_health"):
+            error = "The listed phone app tool must end in _health."
+        elif (plugin, tool) not in declared:
+            error = "The listed phone app tool did not declare caduceus-phone/1 for this sync. Try again on the next sync."
+        else:
+            results[label] = _sync_phone_app(ctx, state, phoneapp.phone_spec(plugin, tool, label),
+                                             backfill, preference, session_id)
+            continue
+        results[label] = {"status": "failed", "error": error, "sources": {}}
+    return {"status": _sync_status(results), "sources": results}
+
+
 def _sync(ctx, args, session_id=None) -> dict:
     from .health import conduit
 
-    syncers = {"hae": _sync_hae, "conduit": _sync_conduit, "eva01": _sync_eva01, "oura": _sync_oura}
+    syncers = {"hae": _sync_hae, "conduit": _sync_conduit, "eva01": _sync_eva01, "phone": _sync_phone, "oura": _sync_oura}
     source = args.get("source", "all")
     explicit = source != "all"
     if explicit and source not in tuple(syncers):
-        raise ToolError("source must be one of hae, conduit, eva01, oura or all")
+        raise ToolError("source must be one of hae, conduit, eva01, phone, oura or all")
     preference, warnings = _preference(ctx)
     names = []
     overview = _OVERVIEW_UNSET
@@ -1298,9 +1372,7 @@ def _sync(ctx, args, session_id=None) -> dict:
     if len(results) == 1:
         result = next(iter(results.values()))
     else:
-        statuses = {"failed": 2, "running": 1, "busy": 1, "succeeded": 0}
-        states = [r["status"] if r["status"] in statuses else "failed" for r in results.values()]
-        result = {"status": max(states, key=statuses.get), "sources": results}
+        result = {"status": _sync_status(results), "sources": results}
         previous = next((r["previous_sync"] for r in results.values() if "previous_sync" in r), None)
         if previous is not None:
             result["previous_sync"] = previous
@@ -1581,8 +1653,21 @@ def _oura_status(vault, policy):
 def _settings(ctx) -> dict:
     from .health.conduit import conduit_available
     from .health.eva01 import eva01_available
+    from .registration import phone_plugin_loaded
 
     policy = policy_for(ctx)
+    state = getattr(ctx, "_caduceus_phone_declarations", None)
+    observed = state.last_observed if state is not None else ()
+    phone = {"apps": [], "backfill_days": _backfill_days(ctx, "phone")}
+    try:
+        for plugin, tool, label in _phone_apps(ctx):
+            loaded = phone_plugin_loaded(ctx, plugin)
+            phone["apps"].append({"plugin": plugin, "tool": tool, "label": label, "loaded": loaded,
+                                  "declared": loaded and (plugin, tool) in observed})
+    except ToolError as exc:
+        phone["error"] = str(exc)
+    if phone["apps"]:
+        phone["note"] = "Declared reflects answers to the most recent phone sync. Each sync checks again."
     with _Store() as store:
         v = store.vault
         clinical_replay = _need("health.replay", "settings")(v)
@@ -1602,7 +1687,7 @@ def _settings(ctx) -> dict:
             "research_topics": _cfg(ctx, "research_topics", []), "vault_hint": _cfg(ctx, "vault_hint", True),
             "data_dir": str(data_dir()), "counts": counts, "clinical_replay": clinical_replay,
             "health_sources": {"conduit": {"available": conduit_available(ctx)},
-                               "eva01": {"available": eva01_available(ctx)}, "oura": oura,
+                               "eva01": {"available": eva01_available(ctx)}, "phone": phone, "oura": oura,
                                "hae": {"server": _hae_server(ctx)},
                                "sync_sources": _sync_sources(ctx), "source_preference": _preference(ctx)[0]},
             "note": ("The vault stays on this machine; tools return only slices of it. Only the user can change "
@@ -1636,6 +1721,8 @@ def capture_tool(ctx, args: dict) -> dict:
     if op == "watch_run":
         return _watch_run(ctx, args)
     if op == "settings":
+        if "phone_apps" in args:
+            raise ToolError("Change phone_apps in config.yaml under plugins.entries.caduceus.settings.")
         return _settings(ctx)
     if op == "brief":
         policy = policy_for(ctx)

@@ -35,7 +35,7 @@ _BREATHING = (("spo2_average", "SpO2 average", "%"),
               ("breathing_disturbance_index", "Breathing disturbance index", "index"),
               ("respiratory_rate", "Respiratory rate", "breaths/min"))
 _MAD_FLOOR = {"bpm": 1.0, "ln(ms)": 0.05, "degC": 0.1, "breaths/min": 0.25, "s": 600}
-_APPLE_PROVIDERS = "('apple','conduit','eva01','hae')"
+_APPLE_PROVIDERS = "('apple','conduit','eva01','phone','hae')"
 _READINESS_CONTRIBUTORS = frozenset(field.removeprefix("contributors.") for _, _, field in DAY_METRICS["daily_readiness"]
                                    if field.startswith("contributors."))
 
