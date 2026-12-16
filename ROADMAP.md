@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 2026-12-10, after 0.8.1.
+Updated 2026-12-16, after 0.9.0.
 
 **Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
@@ -11,7 +11,7 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - [ ] **Remove events deleted in Oura, safely (#78, stage 2):** only after a live check shows how Oura reports a deleted event. Until then, sync never deletes, and `/caduceus erase` removes stored records.
 - [ ] **0.7.0 review follow-ups (#79):** each one has a revisit trigger.
 - [ ] **Oura permission approved later (#70):** read the skipped days once when a permission is approved later.
-- [ ] **Acute check-in, silent pilot (0.9.0 candidate):** hourly Apple Watch heart rate and steps through Conduit. It records would-have-fired events and messages no one until a separate approval. It needs an hourly Conduit sync, which gets its own design note first.
+- [ ] **Acute check-in, silent pilot (candidate):** hourly Apple Watch heart rate and steps through Conduit. It records would-have-fired events and messages no one until a separate approval. It needs an hourly Conduit sync, which gets its own design note first.
 
 ## Next (paused): reports from PDFs and photos
 
@@ -23,7 +23,7 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **Encrypted (`private`) and local-model (`local`) privacy levels.** They are not built yet, and no release is scheduled for them.
 - **Health Auto Export re-read gaps (#37):** a ledger of windows a re-read could not fill. It is parked until a real sync shows a gap inside the data range.
 - **More record formats:** C-CDA, and more portal exports.
-- **More live sources:** wearable sources beyond Health Auto Export, Conduit and Oura.
+- **More live sources:** wearable sources beyond Health Auto Export, Conduit, EVA01 Connect and Oura.
 - **Daily-check baselines:** compare against the user's own baseline before raising an alert.
 - **Search:** local embeddings alongside full-text search.
 - **Desktop:** a Caduceus pane in Hermes Desktop.
@@ -44,3 +44,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.6:** a pre-release that read every Oura collection. 0.7 replaced it.
 - **0.7:** every Oura data point: 64 metrics, tags, sessions, workouts, heart-rate and ring-battery series, and the raw-record reader. It keeps 0.5.1's Oura sync byte for byte, stores the added data in new tables, keeps one Oura account per vault, and never deletes during sync.
 - **0.8:** computed signals from stored Oura and Apple Health data: sleep timing, recovery trends per source, a strain panel, a breathing-review file for a clinician, and an opt-in check-in flag. Each compares against the user's own baseline, is coverage-gated, and never diagnoses.
+- **0.9:** EVA01 Connect as a phone health source, ranked after Apple Health and Conduit.
