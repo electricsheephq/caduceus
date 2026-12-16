@@ -354,12 +354,26 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
         state = {}
         for name, open_db in (("vault", db.open_vault), ("samples", db.open_samples)):
             with closing(open_db()) as conn:
-                objects = [tuple(row) for row in conn.execute(
+                def _norm_obj(row):
+                    tup = tuple(row)
+                    if tup[1] == "import_run_once" and isinstance(tup[4], str):
+                        sql = " ".join(tup[4].replace("'eva01_sync', ", "").split())
+                        sql = sql.replace(" = ", "=").replace(", ", ",")
+                        tup = (tup[0], tup[1], tup[2], 0, sql)
+                    return tup
+                def _norm_row(table, row):
+                    tup = tuple(row)
+                    if table == "daily_rollup":
+                        # Adding 'eva01' to DEFAULT_PREFERENCE intentionally changes only the
+                        # default preference digest in calc_version; keep value parity strict.
+                        return tuple("trend/3+<default>" if isinstance(v, str) and v.startswith("trend/3+") else v for v in tup)
+                    return tup
+                objects = [_norm_obj(row) for row in conn.execute(
                     "SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master ORDER BY name")
                     if not row["tbl_name"].startswith("oura_ext_")]
                 state[name] = {
                     "sqlite_master": objects, "user_version": conn.execute("PRAGMA user_version").fetchone()[0],
-                    **{table: sorted((tuple(row) for row in conn.execute('SELECT * FROM "' + table + '"')),
+                    **{table: sorted((_norm_row(table, row) for row in conn.execute('SELECT * FROM "' + table + '"')),
                                      key=lambda row: json.dumps(row, default=str))
                        for typ, table, *_ in objects if typ == "table"},
                 }

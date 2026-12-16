@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter, deque
 from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
@@ -203,8 +204,13 @@ def _workout_row(entry, zone, device, source_id):
         raise _EntryError("source")
     stats = {key: _number(value) for key, value in entry.items() if type(value) in (int, float)}
     first, last = _utc(start), _utc(end)
+    entry_id = entry.get("id")
+    key_parts = ["eva01", "workout", device]
+    if isinstance(entry_id, str) and entry_id:
+        key_parts.append(entry_id)
+    key_parts.extend([name, first, last])
     return (source_id, name, source, first, last, (end - start).total_seconds(), "s",
-            json.dumps(stats, sort_keys=True), _key(["eva01", "workout", device, name, first, last]))
+            json.dumps(stats, sort_keys=True), _key(key_parts))
 
 
 def _ingest(samples, entries, action, names, zone, device, source_id, label, seen, counts, cancel):
@@ -312,6 +318,17 @@ def _read_windows(call, samples, vault, run, device, label, names, zone, since, 
     return "failed" if bad_kinds else "succeeded"
 
 
+def _profile_timezone():
+    tz_env = os.environ.get("TZ", "").strip()
+    if tz_env:
+        try:
+            return ZoneInfo(tz_env)
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    local_tz = datetime.now().astimezone().tzinfo
+    return local_tz if local_tz is not None else timezone.utc
+
+
 def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, cancel=None,
                device_id=None) -> ImportResult:
     overview = None if cancel is not None and cancel.is_set() else call({"kind": "overview"})
@@ -343,8 +360,8 @@ def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, c
                         raise TypeError("missing timezone")
                     zone = ZoneInfo(tz_name)
                 except (ValueError, TypeError, ZoneInfoNotFoundError):
-                    zone = timezone.utc
-                    warnings.append("EVA01's device time zone is unknown. Used UTC for local day boundaries.")
+                    zone = _profile_timezone()
+                    warnings.append("EVA01's device time zone is unknown. Used profile local time zone for day boundaries.")
                 names = list(_METRICS)
                 status = _read_windows(call, samples, vault, run, device_id, label, names, zone, since, today,
                                        counts, warnings, cancel)
