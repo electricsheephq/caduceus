@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 2026-12-16, after 0.9.0.
+Updated 2026-12-19, after 0.10.0.
 
 **Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
@@ -23,7 +23,7 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **Encrypted (`private`) and local-model (`local`) privacy levels.** They are not built yet, and no release is scheduled for them.
 - **Health Auto Export re-read gaps (#37):** a ledger of windows a re-read could not fill. It is parked until a real sync shows a gap inside the data range.
 - **More record formats:** C-CDA, and more portal exports.
-- **More live sources:** wearable sources beyond Health Auto Export, Conduit, EVA01 Connect and Oura.
+- **More live sources:** wearable sources beyond Health Auto Export, Conduit, EVA01 Connect, phone apps and Oura.
 - **Daily-check baselines:** compare against the user's own baseline before raising an alert.
 - **Search:** local embeddings alongside full-text search.
 - **Desktop:** a Caduceus pane in Hermes Desktop.
@@ -45,3 +45,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.7:** every Oura data point: 64 metrics, tags, sessions, workouts, heart-rate and ring-battery series, and the raw-record reader. It keeps 0.5.1's Oura sync byte for byte, stores the added data in new tables, keeps one Oura account per vault, and never deletes during sync.
 - **0.8:** computed signals from stored Oura and Apple Health data: sleep timing, recovery trends per source, a strain panel, a breathing-review file for a clinician, and an opt-in check-in flag. Each compares against the user's own baseline, is coverage-gated, and never diagnoses.
 - **0.9:** EVA01 Connect as a phone health source, ranked after Apple Health and Conduit.
+- **0.10:** connect your own phone app through the `caduceus-phone/1` contract.

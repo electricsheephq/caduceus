@@ -556,3 +556,12 @@ def test_upgrade_and_rollback_preserve_populated_vault(bus, tmp_path):
         ("heart_rate", str(DAY), 64.0), ("sleep_hours", str(DAY), 8.0),
         ("sleep_hours", str(DAY + timedelta(days=1)), 1.0), ("steps", str(DAY), 500.0),
     ]
+
+
+def test_phone_disclosure_matches_manifest_readme_and_security():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    disclosure = ("The phone app sync reads health data that the apps you list in phone_apps already stored in this Hermes "
+                  "profile, through each app's own tool, and sends nothing out.")
+    for path in ("plugin.yaml", "README.md", "SECURITY.md"):
+        assert disclosure in " ".join((root / path).read_text().split())

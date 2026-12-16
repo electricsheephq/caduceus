@@ -79,6 +79,19 @@ Connect iPhone app sync to this Hermes profile. Then call `caduceus_capture op=s
 conversation and report the counts. EVA01 syncs only in the main conversation, so don't add `eva01` to
 `sync_sources` for a schedule: a scheduled sync would fail every day.
 
+### Your own phone app
+
+If the user wants to connect another app or gadget, walk through these steps one at a time and check each result
+before the next. Never ask the user to paste health data into the conversation.
+1. The app's Hermes plugin is installed in this profile and linked to it (its own setup). Installing the
+   hermes-gadget SDK alone connects nothing.
+2. The plugin answers only the conversation the user authorized; scheduled reads need their separate OK.
+3. The phone or gadget has uploaded once.
+4. The user lists it in `config.yaml` under `phone_apps` as `plugin:tool:Label` (the tool name ends in `_health`);
+   `op=settings` can't change this list. The plugin must declare that tool (docs/phone-app-contract.md).
+5. Call `caduceus_capture op=sync source=phone` in the authorized conversation and report the counts per app. If a
+   check fails, read the message to the user as it is; nothing was called for that app.
+
 Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first.
 
 ### Oura Ring
