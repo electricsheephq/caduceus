@@ -67,7 +67,7 @@ def test_unlisted_providers_rank_with_apple_and_keep_existing_source_rules(sampl
 
 def test_parse_preference_ignores_unknown_entries_and_warns_once():
     preference, warnings = trends.parse_preference(["steps:bogus,conduit,apple", "bogus:hae", "weight:bogus"])
-    assert preference["steps"] == ("conduit", "apple", "hae", "oura")
+    assert preference["steps"] == ("conduit", "apple", "eva01", "hae", "oura")
     assert preference["weight"] == trends.DEFAULT_PREFERENCE["weight"]
     assert warnings == [trends.PREFERENCE_WARNING] and "bogus" not in warnings[0]
 
@@ -75,8 +75,8 @@ def test_parse_preference_ignores_unknown_entries_and_warns_once():
 def test_partial_preference_keeps_apple_and_hae_from_tying(samples):
     preference, warnings = trends.parse_preference(["steps:conduit", "sleep_hours:hae,apple"])
     assert not warnings
-    assert preference["steps"] == ("conduit", "apple", "hae", "oura")
-    assert preference["sleep_hours"] == ("hae", "apple", "oura", "conduit")
+    assert preference["steps"] == ("conduit", "apple", "eva01", "hae", "oura")
+    assert preference["sleep_hours"] == ("hae", "apple", "oura", "conduit", "eva01")
     with write_txn(samples):
         _sample(samples, "steps", "apple", "Watch", value=5000)
         _sample(samples, "steps", "hae", "Watch", value=5000)

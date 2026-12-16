@@ -128,7 +128,7 @@ TOOLS = (
                 "consent", "phenotype", "session_plan", "replay"]},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
             "path": {"type": "string", "description": "Absolute path of the file to import."},
-            "source": {"type": "string", "enum": ["hae", "conduit", "oura", "all"],
+            "source": {"type": "string", "enum": ["hae", "conduit", "eva01", "oura", "all"],
                        "description": "For op=sync. Omit or use all to use your configured health sources."},
             "run_id": {"type": "integer"},
             "drug": STR,
