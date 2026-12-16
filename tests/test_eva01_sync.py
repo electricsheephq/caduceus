@@ -69,8 +69,8 @@ def test_eva01_sync_and_conduit_side_by_side_parity(fake_ctx):
                 "ok": True,
                 "devices": [{
                     "id": dev_id,
-                    "name": "Andrew's iPhone",
-                    "time_zone": "Asia/Bangkok",
+                    "name": "Test iPhone",
+                    "time_zone": "Asia/Jakarta",
                     "metrics": {"steps": 1, "resting_heart_rate": 1, "heart_rate_variability": 1},
                 }],
             })
@@ -99,7 +99,7 @@ def test_eva01_sync_and_conduit_side_by_side_parity(fake_ctx):
         if kind == "overview":
             return json.dumps({
                 "ok": True,
-                "devices": [{"id": dev_id, "name": "Andrew's iPhone", "time_zone": "Asia/Bangkok", "days": 1, "nights": 1, "workouts": 1}],
+                "devices": [{"id": dev_id, "name": "Test iPhone", "time_zone": "Asia/Jakarta", "days": 1, "nights": 1, "workouts": 1}],
             })
         if kind == "daily":
             return json.dumps({

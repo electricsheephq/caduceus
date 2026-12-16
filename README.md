@@ -168,6 +168,18 @@ Caduceus reads the data already in Hermes, so the phone can be offline during th
 Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
 settings govern who can read the data. Conduit's subagent restriction applies to the sync call itself.
 
+### EVA01 Connect
+
+Install the `eva-pocket` plugin in the same Hermes profile and let the EVA01 Connect iPhone app sync. In the main
+conversation, ask for `caduceus_capture op=sync source=eva01`. The first sync reads 365 days by default
+(`eva01_backfill_days`). Later syncs start two days before the last synced day. Caduceus reads the data already in
+Hermes, so the phone can be offline during this step. EVA01 uses the same day buckets, sleep nights and workouts as
+Conduit; trends rank it after Apple Health and Conduit. `sync_sources: ["auto"]` does not include it: list `eva01`
+there to add it to a plain `op=sync`.
+
+Caduceus copies EVA01's data into the vault. From there, Caduceus's own privacy settings govern who can read it.
+EVA01 Connect's main-conversation restriction applies to the sync call itself.
+
 ### Oura Ring
 
 Register an app in the [Oura developer portal](https://developer.ouraring.com/) with the redirect URI
@@ -232,7 +244,7 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out.
 Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
 (api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
 Includes a report-a-problem skill: the agent drafts a bug report, asks you to

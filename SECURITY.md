@@ -26,7 +26,7 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out.
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out.
 Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
 (api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
 Includes a report-a-problem skill: the agent drafts a bug report, asks you to
@@ -40,7 +40,7 @@ The same disclosure appears in the README and the manifest.
 **Storage**
 - Everything lives in the profile's `plugin-data/caduceus/` directory:
   - `vault.db`: genome, records, research and the search index;
-  - `samples.db`: health samples from Apple Health export, Conduit, Health Auto Export and Oura, plus the Oura documents;
+  - `samples.db`: health samples from Apple Health export, Conduit, EVA01 Connect, Health Auto Export and Oura, plus the Oura documents;
   - `sources/`: one copy of each imported file, by SHA-256, never overwritten;
   - `reports/`: rebuilt variant reports and health briefs;
   - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`;
