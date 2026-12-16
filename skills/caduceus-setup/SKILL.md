@@ -76,9 +76,10 @@ The default sync uses Conduit when it has shared health data and Health Auto Exp
 
 If `caduceus_capture op=settings` shows `health_sources.eva01.available`, offer a sync. Ask the user to let the EVA01
 Connect iPhone app sync to this Hermes profile. Then call `caduceus_capture op=sync source=eva01` in the main
-conversation and report the counts. The default sync does not include EVA01; offer to add `eva01` to `sync_sources`.
+conversation and report the counts. EVA01 syncs only in the main conversation, so don't add `eva01` to
+`sync_sources` for a schedule: a scheduled sync would fail every day.
 
-Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. Before a morning summary or check-in, sync first.
+Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first.
 
 ### Oura Ring
 

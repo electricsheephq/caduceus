@@ -57,6 +57,7 @@ BLUEPRINTS = (
         "title": "Health sync",
         "description": (
             "Once a day, reads new data from your health sources (Conduit, Oura, Health Auto Export) into your vault. "
+            "EVA01 Connect is not included: it shares data only with the main conversation. "
             "Stays silent unless the sync fails. Costs one model call a day."
         ),
         "category": "health",

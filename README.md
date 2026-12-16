@@ -174,8 +174,11 @@ Install the `eva-pocket` plugin in the same Hermes profile and let the EVA01 Con
 conversation, ask for `caduceus_capture op=sync source=eva01`. The first sync reads 365 days by default
 (`eva01_backfill_days`). Later syncs start two days before the last synced day. Caduceus reads the data already in
 Hermes, so the phone can be offline during this step. EVA01 uses the same day buckets, sleep nights and workouts as
-Conduit; trends rank it after Apple Health and Conduit. `sync_sources: ["auto"]` does not include it: list `eva01`
-there to add it to a plain `op=sync`.
+Conduit; trends rank it after Apple Health and Conduit. `sync_sources: ["auto"]` does not include it.
+
+EVA01 Connect shares health data only with the main conversation, so a scheduled sync (the Health sync
+blueprint or another cron job) can't read it. Ask for `op=sync source=eva01` in the main conversation, for
+example at the start of a morning summary.
 
 Caduceus copies EVA01's data into the vault. From there, Caduceus's own privacy settings govern who can read it.
 EVA01 Connect's main-conversation restriction applies to the sync call itself.

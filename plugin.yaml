@@ -96,7 +96,7 @@ config_schema:
     type: list
     default: ["auto"]
     label: "Health sync sources"
-    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export, and adds Oura when connected. Auto does not include EVA01. List conduit, eva01, hae or oura to choose sources."
+    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export, and adds Oura when connected. Auto does not include EVA01. List conduit, eva01, hae or oura to choose sources. EVA01 Connect shares health data only with the main conversation, so a scheduled sync (the Health sync blueprint or another cron job) can't read it."
   source_preference:
     type: list
     default: []

@@ -46,7 +46,7 @@ The default sync uses Conduit when it has shared health data and Health Auto Exp
 Use `caduceus_capture op=sync source=conduit` in the main conversation to sync Conduit alone.
 EVA01 Connect supplies the same day buckets, sleep nights and workouts as Conduit. Sync it with
 `caduceus_capture op=sync source=eva01` in the main conversation; the default sync does not include it.
-Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. Before a morning summary or check-in, sync first.
+Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first.
 
 Oura supplies sleep stages and HRV, activity, readiness, stress, oxygen, cardiovascular data, heart rate,
 workouts, sessions, tags, bedtime guidance, rest mode, ring settings and battery, and profile fields.

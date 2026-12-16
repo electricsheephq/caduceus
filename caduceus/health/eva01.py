@@ -39,6 +39,14 @@ _ERRORS = {
 }
 _REPLY_KEYS = {"daily": "days", "sleep": "nights", "workouts": "workouts"}
 _KINDS = {"daily": "metrics", "sleep": "sleep", "workouts": "workouts"}
+# Rows the bridge returns at most per request (pocket/device_store.py); a reply at the cap may be cut short.
+_CAPS = {"daily": 400, "sleep": 400, "workouts": 500}
+# Phone uploads can arrive days late, so every sync reads at least this many recent days again (upserts are idempotent).
+_REREAD_DAYS = 14
+# Daily totals; every other metric is a daily summary (average).
+_CUMULATIVE = frozenset({"steps", "distance_walking_running", "distance_cycling", "active_energy", "exercise_time",
+                         "stand_time", "flights_climbed"})
+_LIMIT = 1e9  # no real daily value comes near this; larger finite values would overflow rollup sums
 
 
 def bind_context(ctx):
@@ -137,8 +145,14 @@ def _day_rows(entry, names, zone, device, source_id, label, counts):
     bucket = entry.get("metrics") if isinstance(entry.get("metrics"), dict) else entry
     for name in names:
         raw = bucket.get(name)
+        suffix, unit = _METRICS[name]
         if isinstance(raw, dict):
-            raw = raw.get("avg") if raw.get("avg") is not None else raw.get("sum")
+            declared = raw.get("unit")
+            if declared is not None and declared != unit:
+                _skip_entry(counts, "metrics", "unit")
+                continue
+            order = ("sum", "latest") if name in _CUMULATIVE else ("avg", "latest")
+            raw = next((raw[key] for key in order if raw.get(key) is not None), None)
         if raw is None:
             continue
         try:
@@ -146,9 +160,11 @@ def _day_rows(entry, names, zone, device, source_id, label, counts):
         except _EntryError as exc:
             _skip_entry(counts, "metrics", exc.code)
             continue
-        suffix, unit = _METRICS[name]
-        if name == "body_fat_percentage" and value > 1:
-            value /= 100
+        if not -_LIMIT <= value <= _LIMIT:
+            _skip_entry(counts, "metrics", "range")
+            continue
+        if name in ("body_fat_percentage", "oxygen_saturation") and value > 1:
+            value /= 100  # stored as a fraction, like the Apple Health export
         kind = "HKQuantityTypeIdentifier" + suffix
         yield _sample(source_id, label, kind, unit, start, end, start.utcoffset(), entry["date"],
                       ["eva01", device, kind, entry["date"]], value=value)
@@ -178,6 +194,7 @@ def _sleep_row(entry, zone, device, source_id, label):
             if len(raw_wake) <= 10:
                 raise _EntryError("time")
             wake = wake.replace(tzinfo=zone)
+        wake = wake.astimezone(zone)  # the app sends UTC; store the phone's own offset
     start = wake.astimezone(timezone.utc) - timedelta(minutes=minutes)
     row = _sample(source_id, label, type_id("sleep_hours"), "h", start, wake, wake.utcoffset(), night_str,
                   key, text="HKCategoryValueSleepAnalysisAsleepUnspecified")
@@ -205,17 +222,19 @@ def _workout_row(entry, zone, device, source_id):
     stats = {key: _number(value) for key, value in entry.items() if type(value) in (int, float)}
     first, last = _utc(start), _utc(end)
     entry_id = entry.get("id")
-    key_parts = ["eva01", "workout", device]
     if isinstance(entry_id, str) and entry_id:
-        key_parts.append(entry_id)
-    key_parts.extend([name, first, last])
+        key_parts = ["eva01", "workout", device, entry_id]  # the bridge replaces a workout by device and id
+    else:
+        key_parts = ["eva01", "workout", device, name, first, last]
     return (source_id, name, source, first, last, (end - start).total_seconds(), "s",
             json.dumps(stats, sort_keys=True), _key(key_parts))
 
 
 def _ingest(samples, entries, action, names, zone, device, source_id, label, seen, counts, cancel):
+    """Store one window's entries; return how many entries were parsed and skipped in it."""
     kind = _KINDS[action]
     tally = counts["entries_by_kind"][kind]
+    parsed_before, skipped_before = tally["parsed"], tally["skipped"]
     rows = []
     delete_keys = set()
     for entry in entries:
@@ -240,16 +259,22 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
             continue
         rows.append(row)
         tally["parsed"] += 1
+    window = (tally["parsed"] - parsed_before, tally["skipped"] - skipped_before)
     if not rows and not delete_keys:
-        return
+        return window
     _check_cancel(cancel)
     with write_txn(samples):
         if action == "workouts":
-            before = samples.total_changes
+            counts["workouts"] += sum(
+                samples.execute("SELECT 1 FROM workout WHERE dedupe_key=?", (row[-1],)).fetchone() is None
+                for row in {row[-1]: row for row in rows}.values())
             samples.executemany(
-                "INSERT OR IGNORE INTO workout(source_id,type,source_name,start_utc,end_utc,duration,"
-                "duration_unit,statistics_json,dedupe_key) VALUES (?,?,?,?,?,?,?,?,?)", rows)
-            counts["workouts"] += samples.total_changes - before
+                "INSERT INTO workout(source_id,type,source_name,start_utc,end_utc,duration,"
+                "duration_unit,statistics_json,dedupe_key) VALUES (?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(dedupe_key) DO UPDATE SET source_id=excluded.source_id, type=excluded.type, "
+                "source_name=excluded.source_name, start_utc=excluded.start_utc, end_utc=excluded.end_utc, "
+                "duration=excluded.duration, duration_unit=excluded.duration_unit, "
+                "statistics_json=excluded.statistics_json", rows)
         else:
             keys = {row[-1] for row in rows} - seen
             counts["samples_replaced"] += sum(
@@ -267,6 +292,7 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
                 deleted = samples.executemany(
                     "DELETE FROM sample WHERE provider='eva01' AND dedupe_key=?", ((key,) for key in delete_keys))
                 counts["samples_deleted"] += deleted.rowcount
+    return window
 
 
 def _requests(since, through):
@@ -303,9 +329,19 @@ def _read_windows(call, samples, vault, run, device, label, names, zone, since, 
             counts["windows_empty"] += 1
             unreadable.add(action)
             warnings.append(f"{action} {start} to {end}: no data in the reply")
+        elif len(entries) >= _CAPS[action] and start < end:
+            middle = start + (end - start) // 2  # the bridge may have cut this reply short: read each half
+            requests.appendleft((middle + timedelta(days=1), end, action))
+            requests.appendleft((start, middle, action))
+            total += 1
+            counts["windows_split"] += 1
         else:
             readable += 1
-            _ingest(samples, entries, action, names, zone, device, run.source_id, label, seen, counts, cancel)
+            counts["entries_read"] += len(entries)
+            parsed, skipped = _ingest(samples, entries, action, names, zone, device, run.source_id, label, seen,
+                                      counts, cancel)
+            if skipped and not parsed or len(entries) >= _CAPS[action]:
+                unreadable.add(action)
         sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
     bad_kinds = {_KINDS[action] for action in unreadable}
     bad_kinds.update(kind for kind, tally in counts["entries_by_kind"].items() if tally["skipped"] and not tally["parsed"])
@@ -325,6 +361,12 @@ def _profile_timezone():
             return ZoneInfo(tz_env)
         except (ValueError, ZoneInfoNotFoundError):
             pass
+    target = os.path.realpath("/etc/localtime")  # e.g. .../zoneinfo/Area/City: keeps DST rules for a backfill
+    if "/zoneinfo/" in target:
+        try:
+            return ZoneInfo(target.split("/zoneinfo/", 1)[1])
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
     local_tz = datetime.now().astimezone().tzinfo
     return local_tz if local_tz is not None else timezone.utc
 
@@ -339,6 +381,7 @@ def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, c
     src, _ = source_for(vault, device_id, label)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
     counts = {**_counts(), "samples_deleted": 0, "windows": 0, "windows_skipped": 0, "windows_empty": 0,
+              "windows_split": 0, "entries_read": 0,
               "entries_by_kind": {kind: {"parsed": 0, "skipped": 0} for kind in _KINDS.values()}}
     warnings = []
     try:
@@ -351,6 +394,11 @@ def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, c
             try:
                 since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts,
                                     first_retry_since=_first_retry_start(vault, device_id))
+                since = min(since, today - timedelta(days=min(_REREAD_DAYS, backfill_days) - 1))
+                counts["since"] = since.isoformat()
+                synced_before = vault.execute(
+                    "SELECT 1 FROM import_run WHERE source_id=? AND parser=? AND status='succeeded' AND id<? LIMIT 1",
+                    (src.id, PARSER, run.id)).fetchone() is not None
                 _check_reply(overview)
                 if not device:
                     raise _Eva01Error("EVA01's overview could not be read. The next sync reads these days again.")
@@ -365,6 +413,10 @@ def sync_eva01(call, samples, vault, *, backfill_days, today, preference=None, c
                 names = list(_METRICS)
                 status = _read_windows(call, samples, vault, run, device_id, label, names, zone, since, today,
                                        counts, warnings, cancel)
+                if status == "succeeded" and not synced_before and not counts["entries_read"]:
+                    status = "failed"  # nothing on the bridge yet: keep these days for the next sync
+                    warnings.append("EVA01 Connect has no health data for these days yet. The next sync reads them "
+                                    "again.")
             except _Cancelled:
                 raise
             except _Eva01Error as exc:

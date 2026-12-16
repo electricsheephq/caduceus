@@ -1245,7 +1245,12 @@ def _sync_eva01(ctx, preference, session_id):
     out = {}
     for device, label in devices:
         key = "eva01" if len(devices) == 1 else "eva01" + label.removeprefix("EVA01")
-        out[key] = sync_device(device["id"], label)
+        try:
+            out[key] = sync_device(device["id"], label)
+        except ToolError as exc:
+            if len(devices) == 1:
+                raise
+            out[key] = {"status": "failed", "error": str(exc)}
     return out
 
 
