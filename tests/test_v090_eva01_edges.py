@@ -27,7 +27,10 @@ def _handler(devices, *, days=None, nights=None, workouts=None, empty=(), calls=
         if kind in empty:
             return json.dumps({"ok": True})
         key, rows = {"daily": ("days", days), "sleep": ("nights", nights), "workouts": ("workouts", workouts)}[kind]
-        return json.dumps({"ok": True, key: rows or []})
+        start, end = args.get("start_date"), args.get("end_date")  # like the bridge: only [start, end)
+        rows = [row for row in rows or [] if not isinstance(row, dict) or not isinstance(row.get("date"), str)
+                or start is None or start <= row["date"] < end]
+        return json.dumps({"ok": True, key: rows})
     return handler
 
 
