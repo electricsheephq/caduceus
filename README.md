@@ -184,6 +184,40 @@ example at the start of a morning summary.
 Caduceus copies EVA01's data into the vault. From there, Caduceus's own privacy settings govern who can read it.
 EVA01 Connect's main-conversation restriction applies to the sync call itself.
 
+### Connect your own phone app
+
+Any phone app or gadget can feed Caduceus if it keeps its health data in your Hermes profile and offers it through one
+Hermes tool that follows the [phone-app contract](docs/phone-app-contract.md). EVA01 Connect works this way. The public
+[hermes-gadget SDK](https://github.com/electricsheephq/hermes-gadget-sdk) can host your plugin scaffold; your tool
+follows the contract and declares itself to Caduceus. Your app can be a gadget or a phone app (for example a
+TestFlight build).
+
+1. **Install the app's Hermes plugin** in the same profile as Caduceus. Installing the SDK alone doesn't connect
+   anything: follow the plugin's own setup to link it to this profile.
+2. **Authorize your conversation.** The plugin decides who may read the data; it should answer only the conversation
+   you chose (and, if you want scheduled syncs, only with your separate OK).
+3. **Let the phone upload.** Open the app and let it sync to Hermes once.
+4. **List the app for Caduceus** in `config.yaml` (Caduceus's settings tool won't add it); the tool name must end in
+   `_health`:
+   ```yaml
+   plugins:
+     entries:
+       caduceus:
+         settings:
+           phone_apps:
+             - "my-gadget:my_health:My Ring"
+   ```
+   The app's plugin must also declare that tool to Caduceus (the contract shows how); Caduceus calls nothing else.
+5. **Sync once** in the authorized conversation: `caduceus_capture op=sync source=phone`. The first sync reads 365
+   days (`phone_backfill_days`). Check the counts it reports.
+
+Before you connect an app, check:
+- it keeps your health data in your own Hermes profile and sends nothing elsewhere;
+- it answers only the conversation you authorized, never a subagent;
+- you know what it collects and how to delete it;
+- Caduceus then keeps a copy in its vault on this machine, under Caduceus's own privacy settings, and anything the
+  agent reads can enter the conversation and reach your model provider.
+
 ### Oura Ring
 
 Register an app in the [Oura developer portal](https://developer.ouraring.com/) with the redirect URI
@@ -206,9 +240,10 @@ collections and metrics.
 
 The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit when it has shared health data and
 Health Auto Export otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three.
-Sync EVA01 Connect with `source=eva01` in the main conversation. For each trend metric and day, the default order is
-Apple Health export, Conduit, EVA01 Connect, Health Auto Export, then Oura. Sleep hours prefer Oura first. To change a
-metric's order, add a `source_preference` entry such as `steps:conduit,apple,hae,oura`.
+Sync EVA01 Connect with `source=eva01` and phone apps with `source=phone`, in the conversation they're linked to. For
+each trend metric and day, the default order is Apple Health export, Conduit, EVA01 Connect, phone apps, Health Auto
+Export, then Oura. Sleep hours prefer Oura first. To change a metric's order, add a `source_preference` entry such as
+`steps:conduit,apple,hae,oura`.
 
 ## Tools
 
@@ -249,7 +284,7 @@ chose sees them; a hook adds one fixed note, holding none of your data, to the f
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
-no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out.
+no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out. The phone app sync reads health data that the apps you list in phone_apps already stored in this Hermes profile, through each app's own tool, and sends nothing out.
 Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
 (api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
 Includes a report-a-problem skill: the agent drafts a bug report, asks you to

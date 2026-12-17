@@ -2,6 +2,31 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.10.0 — 2026-12-17
+
+**Connect your own phone app.** Any app or gadget that keeps its health data in this Hermes profile can now feed
+Caduceus through one Hermes tool that follows the new [phone-app contract](docs/phone-app-contract.md)
+(`caduceus-phone/1`). EVA01 Connect is the reference implementation.
+
+- **`caduceus_capture op=sync source=phone`** syncs every app listed in `phone_apps` (in `config.yaml`, as
+  `plugin:tool:Label`). Rows are stored with provider `phone`, one source per app and device, and every key includes
+  the app, so two apps with the same device id never overwrite each other.
+- **Caduceus calls only tools that declare themselves.** At each sync it asks the listed plugins, and calls a tool only
+  if its own plugin answered for it; the tool name must end in `_health`, and its overview must name the contract.
+  `op=settings` can't change `phone_apps`.
+- **Corrections and deletions are explicit:** sending an entry again replaces it; leaving it out changes nothing;
+  deletes are sent on purpose and apply only to that app and device. A reply that is cut short is read again in parts.
+- **Trends rank phone apps after EVA01** and before Health Auto Export; sleep hours still prefer Oura first.
+- `phone_backfill_days` (default 365) sets the first sync; later syncs read again from up to 62 days before the last
+  successful one.
+- README section and setup walkthrough: connect your own app (the public hermes-gadget SDK can host the plugin
+  scaffold), with a privacy and consent checklist.
+- EVA01 Connect is unchanged.
+
+**Upgrading:** nothing to do. On first open the sync index is rebuilt once and daily rollups are recomputed once (the
+default source order gained `phone`); values for existing sources don't change. Going back to 0.9.0 keeps phone rows,
+but 0.9.0 ranks them like Apple Health export data and doesn't use them for signals, so trends can differ.
+
 ## 0.9.0 — 2026-12-16
 
 **A new health source: EVA01 Connect.** Caduceus can now copy the health data the EVA01 Connect iPhone app already

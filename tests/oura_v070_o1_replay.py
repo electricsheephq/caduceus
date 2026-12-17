@@ -357,15 +357,15 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                 def _norm_obj(row):
                     tup = tuple(row)
                     if tup[1] == "import_run_once" and isinstance(tup[4], str):
-                        sql = " ".join(tup[4].replace("'eva01_sync', ", "").split())
+                        sql = " ".join(tup[4].replace("'eva01_sync', ", "").replace("'phone_sync', ", "").split())
                         sql = sql.replace(" = ", "=").replace(", ", ",")
                         tup = (tup[0], tup[1], tup[2], 0, sql)
                     return tup
                 from caduceus.health import trends as _trends
-                # Adding 'eva01' to DEFAULT_PREFERENCE changes only the default preference digest in calc_version.
-                # Mask exactly the old and new default digests; any other version string still fails the parity.
-                _defaults = {_trends._version(), _trends._version(
-                    {m: tuple(p for p in v if p != "eva01") for m, v in _trends.DEFAULT_PREFERENCE.items()})}
+                # Mask only the historical and current default preference digests.
+                _defaults = {_trends._version(
+                    {m: tuple(p for p in v if p not in removed) for m, v in _trends.DEFAULT_PREFERENCE.items()})
+                    for removed in ((), ("phone",), ("phone", "eva01"))}
 
                 def _norm_row(table, row):
                     tup = tuple(row)

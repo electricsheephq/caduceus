@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.9.0"
+version: "0.10.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -11,7 +11,7 @@ description: >-
   create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
   and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
   like any message;
-  no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out.
+  no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out. The phone app sync reads health data that the apps you list in phone_apps already stored in this Hermes profile, through each app's own tool, and sends nothing out.
   Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
   (api.ouraring.com) and stores the replies in your vault on this machine. It sends your Oura app's client secret only to Oura's token endpoint (on ouraring.com); the client ID, which is public, is also part of the consent link.
   Includes a report-a-problem skill: the agent drafts a bug report, asks you to
@@ -52,6 +52,16 @@ config_schema:
     default: 365
     label: "EVA01 first sync (days)"
     description: "How many days the first EVA01 Connect sync reads, from 1 to 3650. Later syncs read again from 62 days before the last successful sync (or eva01_backfill_days, if shorter), because EVA01 Connect can upload up to 60 days of data at once."
+  phone_apps:
+    type: list
+    default: []
+    label: "Phone apps"
+    description: "List caduceus-phone/1 apps in config.yaml as plugin:tool:Label entries. Use source=phone to sync them."
+  phone_backfill_days:
+    type: int
+    default: 365
+    label: "Phone app first sync (days)"
+    description: "How many days the first phone app sync reads, from 1 to 3650. Later syncs start 2 to 62 days before the last successful sync, depending on this setting."
   oura_client_id:
     type: str
     default: ""
@@ -96,12 +106,12 @@ config_schema:
     type: list
     default: ["auto"]
     label: "Health sync sources"
-    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export, and adds Oura when connected. Auto does not include EVA01. List conduit, eva01, hae or oura to choose sources. EVA01 Connect shares health data only with the main conversation, so a scheduled sync (the Health sync blueprint or another cron job) can't read it."
+    description: "Which sources op=sync reads. Auto uses Conduit when it has shared health data, otherwise Health Auto Export, and adds Oura when connected. Auto does not include EVA01 or listed phone apps. List conduit, eva01, phone, hae or oura to choose sources. EVA01 Connect shares health data only with the main conversation, so a scheduled sync (the Health sync blueprint or another cron job) can't read it."
   source_preference:
     type: list
     default: []
     label: "Trend source preference"
-    description: "One ranking per metric, for example steps:conduit,apple,hae. Providers: apple, conduit, eva01, hae, oura. Caduceus uses the highest-ranked provider with data each day."
+    description: "One ranking per metric, for example steps:conduit,apple,hae. Providers: apple, conduit, eva01, phone, hae, oura. Caduceus uses the highest-ranked provider with data each day."
   checkin_signal:
     type: bool
     default: false
