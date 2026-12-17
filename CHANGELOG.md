@@ -2,7 +2,7 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.10.0 — 2026-12-19
+## 0.10.0 — 2026-12-17
 
 **Connect your own phone app.** Any app or gadget that keeps its health data in this Hermes profile can now feed
 Caduceus through one Hermes tool that follows the new [phone-app contract](docs/phone-app-contract.md)
