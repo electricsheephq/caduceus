@@ -336,7 +336,7 @@ def test_a_busy_oura_is_asked_again(ring):
     assert ring.waits == [3, 3, 6]  # heart rate comes first; Oura's own wait for 429, the core client's for 5xx
     assert ring.values("session_minutes") == {str(MARCH): 20}
     assert ring.values("heart_rate_oura") == {str(MARCH): 60}
-    assert "notes" not in ring.ask("series", metric="session_minutes")
+    assert "could not read" not in str(ring.ask("series", metric="session_minutes"))
 
 
 def test_an_answer_names_a_failed_read(ring):
