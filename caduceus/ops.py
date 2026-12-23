@@ -960,20 +960,64 @@ def default_after_days(samples, metric: str, pivot: date, today: date | None = N
     return min(365, max(28, (last - pivot).days + 1))
 
 
-def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_units=False) -> dict:
-    """A lab result over time, with points the policy hides removed and counted (shared with the brief)."""
-    series = _need("health.fhir", "observation_series")
+def _lab_matches(vault, lab: str, policy) -> tuple[list[dict], int]:
+    """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
+    Closest: the same name, then the same whole words, then parts of words ("A1c" in "HbA1c", but also "LDL" in "VLDL")."""
+    visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
+    words = re.findall(r"\w+", lab.casefold())
+    if not words:
+        return [], 0
+    found, withheld = {}, 0
+    for row in vault.execute("SELECT * FROM observation WHERE " + " AND ".join(["name LIKE ? ESCAPE '\\'"] * len(words)) +
+                             " ORDER BY effective_at,id", ["%" + w.replace("_", "\\_") + "%" for w in words]):
+        if not visible(policy, row):
+            withheld += 1
+            continue
+        name = row["name"]
+        rank = (0 if " ".join(name.casefold().split()) == " ".join(lab.casefold().split())
+                else 1 if set(words) <= set(re.findall(r"\w+", name.casefold())) else 2)
+        query = address(row["code_system"], row["code"], name)
+        test = found.setdefault(query, {"query": query, "count": 0, "rank": rank})
+        test.update(name=name, count=test["count"] + 1, rank=min(rank, test["rank"]))
+    return sorted(found.values(), key=lambda t: (t["rank"], t["name"], t["query"])), withheld
+
+
+def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_units=False, by_word=True) -> dict:
+    """A lab result over time, with points the policy hides removed and counted (shared with the brief).
+
+    A code, a known short name or the recorded name of an uncoded test answers directly. Any other name is looked up
+    among the recorded names (*by_word*): one match answers under its own name, several are listed without numbers."""
     extra = {"include_other_units": True} if include_other_units else {}
-    result = _lane(series, vault, lab, start=start, end=end, policy=policy, **extra)
-    if not result.get("points") and not result.get("withheld") and not _LOINC.match(lab) and "|" not in lab:
-        # A word from the lab's own name ("A1c", "creatinine") finds its code; the most common match wins.
-        like = "%" + lab.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        row = vault.execute("SELECT code_system,code FROM observation WHERE code IS NOT NULL AND name LIKE ? ESCAPE '\\' "
-                            "GROUP BY code_system,code ORDER BY count(*) DESC LIMIT 1", (like,)).fetchone()
-        if row:
-            query = _need("health.fhir", "observation_query")(row["code_system"], row["code"], lab)
-            result = {**_lane(series, vault, query, start=start, end=end, policy=policy, **extra), "name": lab}
+
+    def read(query, **window):
+        return _lane(_need("health.fhir", "observation_series"), vault, query, policy=policy, **window, **extra)
+
+    def listed(tests):
+        return [{key: test[key] for key in ("name", "query", "count")} for test in tests]
+
+    result = read(lab, start=start, end=end)
+    if by_word and not _LOINC.match(lab) and "|" not in lab:
+        tests, hidden = _lab_matches(vault, lab, policy)
+        known = read(lab) if start or end else result  # an empty date range must not turn into another test
+        own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
+        if own or known.get("withheld"):
+            others = [t for t in tests if t["query"].rpartition("|")[2] not in {p["code"] for p in own} and t["rank"] < 2
+                      and t["query"].casefold() != lab.casefold()]
+        else:
+            closest = [t for t in tests if t["rank"] == tests[0]["rank"]]
+            if len(closest) > 1:
+                return {"name": lab, "points": [], "matches": listed(closest), **_withheld(hidden),
+                        "note": "Several tests match this name. Ask again with the query of the one you mean."}
+            others = [t for t in tests if t not in closest and t["rank"] < 2]
+            if closest:
+                result = read(closest[0]["query"], start=start, end=end)
+                result["name"] = closest[0]["name"]
+                if closest[0]["rank"]:
+                    result["asked"] = lab
+            result["withheld"] = max(hidden, int(result.get("withheld") or 0))
+        if others:
+            result["other_tests"] = listed(others)
     withheld = int(result.pop("withheld", 0) or 0)
     points = list(result.get("points") or [])
     if withheld and not points and not result.get("unplotted_points"):

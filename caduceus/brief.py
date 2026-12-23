@@ -244,11 +244,18 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             if fhir.observation_visible(policy, row):
                 selected[query] = row["name"]
         labs = sorted(selected.items(), key=lambda item: item[1])
-    for lab, label in labs:
+    labs = list(labs)
+    while labs:
+        lab, label = labs.pop(0)
         series, _err = _try(lab_series, vault, lab, policy)
         if not series:
             continue
         withheld += series.get("withheld", 0)
+        if series.get("matches"):  # several tests share the word: each gets its own panel under its own name
+            labs[:0] = [(test["query"], test["name"]) for test in series["matches"]]
+            continue
+        if series.get("asked"):
+            label = series["name"]
         points = [p for p in series.get("points") or []
                   if p.get("value") is not None or lab_codes is not None]
         if lab_codes is not None:
