@@ -2,9 +2,9 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.11.0 — 2026-12-2X
+## 0.11.0 — 2026-12-24
 
-**Wrong numbers fixed, and answers that say what is missing.** We tested Caduceus with NNN,000 invented people whose
+**Wrong numbers fixed, and answers that say what is missing.** We tested Caduceus with one million invented people whose
 exports are doubled, half-finished, late or wrongly dated, and fixed the cases that can happen in real use. Answers and
 the brief now carry notes: a day that isn't over, readings left out, or a last sync that failed.
 
@@ -35,7 +35,7 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
 - **Units:** calories written `Cal` and weights in stone are read. Readings in a unit Caduceus can't convert are left
   out, and the answer says how many.
 - **Oura:** another account can no longer overwrite your data. Each sync reads the last 14 days of scores, nights and
-  workouts again (7 days for daytime heart rate and sessions, 62 for tags and rest mode), so late and corrected records
+  workouts again (7 days for daytime heart rate and sessions, 62 for rest mode and tags), so late and corrected records
   arrive. Nights marked as deleted stop counting, and workouts Oura no longer returns are left out, with a note. A rest
   mode or tag that lasted more than a week now gets its end. Before, rest mode could stay on in your daily scores for
   good, and a long "sick" tag could count as one day.
@@ -54,9 +54,10 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
 - A workout deleted in Oura still counts if that sync returned no other workout, or if it is older than 14 days.
 - Without Oura's "personal info" permission, or if Oura rejects a login before it expires, the account can't be checked.
   Without the permission, a stored session, tag or rest mode also keeps its first version, so a rest mode can stay on.
-- Data that arrives very late isn't read: after 14 days for Oura (7 for daytime heart rate and sessions, 62 for tags
-  and rest mode), 62 days for Conduit, EVA01 Connect and phone apps (less if you set a shorter first sync), and about 2 days
-  for the Health Auto Export sync. Importing a Health Auto Export file fills a gap left by that sync.
+- Data that arrives very late isn't read. For Oura the limit is 14 days, or 7 for daytime heart rate, sessions and its
+  older tags without an end, or 62 for rest mode and other tags. It is 62 days for Conduit, EVA01 Connect and phone apps
+  (less if you set a shorter first sync), and about 2 days for the Health Auto Export sync. Importing a Health Auto
+  Export file fills a gap left by that sync.
 - A night that Health Auto Export sends as single sleep stages is still split at noon.
 - Two short cures of the same medicine less than 400 days apart count as one course; the other start is listed.
 - A lab result that was withdrawn returns if you import an older file afterwards. Two final versions with the same id
