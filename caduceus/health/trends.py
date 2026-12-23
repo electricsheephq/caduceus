@@ -191,7 +191,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         ",".join("?" for _ in stages)+") AS asleep FROM sample "
         "WHERE type='HKCategoryTypeIdentifierSleepAnalysis' AND (asleep OR provider='apple')", stages)
     grouped, best_ranks = {}, {}
-    exports, nights_by_export = dict(map(tuple, samples.execute(APPLE_EXPORTS))), {}
+    exports, by_export = dict(map(tuple, samples.execute(APPLE_EXPORTS))), {}
     sleep_ranks = {name: rank for rank, name in enumerate(order["sleep_hours"])}
     fallback = sleep_ranks.get("apple", len(sleep_ranks))
 
@@ -213,16 +213,13 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
             morning = sleep_morning(start)
             noon = datetime.combine(morning, time(12), tzinfo=offset)
             stop = min(end, noon)
-            if provider == "apple":  # awake or in bed still says that this export has the night
-                export = nights_by_export.setdefault(morning.isoformat(), {}).setdefault(exports.get(source_id, ""), [])
-                if is_asleep:
-                    export.append((source, provider, start, stop))
-            else:
-                add_interval(morning.isoformat(), source, provider, start, stop)
+            export = by_export.setdefault((morning.isoformat(), provider), {}).setdefault(exports.get(source_id, ""), [])
+            if is_asleep:  # awake or in bed still says that this Apple export has the night
+                export.append((start, stop, source))
             start = stop
-    for night, by_export in nights_by_export.items():
-        for interval in by_export[max(by_export)]:
-            add_interval(night, *interval)
+    for (night, provider), found in by_export.items():
+        for start, stop, source in found[max(found)]:
+            add_interval(night, source, provider, start, stop)
     last_apple = max((night for night, rank, _, _ in grouped if rank == fallback), default=None)
     nights = {}
     for (night, rank, source, _), intervals in sorted(grouped.items()):  # on a tie the higher rank stays

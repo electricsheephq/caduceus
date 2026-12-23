@@ -23,6 +23,7 @@ PARSER_VERSION = "1"
 BATCH = 10_000
 MAX_MEMBER = 8 << 30
 MAX_TOTAL = 16 << 30
+STORE_DATE = "INSERT OR REPLACE INTO oura_ext_state VALUES ('apple_export:'||?,?)"
 _ONE_EXPORT = threading.Lock()  # of two exports read at once, the older could keep readings the newer holds too
 EXPORT_XML_ERROR = "zip must contain exactly one Apple Health export XML"
 REPRODUCTIVE = frozenset({"MenstrualFlow", "IntermenstrualBleeding", "OvulationTestResult",
@@ -110,11 +111,6 @@ def _latest(samples, added_at, rows="1"):
                            (added_at,)).fetchone()[0] or ""
 
 
-def _store_dates(samples, dates):
-    samples.executemany("INSERT INTO oura_ext_state VALUES ('apple_export:'||?,?) "
-                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", dates)
-
-
 def _read_export(samples, vault, stream, src, run_id, counts, cancel, warnings):
     """Read one export, then let its readings answer for their days, unless a newer export has readings there.
 
@@ -131,15 +127,15 @@ def _read_export(samples, vault, stream, src, run_id, counts, cancel, warnings):
                 added_at = vault.execute("SELECT max(added_at) FROM source_artifact WHERE id IN "
                                          f"({','.join(map(str, old))})").fetchone()[0]
                 date = _latest(samples, added_at or "")
-                _store_dates(samples, [(0, ""), *((source_id, date) for source_id in old)])
+                samples.executemany(STORE_DATE, [(0, ""), *((source_id, date) for source_id in old)])
         exported = _xml(samples, vault, stream, src.id, run_id, counts, cancel, warnings)
-        if exported is None:
+        if cancel is not None and cancel.is_set():
             return
         with write_txn(samples):
             exported = exported or _latest(samples, src.added_at,
                                            f"(source_id={src.id} OR id IN (SELECT id FROM temp.apple_seen))")
             date = f"{min(exported, src.added_at)} {src.id:09d}"  # the id decides between equal dates
-            _store_dates(samples, [(src.id, date)])
+            samples.execute(STORE_DATE, (src.id, date))
             samples.execute(
                 "UPDATE sample SET (source_id,unit,tz_offset_min,local_day)="
                 "(SELECT ?,s.unit,s.tz_offset_min,s.local_day FROM temp.apple_seen AS s WHERE s.id=sample.id) "
@@ -148,7 +144,6 @@ def _read_export(samples, vault, stream, src, run_id, counts, cancel, warnings):
 
 
 def _xml(samples, vault, stream, source_id, run_id, counts, cancel, warnings):
-    """Store the records. Returns the file's own date, "" when it has none, or None when cancelled half-way."""
     prefix = stream.read(64 << 10)
     if b"<!ENTITY" in prefix.upper() or b"\x00" in prefix:
         raise UnsafeXml("XML entity declaration or unsupported encoding")
@@ -163,7 +158,7 @@ def _xml(samples, vault, stream, source_id, run_id, counts, cancel, warnings):
             continue
         if cancel is not None and counts["records"] % 1000 == 0 and cancel.is_set():
             _flush(samples, pending, counts)
-            return None
+            return
         if elem.tag == "Record":
             counts["records"] += 1
             try:
