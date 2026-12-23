@@ -511,34 +511,43 @@ def test_only_an_uncoded_hba1c_answers_under_its_own_name(chart):
     assert (reply["name"], reply["asked"], reply["points"][0]["value"]) == ("Hemoglobin A1c", "HbA1c", 6.9)
 
 
-@pytest.mark.parametrize("system", [None, "urn:oid:1.2.840.999.1"])
-def test_a_specialty_brief_names_the_tests_it_cannot_place(chart, system):
+@pytest.mark.parametrize("category", ["laboratory", "LAB", None])
+@pytest.mark.parametrize("coding", [None, {"system": "urn:oid:1.2.840.999.1", "code": "LAB454"}, {"code": "LAB454"}])
+def test_a_specialty_brief_names_the_tests_it_cannot_place(chart, coding, category):
     """An HbA1c filed under the hospital's own code, or none, was missing from the endocrinology brief without a word."""
-    local = lab(9.5, "LAB454", "2025-01-02", "%", "Hemoglobin A1c")
-    local["code"] = {"text": "Hemoglobin A1c", **({"coding": [{"system": system, "code": "LAB454"}]} if system else {})}
+    local = lab(9.5, None, "2025-01-02", "%", "Hemoglobin A1c", category=[{"coding": [{"code": category}]}] if category else [])
+    if coding:
+        local["code"]["coding"] = [coding]
     chart(local, lab(99, rid="o2"))
     page = chart.page(specialty="endocrinology")
     assert "99 mg/dL" in page and "belong here: Hemoglobin A1c. Your agent" in page and "9.5" not in page
+    assert chart.ask("Hemoglobin A1c")["points"][0]["value"] == 9.5  # as the line promises
     assert "belong here" not in chart.page()  # the general brief shows it
-    assert "Glucose" not in page.partition("belong here")[2]
 
 
-def test_a_specialty_brief_does_not_name_a_vital_sign_or_a_replaced_result(chart):
-    pulse = lab(61, None, "2025-01-02", "/min", "Pulse", "v", category=[{"coding": [{"code": "vital-signs"}]}])
-    old = lab(9.5, None, "2025-01-02", "%", "Hemoglobin A1c", meta={"lastUpdated": "2025-01-03T00:00:00Z"})
-    new = lab(9.5, A1C, "2025-01-02", "%", "Hemoglobin A1c", meta={"lastUpdated": "2025-01-04T00:00:00Z"})
-    chart(pulse, old, base="https://a.example/fhir")
-    chart(new, base="https://a.example/fhir")
+@pytest.mark.parametrize("system", ["urn:oid:2.16.840.1.113883.6.1", "LN", "http://loinc.org/", "https://loinc.org", None])
+def test_a_loinc_code_is_a_standard_code_however_its_system_is_written(chart, system):
+    coded, sodium = lab(9.5, A1C, "2025-01-02", "%", "Hemoglobin A1c"), lab(140, "2951-2", "2025-01-02", "mmol/L", "Sodium", "o2")
+    for resource in (coded, sodium):
+        resource["code"]["coding"][0]["system"] = system
+    chart(coded, sodium)
     page = chart.page(specialty="endocrinology")
-    assert "9.5 %" in page and "belong here" not in page
+    assert "9.5 %" in page and "standard code" not in page
 
 
-def test_a_specialty_brief_names_twelve_tests_it_cannot_place_and_no_hidden_one(chart):
-    chart(*[lab(i, None, "2025-01-02", name=f"Test {i:02}", rid=f"o{i}") for i in range(14)],
-          lab(5, None, "2025-01-02", name="Pregnancy test", rid="p"))
+def test_a_specialty_brief_names_no_vital_sign_no_empty_panel_and_no_hidden_test(chart):
+    chart(lab(61, None, "2025-01-02", "/min", "Pulse", "v", category=[{"coding": [{"code": "vital-signs"}]}]),
+          lab(1, None, name="CBC panel", rid="c", valueQuantity={}), lab(5, None, name="Pregnancy test", rid="p"), lab(99, rid="o2"))
+    assert "belong here: Pregnancy test. Your" in chart.page(specialty="endocrinology")
     chart.ctx.config["hidden_categories"] = ["reproductive"]
+    assert "belong here" not in chart.page(specialty="endocrinology")
+
+
+def test_a_long_list_of_unplaced_tests_is_in_the_order_of_names(chart):
+    chart(*[lab(i, None, f"20{10 + i % 15}-01-02", name=f"test {i:02}", rid=f"o{i}") for i in range(42)],
+          lab(9.5, None, "2026-01-02", "%", "Hemoglobin A1c", "new"))
     page = chart.page(specialty="endocrinology")
-    assert "Test 00; Test 01;" in page and "Test 11; and 2 more. Your" in page and "regnancy" not in page
+    assert "belong here: Hemoglobin A1c; test 00; test 01;" in page and "test 38; and 3 more. Your" in page
 
 
 def test_creatinine_under_two_codes_is_named_never_merged(chart):
