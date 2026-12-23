@@ -355,7 +355,7 @@ Change them in the plugin settings, or for privacy with `/caduceus` commands.
   - **After that:** only new ones, in the same order, and nothing when there is nothing new.
   - **What it sends:** gene and topic words, the names of medications you recorded, marker IDs from the built-in knowledge pack, and article IDs. Which terms it sends depends only on your medications and topics, never on your genotypes.
   - **When it runs:** when you or your agent ask for it, or on the schedule the blueprint creates. It is on by default; the `research_watch` setting turns it off.
-- **`/blueprint caduceus:daily-check`:** once a day, checks your Apple Health trends (resting heart rate, sleep, weight, steps) and messages you only when something is outside its threshold. It costs one model call a day.
+- **`/blueprint caduceus:daily-check`:** once a day, checks your Apple Health trends (resting heart rate, sleep, weight and the steps of full days) and messages you only when something is outside its threshold. It costs one model call a day.
 
 ## Accuracy and limits
 
