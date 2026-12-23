@@ -226,7 +226,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   must be finite, nonnegative numbers, and the chosen sleep total must not exceed 24 hours. A valid zero-sleep
   summary counts as parsed but returns no rows, stores nothing and does not clear stored nights; both ingestion
   and the file pre-scan accept that empty row list. Export summaries keep `sleepEnd`/`inBedEnd` as the end and
-  subtract the hours. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
+  subtract the hours; one that would cross a noon ends at noon of the local day its end falls on instead, so the total
+  stays whole under that day. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
   bucket's `end`: the interval ends at noon of the bucket start's day in its offset and starts `hours` earlier,
   so even a night over 12 hours stays in that day's noon-to-noon night.
 - **`import_hae`:** imports a stored JSON file or safe JSON zip members. Before ingesting, scans valid sleep entries
@@ -237,9 +238,16 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   `counts.sleep_segments_omitted` counts the omitted valid segment entries (absent when zero), and a warning
   lists only the affected night dates, never source names. `run_state["sleep_summaries"]` maps nights to summary
   source sets for this file-only selection. Does not set `sleep_clear_from`.
-  Non-JSON members are skipped unopened.
+  Non-JSON members are skipped unopened. `_plan_part_days` decides before any write what a file's first and last day may
+  replace: stored HAE rows of that type inside the span of its reading-by-reading entries (`run_state["part_days"]`). Days in
+  between, and days given as one total before the file's last day, are replaced whole. Stored data that goes later, or has the larger total
+  when either side is one total for the day (for an average: when its source also has the next day), counts as newer: it stays,
+  the file's overlapping entries are left out (`run_state["stops"]`) and a warning names the type and days. The same goes
+  for a stored night that is longer and ends later than the file's last summary. If two zip members give the
+  same entry, the one whose data of that type goes later that day wins, then the later one in the zip.
 - **`sync_hae`:** `call(tool, arguments)` supplies Hermes MCP envelopes. Sleep requests start one day before
-  `since`, in seven-day windows, with `sleep_clear_from=since` and no `sleep_keep`. Quantity windows span 14 days,
+  `since`, in seven-day windows, with `sleep_clear_from=since`. For the day before `since`, a night's summary replaces
+  that source's night, and stages, which can be half a night, only add to it. Quantity windows span 14 days,
   workout windows 31 days. A logical window S–E sends plain-date `start=S`, `end=E+1 day`, including after
   truncation splits, so the boundary day is requested on both sides when end dates are inclusive and no day is
   lost when they are exclusive. Duplicate buckets upsert the same natural key without doubling rollups.
@@ -251,6 +259,11 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   usable empty data objects count as readable and give no warning. A run with some readable replies may succeed
   despite unreadable windows. A run with unreadable windows and no readable replies fails, appending last:
   "None of Health Auto Export's replies could be read, so nothing was imported. The next sync reads these days again."
+  A succeeded run keeps its unreadable windows (all windows, when no reply held an entry) in `counts.gaps` as
+  `[kind, first, last, tries]`. The next sync asks for them besides its own range, without moving `since` (sleep from one
+  day earlier: it replaces the nights dated in the window and only adds to the night after); after
+  `GAP_TRIES` (3) more unreadable replies one warning names the days and they are dropped, or, if that
+  kind gave no readable reply at all, kept unasked (tries = 3) until a sync can read it again. Syncs without entries use no try.
   Succeeded runs store `through=today`; failed runs never advance the successful-sync watermark.
   A first sync starts at `today - (backfill_days - 1)`. Until a run of this source succeeds, the most recent
   earlier `hae_sync` run with a stored `since` preserves that start: takes the earlier of its `since` and the
