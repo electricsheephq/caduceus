@@ -2,6 +2,24 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.10.1 — 2026-12-23
+
+**A lab name never answers with a different test.** Asking for "hemoglobin" could return HbA1c, and "LDL" could return
+VLDL, under the name you typed. The health brief printed them the same way. If you asked for labs by name in an earlier
+version, compare those answers with the original report.
+
+- **One near match** now answers under its own recorded name.
+- **Several matches** are listed with their names and no numbers, and your agent asks again for the right one.
+- **Other tests with the same word** are named beside the answer and under the brief's lab tables, so a result filed
+  under a second name isn't missed.
+- **Names are found more often:** plurals ("platelet"), a letter with a number ("vitamin D" for "Vitamin D3"), and
+  names in other alphabets.
+- **An empty date range** says so, instead of answering with another test.
+
+Codes such as `718-7` and the short names HbA1c, LDL and glucose work as before.
+
+**Upgrading:** nothing to do, and stored data doesn't change. Going back to 0.10.0 brings the wrong answers back.
+
 ## 0.10.0 — 2026-12-17
 
 **Connect your own phone app.** Any app or gadget that keeps its health data in this Hermes profile can now feed

@@ -1009,7 +1009,7 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
         known = read(lab) if start or end else result  # an empty date range must not turn into another test
         own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
         if own or known.get("withheld"):
-            others = [t for t in tests if t["query"].rpartition("|")[2] not in {p["code"] for p in own} and t["rank"] < 2
+            others = [t for t in tests if t["query"] not in {p["code"] for p in own} and t["rank"] < 2
                       and t["query"].casefold() != lab.casefold()]
         else:
             closest = [t for t in tests if t["rank"] == tests[0]["rank"]]
