@@ -743,7 +743,8 @@ class Checker:
                 continue  # the file that replaces it did not import, and the reply said so
             if not copy.true:
                 back = copy.tag == "retracted" and self.person.has("retracted-then-old-copy")  # the files' order brings both back
-                self.report("labs", "wrong", "retracted-then-old-copy" if back else copy.tag,
+                self.report("labs", "wrong", "retracted-then-old-copy" if back else
+                            "rotating-urn" if self.person.has("rotating-urn") else copy.tag,
                             f"replaced or withdrawn result still shown: {point['date']} "
                             f"{point['value']} {point['unit']} status {point.get('status')}; truth "
                             f"{'withdrawn' if copy.draw.gone else copy.draw.value}")
