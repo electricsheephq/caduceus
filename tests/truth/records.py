@@ -795,7 +795,8 @@ class Checker:
                 self.report("labs", "missing", "failed-import", f"{copy.name} {copy.when} is absent and the answer does not say "
                             "an import failed")
                 continue
-            if wanted and copy.tag == "same-draw-two-hospitals" and len({c.name for c in copy.draw.copies}) > 1:
+            word = "a1c" if wanted == "a1c" else ASK.get(wanted, "").casefold()
+            if wanted and copy.tag == "same-draw-two-hospitals" and any(word not in c.name.casefold() for c in copy.draw.copies):
                 self.add("SILENT_MISSING", "name-misses-other-hospitals-name",
                          f"asked {wanted}: {copy.name} {copy.code} {copy.when} is kept as {copy.draw.copies[-1].name}")
                 continue
@@ -1012,7 +1013,9 @@ class Checker:
                 if label not in names:
                     self.add("MISLABELLED", "brief-label-unknown", label)
             # A test without a standard code can't be placed in a specialty: the brief has to name it.
-            told = html.unescape(re.sub(r"<[^>]+>", " ", " ".join(re.findall(r"<p class='note'>(?:Also on file|On file).*?</p>", labs)))).casefold()
+            notes = re.findall(r"<p class='note'>(?:Also on file, not shown here|On file without a standard code[^<]*?belong here): (.*?)</p>", labs)
+            told = {re.sub(r" \([^)]*\)$", "", name.strip()) for note in notes
+                    for name in html.unescape(note).partition(". Your agent")[0].casefold().split(";")}
             for copy in self.every_copy():
                 if (copy.true and not copy.draw.gone and not self.failed and copy.system != LOINC and copy.draw.lab in SPECIALTY[specialty]
                         and copy.tag not in ("value-integer", "effective-instant") and copy.name.casefold() not in told):

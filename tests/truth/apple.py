@@ -502,6 +502,10 @@ def _explanations(deliveries, truth, first, second):
             stays = {(r.metric, r.source, r.start, r.end, r.stage): r for r in
                      [*(r for r in old.rows if r.stage or not in_order or begin and r.start < begin), *new.rows]}
             out.append(("hae-deleted-reading-stays", "SILENT_WRONG", "plausible", merged(first, _days(stays.values()))))
+            named = {(r.metric, r.day) for r in new.rows}  # a day without this metric in the newer file stays whole, deleted readings too
+            whole = _days([r for r in old.rows if (r.metric, r.day) not in named])
+            out.append(("hae-emptied-day-keeps-old-value", "SILENT_WRONG", "plausible",
+                        {k: v[0] for k, v in whole.items() if k not in first and _covers(new, *k)}))
         out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible", {
             ("sleep_hours", str(date.fromisoformat(r.day) + DAY)): "any" for d in hae for r in d.rows
             if r.stage == "summary" and r.end.hour >= 12}))
