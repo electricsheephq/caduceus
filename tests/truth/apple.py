@@ -479,7 +479,11 @@ def _explanations(deliveries, truth, first, second):
                                                                                  second)))
     if apple and hae:
         out.append(("apple-half-day-beats-later-hae", "SILENT_WRONG", "common", merged(first, second)))
+        ends = {metric: max(day for name, day in first if name == metric) for metric, _day in first}
+        out.append(("apple-last-day-of-one-metric", "SILENT_WRONG", "plausible",
+                    {key: second[key][0] for key in first if key in second and key[1] == ends[key[0]]}))
     if hae:
+        noon = len(out)
         cut = {k: v for d in hae for k, v in _days(d.rows, cut_summaries=True).items() if k[0] == "sleep_hours"}
         out.append(("hae-night-summary-cut-at-noon", "SILENT_WRONG", "common", merged(first, {**{k: v for k, v in second.items() if k[0] != "sleep_hours"}, **cut})))
         last = {}
@@ -490,6 +494,12 @@ def _explanations(deliveries, truth, first, second):
         emptied = {k: v for k, v in last.items() if _covers(newest, *k) and k not in second}
         out.append(("hae-emptied-day-keeps-old-value", "SILENT_WRONG", "plausible",
                     {k: v[0] for k, v in emptied.items() if k not in first}))
+        out.append(out.pop(noon))  # an emptied night explains more than its cut
+        kept = {(r.metric, r.source, r.start, r.end, r.stage): r for d in hae for r in d.rows}
+        out.append(("hae-deleted-reading-stays", "SILENT_WRONG", "plausible", merged(first, _days(kept.values()))))
+        out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible", {
+            ("sleep_hours", str(date.fromisoformat(r.day) + DAY)): "any" for d in hae for r in d.rows
+            if r.stage == "summary" and r.end.hour >= 12}))
         if any(d.truth is not d.rows for d in hae):
             out.append(("hae-part-day-export-replaces-day", "SILENT_WRONG", "plausible", merged(first, last)))
         if not in_order:
@@ -583,7 +593,7 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
             for rule, kind, realism, days in explanations:
                 if (metric, day) in days:
                     guess = days[metric, day]
-                    if (guess is None and got is None) or close(guess, got, rel=rel):
+                    if guess == "any" or (guess is None and got is None) or close(guess, got, rel=rel):
                         if rule.endswith("-dropped") and left_out:
                             break
                         check.add(kind, rule, detail, realism)
@@ -837,7 +847,7 @@ def check(seed):
         split = _local(before, tz).date()
         if "since-last-export" in faults:
             one, two = hae(before, first_day, split, "raw"), hae(now, split, today, "raw")
-            deliveries = [one, two._replace(rows=[r for r in two.rows if r.start > before or r.stage])]
+            deliveries = [one, two._replace(rows=[r for r in two.rows if r.end > before or r.stage])]
         else:
             deliveries = [hae(before, first_day, split, kind),
                           hae(now, max(first_day, split - rng.randint(0, 3) * DAY), today, kind)]

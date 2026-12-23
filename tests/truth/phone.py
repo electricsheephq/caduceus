@@ -758,7 +758,8 @@ class Run:
                 if got is None:
                     continue
                 names = set(got["sources"])
-                if not (names <= right[3] if metric in TOTALS else names == right[3]):
+                tied = {kept.label for kept in given.values() if close(kept.value, got["value"])} if metric in TOTALS and given else set()
+                if not (names <= right[3] | tied if metric in TOTALS else names == right[3]):
                     kept = choose(metric, given, order, day == last) if given else None
                     if kept and names <= kept[3] and (metric, day) in why:  # right by chance, from the wrong source
                         self.blame(why[metric, day], False, admits, f"{metric} {day}: from {sorted(names)}")

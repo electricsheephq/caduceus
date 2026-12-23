@@ -13,3 +13,32 @@ oura tag-deleted  Deleted tags still count.
 oura no-personal-scope  Without the "personal info" permission the account can't be checked, so later edits of a session are not taken.
 oura machine-day-behind  Records for tomorrow, by the computer's date, wait for the next sync.
 oura late-revision  A baseline moves when night-gone or machine-day-behind changes the nights it is taken from.
+oura rest-mode-end-unseen  Rest mode that ended while no sync ran can still be shown as on.
+oura not-read-again  A session or tag edited in Oura after it was read stays as it was.
+oura late-upload  Records that reach Oura more than 14 days late are not read; the deltas and baselines built on them differ too.
+oura scope-approved-later  A permission approved later reads its own first window; older days are not read again.
+oura sync-failed  The answer after a failed sync is out of date; the sync's reply and the answer's notes say so.
+oura resync-changes-answer  Syncing again brings records that were left out or late the first time.
+oura other-account  Without the "personal info" permission another account can't be recognised.
+oura night-deleted  A comparison or baseline moves when night-gone or machine-day-behind changes its nights.
+oura workout-deleted  A deleted workout still counts when that sync left a record out, or returned no workout at all.
+oura workout-replaced  As workout-deleted.
+oura workout-moved  As workout-deleted.
+apple apple-newer-export-only-adds  Deleting a day's only reading leaves an empty day, and an empty day keeps the older export's value.
+apple hae-emptied-day-keeps-old-value  A file or sync without a day says nothing about it, so the stored day stays.
+apple hae-deleted-reading-stays  A reading deleted on the phone stays if it was earlier than everything else in the new file's first day.
+apple hae-zip-older-member-wins  Several versions of one day's total in one zip: the last one in the zip counts.
+apple hae-older-export-replaces-newer  As hae-deleted-reading-stays, with the older file imported last.
+apple hae-evening-sleep-on-two-days  Sleep that ends before midnight, sent both as a summary and as stages, counts on both days.
+apple apple-last-day-of-one-metric  On the last day Apple has a metric, the largest total of any source answers, also if that day was complete.
+apple sync-empty-reply-counts-as-read  An empty reply can't be told from a day without data.
+apple sync-unreadable-window-never-read-again  The sync's reply names the days it could not read; the next sync asks for them again.
+phone phone-fraction-taken-as-percent  The app contract says 0 to 100 for percentages; an app that sends a fraction gets a small number.
+phone body-fat-fraction-labelled-percent  As phone-fraction-taken-as-percent.
+phone conduit-drops-a-summary-without-avg  A Conduit summary without an average has no single value to store.
+phone conduit-vanished-metric-keeps-old-value  A value is removed only beside another value of the same request and day.
+phone failed-last-sync-not-mentioned-in-the-answer  A failed sync is not mentioned when its source gave nothing for that question.
+phone refused-value-missing-or-stale-in-the-answer  The sync's reply counts refused values; the answer doesn't.
+phone phone-late-data-never-read  Data that reaches the phone more than 62 days late is not read.
+phone eva01-late-data-never-read  As phone-late-data-never-read.
+phone conduit-late-data-never-read  As phone-late-data-never-read.
