@@ -38,6 +38,8 @@ jobs:
         with:
           python-version: '3.14'
       - run: pip install pytest
+      - name: Check the checker (one changed number per person must be noticed)
+        run: python tests/truth/run.py "${{ matrix.surface }}" --workers 4 --count 100 --alter 7.7
       - name: Check the people
         run: >
           python tests/truth/run.py "${{ matrix.surface }}" --workers 4

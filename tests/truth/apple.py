@@ -600,7 +600,10 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
             if other and got is not None and close(got, other[0], rel=rel) and (metric, day) in first and any(
                     rule.endswith("-dropped") and rule.startswith("apple-" + metric) for rule, *_ in explanations):
                 continue   # Apple's unit was dropped and the other source answered with its own correct reading
-            if speaks_of(answer, day):
+            if speaks_of(answer, day) and (got is None or any(  # a note excuses a number only if some file gives it
+                    v is not None and v != "any" and close(got, v, rel=rel) for v in (
+                        *(p[metric, day][0] for p in (first, second) if (metric, day) in p),
+                        *(days.get((metric, day)) for *_, days in explanations)))):
                 continue
             want = accepted[0][0] if accepted else None
             detail = f"{metric} {day}: expected {want}, answered {got}"
