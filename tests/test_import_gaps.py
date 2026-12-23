@@ -49,14 +49,14 @@ PHONE = {"id": "phone-1", "name": "Synthetic phone", "time_zone": "UTC", "metric
 RING = {"id": "ring-1", "name": "Synthetic ring", "time_zone": "UTC"}
 
 
-def _conduit(samples, vault, days, *, today=TODAY, backfill=365, asked=None):
+def _conduit(samples, vault, days, *, today=TODAY, backfill=365, asked=None, **reply):
     def call(args):
         if args["action"] == "overview":
             return {"ok": True, "devices": [PHONE]}
         if asked is not None:
             asked.append(args["from"])
         kind = {"daily": "days", "sleep": "nights", "workouts": "workouts"}[args["action"]]
-        return {"ok": True, kind: [entry for entry in days if args["from"] <= entry["date"] <= args["to"]]
+        return {"ok": True, **reply, kind: [entry for entry in days if args["from"] <= entry["date"] <= args["to"]]
                 if kind == "days" else []}
     return conduit.sync_conduit(call, samples, vault, backfill_days=backfill, today=today)
 
@@ -109,7 +109,7 @@ def test_conduit_day_outside_the_request_or_sent_twice_removes_nothing(samples, 
         if args["action"] == "overview":
             return {"ok": True, "devices": [PHONE]}
         kind = {"daily": "days", "sleep": "nights", "workouts": "workouts"}[args["action"]]
-        return {"ok": True, kind: [{"date": _day(200)}, {"date": _day(0), "steps": 1, "body_mass": 95.0},
+        return {"ok": True, kind: [{"date": _day(200), "steps": None}, {"date": _day(0), "steps": 1, "body_mass": 95.0},
                                    {"date": _day(0), "steps": 1}] if kind == "days" else []}
     result = conduit.sync_conduit(call, samples, vault, backfill_days=365, today=TODAY)
     assert result.status == "succeeded" and result.counts["samples_deleted"] == 0
@@ -507,3 +507,30 @@ def test_a_kind_that_never_answers_readably_is_told_once_and_asked_again_when_it
     assert [sum("no longer ask" in w for w in result.warnings) for result in results] == [0, 0, 0, 1, 0, 0, 0, 0, 0]
     assert min(start for kind, start in asked[8] if kind == "workouts") == _day(29)
     assert results[8].counts["gaps"] == []
+
+
+@pytest.mark.parametrize("day,reply,gone", [
+    ({}, {}, []),
+    ({"steps": 1, "error": "try again later"}, {}, []),
+    ({"steps": None, "partial": True}, {}, []),
+    ({"steps": 1}, {"partial": True}, []),
+    ({"steps": 1}, {"error": "try again later"}, []),
+    ({"metrics": {"steps": 1, "body_mass": 95.0}}, {}, []),
+    ({"steps": 1, "metrics": [{"name": "body_mass", "value": 95.0}]}, {}, []),
+    ({"steps": 1, "error": None, "partial": False}, {}, [WEIGHT]),
+    ({"steps": 1}, {}, [WEIGHT]),
+    ({"body_mass": None}, {}, [WEIGHT]),
+    ({"steps": None, "body_mass": None}, {}, [WEIGHT, STEPS]),
+])
+def test_conduit_removes_a_value_only_when_the_day_was_sent_in_full(samples, vault, day, reply, gone):
+    assert _conduit(samples, vault, [{"date": D, "steps": 5000, "body_mass": 95.0}]).status == "succeeded"
+    before = _stored(samples)
+    result = _conduit(samples, vault, [{"date": D, **day}], **reply)
+    assert sorted(row[1] for row in _gone(before, samples)) == sorted(gone)
+    assert result.counts["samples_deleted"] == len(gone)
+
+
+def test_first_conduit_sync_that_lists_days_without_values_fails(samples, vault):
+    result = _conduit(samples, vault, [{"date": _day(back)} for back in range(30)] + [{"date": _day(40), "steps": None}])
+    assert result.status == "failed"
+    assert result.warnings == ["Conduit has no health data for these days yet. The next sync reads them again."]

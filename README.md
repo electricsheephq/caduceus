@@ -168,8 +168,8 @@ Install the `conduit_push` plugin in the same Hermes profile. Turn on Health sha
 iPhone and let it sync. In the main conversation, ask for `caduceus_capture op=sync source=conduit`. The first sync
 reads 365 days by default (`conduit_backfill_days`). Later syncs read again from 62 days before the last successful sync
 (or `conduit_backfill_days`, if shorter), so a day that reached Conduit late is still picked up. A first sync that finds
-nothing fails, and the next one reads those days again. A value missing from a day that comes back, such as a weight you
-deleted on the phone, is removed.
+no values fails, and the next one reads those days again. If you delete a value on the phone, such as a weight, the next
+sync removes it here too, unless Conduit sends nothing else for that day or says its reply is incomplete.
 Caduceus reads the data already in Hermes, so the phone can be offline during this step.
 
 Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
