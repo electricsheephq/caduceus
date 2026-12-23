@@ -87,7 +87,8 @@ TOOLS = (
             "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores", "tags", "oura",
                                                "sleep_timing", "recovery", "strain", "breathing_review", "checkin"]},
             "metric": {"type": "string", "description": "e.g. weight, lean_mass, protein, waist, steps, resting_heart_rate, sleep_hours."},
-            "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'."},
+            "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'. "
+                                                    "If the reply lists `matches`, ask again with one's `query`."},
             "start": {"type": "string", "description": "ISO date."},
             "end": {"type": "string", "description": "ISO date."},
             "from": {"type": "string", "description": "First ISO date for Oura scores, tags or records, inclusive."},
