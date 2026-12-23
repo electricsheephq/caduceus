@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 from collections import Counter
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
@@ -398,7 +399,7 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
 
 def warning_messages(counts):
     reasons = {"date": "missing or invalid date", "status": "excluded resource status",
-               "name": "missing medication display name", "unnamed": "no readable name",
+               "name": "missing medication display name", "unnamed": "no readable name", "unreadable": "could not be read",
                "attachment_unreadable": "unreadable inline text attachment"}
     return [f"{key.split(':')[1]}: skipped {n} resource(s) ({reasons[key.split(':')[2]]})"
             for key, n in sorted(counts.items()) if key.startswith("skipped:")]
@@ -423,8 +424,8 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
         concept = part.get("code") or {}
         system, code, name = _concept(concept, loinc=True)
         num, text, unit = _observation_value(part)
-        rr = (part.get("referenceRange") or [{}])[0]
-        interpretations = [_concept(c)[2] for c in part.get("interpretation", [])]
+        rr = next(iter(_read_objects(part.get("referenceRange"))), {})
+        interpretations = [_concept(c)[2] for c in _read_objects(part.get("interpretation"))]
         ref_low = _number((rr.get("low") or {}).get("value"))
         ref_high = _number((rr.get("high") or {}).get("value"))
         interpretation = "; ".join(interpretations) or None
@@ -1176,23 +1177,46 @@ def _retract_report(vault, resource, counts, full_url=None, resolver=None):
             resolver.refresh("ImagingStudy", row["id"])
 
 
+# What reading a field of the wrong shape raises; a database that is locked, full or damaged still stops the import.
+_UNREADABLE = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError, sqlite3.InterfaceError,
+               sqlite3.ProgrammingError)
+
+
 def ingest(vault, document, source_id, *, cancel=None, run_id=None):
-    """Shared local ingestion; each resource and its index rows commit together."""
+    """Shared local ingestion. One malformed record is skipped and counted; the rest of the file is read."""
     counts = {"observation": 0, "condition": 0, "medication": 0, "report": 0, "ignored": 0,
               "ignored_by_type": {}, "observation_by_category": {}}
-    resources, processed = [(document, None)], 0
+    resources, current = [(document, None)], {}
+    if not isinstance(document, dict):
+        raise ValueError("not a FHIR resource")
+    while True:
+        try:
+            return _ingest(vault, resources, current, counts, source_id, cancel, run_id)
+        except _UNREADABLE:
+            if not current:  # the file's own structure, not one record
+                raise
+            counts.clear()  # the record's transaction was rolled back, so its counts are too
+            counts.update(current["counts"])
+            _skip(counts, current["kind"], "unreadable")
+
+
+def _ingest(vault, resources, current, counts, source_id, cancel, run_id):
+    """Each resource and its index rows commit together. *current* holds the one being read, for the caller."""
+    processed = 0
     resolver = None
     while resources:
+        current.clear()
         if cancel is not None and cancel.is_set():
             break
         if processed and processed % 10_000 == 0 and run_id is not None:
             sources.update_progress(vault, run_id, counts)
         resource, full_url = resources.pop()
-        kind = resource.get("resourceType")
+        kind = resource.get("resourceType") if isinstance(resource, dict) else None
         if kind == "Bundle":
             resources.extend(reversed([(e["resource"], e.get("fullUrl")) for e in resource.get("entry", [])
                                        if isinstance(e, dict) and "resource" in e]))
             continue
+        current.update(kind=kind, counts=copy.deepcopy(counts))
         processed += 1
         if kind in REPORT_TYPES:
             if resolver is None:

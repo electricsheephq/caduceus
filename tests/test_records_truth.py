@@ -2,6 +2,7 @@
 import html
 import json
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -172,3 +173,37 @@ def test_coverage_counts_results_with_only_a_month_or_a_year(chart):
     coverage = chart.ask("glucose")["coverage"]
     assert coverage["results_without_day"] == {"count": 2, "first": "2021", "last": "2022-08"}
     assert (coverage["first_day"], coverage["days_with_data"]) == ("2023-01-05", 1)
+
+
+# 3. One odd field doesn't stop a file
+
+def test_an_older_interpretation_and_range_object_are_read(chart):
+    reply = chart(lab(99, interpretation={"coding": [{"code": "H", "display": "High"}]}, referenceRange={"high": {"value": 90}}))
+    assert reply["warnings"] == []
+    point = chart.ask("glucose")["points"][0]
+    assert (point["interpretation"], point["reference_range"]["high"]) == ("High", 90)
+
+
+@pytest.mark.parametrize("odd", [
+    lab(99, rid="odd", valueQuantity=[7]), {**lab(99, rid="odd"), "code": "Glucose"}, lab(99, rid="odd", component=[{"code": {"text": "Part"}, "valueQuantity": {"value": 1}}, None]),
+    lab(99, rid="odd", valueString={"a": 1}, valueQuantity=None),
+    {"resourceType": "Condition", "id": "odd", "onsetDateTime": "2024", "code": ["x"]},
+    {"resourceType": "MedicationRequest", "id": "odd", "status": "active", "authoredOn": "2024-01-02",
+     "medicationCodeableConcept": ["x"]},
+], ids=["quantity", "code", "component", "text", "condition", "medication"])
+def test_a_malformed_record_is_skipped_and_counted_and_the_rest_is_read(chart, odd):
+    reply = chart(lab(98, rid="before"), odd, lab(97, rid="after", when="2025-02-02"))
+    assert reply["counts"][f"skipped:{odd['resourceType']}:unreadable"] == 1 and reply["counts"]["observation"] == 2
+    assert reply["counts"]["observation_by_category"] == {"laboratory": 2}  # nothing half-read is kept or counted
+    assert reply["warnings"] == [f"{odd['resourceType']}: skipped 1 resource(s) (could not be read)"]
+    assert chart.values("glucose") == [98, 97]
+
+
+def test_an_entry_that_is_no_record_is_counted_and_a_locked_database_still_fails(chart, vault, monkeypatch):
+    from caduceus.health import fhir
+
+    counts = fhir.ingest(vault, {"resourceType": "Bundle", "entry": [{"resource": None}, {"resource": lab(98)}]}, None)
+    assert counts["ignored_by_type"] == {"other": 1} and counts["observation"] == 1
+    monkeypatch.setattr(fhir, "_observations", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
+    with pytest.raises(sqlite3.OperationalError):
+        fhir.ingest(vault, lab(97), None)
