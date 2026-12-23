@@ -56,7 +56,7 @@ ADMITS = re.compile(r"partial|unfinished|incomplete|so far|part of the day|disag
                     r"last sync|failed", re.I)
 Cell = namedtuple("Cell", "value form partial")  # form: how it goes over the wire
 Kept = namedtuple("Kept", "value n partial label")
-BAD = {"badunit", "text", "novalue"}
+BAD = {"badunit", "text", "novalue", "impossible"}
 
 
 # ---------------------------------------------------------------- the person
@@ -134,6 +134,7 @@ class Tool:
     def __init__(self, path, label, devices, cap=None):
         self.path, self.label, self.devices, self.cap = path, label, devices, cap
         self.now, self.calls, self.fail, self.served, self.asked = None, 0, None, {}, {}
+        self.before = {}  # what an impossible value replaced
         self.sent = {}  # the last cell that went over the wire, usable or not
         self.wrong_night, self.no_zone, self.duplicate = {}, False, None
 
@@ -199,10 +200,14 @@ class Tool:
                     continue
                 bucket[name] = self.wire(name, cell)
                 self.sent[device.id, name, day] = cell
+                if cell.form == "impossible" and self.served.get(key, cell).value != cell.value:
+                    self.before[key] = self.served.get(key)
                 if cell.form == "text":
                     broken = True
                 elif self.path == "conduit" and cell.form == "badunit":
                     self.served[key] = Kept(bucket[name]["avg"], 1, cell.partial, self.display(device))
+                elif cell.form == "impossible":
+                    self.served[key] = Kept(cell.value, 1, cell.partial, self.display(device))
                 elif cell.form == "fraction":
                     self.served[key] = Kept(cell.value / 100, 1, cell.partial, self.display(device))
                 elif cell.form not in BAD and not (self.path == "conduit" and cell.form == "latest"):
@@ -496,7 +501,7 @@ class Person:
     def add_fault(self):
         rng, tool, device, syncs = self.rng, self.tools[0], self.devices[0], self.syncs
         path = self.path
-        menu = ["late_upload", "correction", "metric_gone", "sync_fails", "two_devices", "replaced", "moved_zone",
+        menu = ["late_upload", "correction", "impossible_total", "metric_gone", "sync_fails", "two_devices", "replaced", "moved_zone",
                 "refused_value", "cleared_night", "day_sleeper", "long_night"]
         menu += {"phone": ["null_delete", "day_delete", "truncated", "duplicate_day", "broken_value", "lower_backfill",
                            "fraction_sent"],
@@ -546,6 +551,8 @@ class Person:
             device.edits.append((when, day, name, action, round(self.truth[day][name] * .9, 3)))
             if rng.random() < .3 and when < syncs[-1]:
                 device.edits.append((syncs[-1], day, name, "plain", None))
+        elif fault == "impossible_total":
+            device.edits.append((when, self.spot(), "steps", "impossible", -500.0))
         elif fault == "fraction_sent":  # HealthKit gives fractions; an app may forward them on the 0-100 scale
             if "body_fat_percentage" not in self.metrics:
                 self.metrics.append("body_fat_percentage")
@@ -657,6 +664,8 @@ class Run:
                             target = kept  # nothing said about it: unchanged
                         elif cell is None or cell.form in ("null", "daydelete") or name == "night" and not cell.value:
                             target = None
+                        elif cell.form == "impossible":  # nothing usable: what was there before, if anything
+                            target = tool.before.get((device.id, metric, day))
                         else:
                             value = cell.value / 60 if name == "night" else cell.value
                             target = Kept(value, 1, cell.partial, tool.display(device))
@@ -677,6 +686,8 @@ class Run:
             return "SYNC_ONLY", "night-clipped-to-20-h", "ghost"
         seen = day in tool.asked.get((device.id, "sleep" if name == "night" else "daily"), ()) or (
             cell is not None and tool.sent.get((device.id, name, day)) == cell)
+        if seen and cell is not None and cell.form == "impossible":
+            return "SILENT_WRONG", "negative-daily-total-accepted", "ghost"
         if seen and cell is not None and cell.form in BAD:
             if tool.path == "conduit" and cell.form == "badunit":
                 return "SILENT_WRONG", "conduit-ignores-a-stated-unit", "ghost"
@@ -897,7 +908,7 @@ def check(seed):
     from caduceus.core import db
     from caduceus.health import oura, oura_auth, oura_ext
 
-    saved = oura_auth.status, oura.OuraClient, oura_ext.start_extension, db.connect
+    saved = oura_auth.status, oura.OuraClient, oura_ext.start_extension, db.connect, db.apply_schema
 
     def quick(path):  # as db.connect, but a throwaway database needs no flush to the disk
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -906,7 +917,11 @@ def check(seed):
         conn.executescript("PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON;")
         return conn
 
-    db.connect = quick
+    def once(conn, kind):  # the same CREATE IF NOT EXISTS scripts on every open: run them on a new file only
+        if not conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            saved[4](conn, kind)
+
+    db.connect, db.apply_schema = quick, once
     with Home(today=person.syncs[0]) as home:
         run = Run(person, home)
         run.connect()
@@ -949,7 +964,7 @@ def check(seed):
             if len(run.loaded) > 1 and not any("oura" in kinds for kinds in imports.values()):
                 import_order(run, metrics)
         finally:
-            oura_auth.status, oura.OuraClient, oura_ext.start_extension, db.connect = saved
+            oura_auth.status, oura.OuraClient, oura_ext.start_extension, db.connect, db.apply_schema = saved
     return list(run.found.values())
 
 
