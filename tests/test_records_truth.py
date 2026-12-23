@@ -79,6 +79,7 @@ def test_a_result_with_a_sign_keeps_it_and_is_never_a_number(chart, specialty):
           lab("<9.1", A1C, "2025-04-02", "%", "HbA1c"), lab(8, A1C, "2025-05-02", "%", "HbA1c"))
     page = chart.page(specialty=specialty)
     assert "2025-01-02 9 % 2025-03-02 >14 % 2025-04-02 <9.1 % 2025-05-02 8 %" in page
+    assert "Not in the chart: 2 recorded with a sign or in words." in page
     reply = chart.ask("HbA1c")
     assert [(p["value"], p["value_text"]) for p in reply["points"]] == [(9, None), (None, ">14"), (None, "<9.1"), (8, None)]
     plan = next(a for a in ops.capture_tool(chart.ctx, {"op": "session_plan"})["areas"] if a["key"] == "own_numbers")
