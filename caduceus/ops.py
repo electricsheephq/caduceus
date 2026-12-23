@@ -1011,7 +1011,9 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
     Closest: the same name, then names with words that start with the typed ones ("platelet" in "Platelets"), then parts
     of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
-    words, asked = re.findall(r"\w+", lab.casefold()), " ".join(lab.casefold().split())
+    asked = " ".join(lab.casefold().split())
+    lab = "A1c" if asked == "hba1c" else lab  # most laboratories write "Hemoglobin A1c"
+    words = re.findall(r"\w+", lab.casefold())
     if not words:
         return [], 0
     # LIKE ignores case for ASCII only, so any other letter is a wildcard here and compared below.
@@ -1028,7 +1030,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
             day = str(row["effective_at"])[:10]
             withheld += (not start or day >= str(start)) and (not end or day <= str(end))
             continue
-        rank = 0 if name == asked else 1 if all(any(n.startswith(w) for n in name_words) for w in words) else 2
+        rank = 0 if name == asked else 1 if asked == "hba1c" or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
         test.update(name=row["name"], query=query, rank=min(rank, test["rank"]))

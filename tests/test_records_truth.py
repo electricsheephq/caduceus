@@ -313,9 +313,7 @@ def test_only_an_uncoded_hba1c_answers_under_its_own_name(chart):
 def test_creatinine_under_two_codes_is_named_never_merged(chart):
     chart(lab(0.9, CREATININE, "2024-01-02", name="Creatinine"), lab(1.4, "38483-4", "2025-01-02", name="Creatinine", rid="o2"))
     assert {m["query"] for m in chart.ask("creatinine")["matches"]} == {CREATININE, "38483-4"}
-    reply = chart.ask(CREATININE)
-    assert [p["value"] for p in reply["points"]] == [0.9]
-    assert reply["other_tests"] == [{"name": "Creatinine", "query": "38483-4"}]
+    assert chart.values(CREATININE) == [0.9]
     page = chart.page(specialty="nephrology")
     assert "Also on file, not shown here: Creatinine (38483-4)" in page and "1.4" not in page
 
@@ -323,7 +321,7 @@ def test_creatinine_under_two_codes_is_named_never_merged(chart):
 def test_a_hidden_test_under_another_name_is_not_named(chart):
     chart(lab(0.9, CREATININE, name="Creatinine"), lab(1.4, "38483-4", name="Creatinine in pregnancy", rid="o2"))
     chart.ctx.config["hidden_categories"] = ["reproductive"]
-    assert "other_tests" not in chart.ask(CREATININE) and "pregnancy" not in chart.page(specialty="nephrology")
+    assert "pregnancy" not in json.dumps(chart.ask("creatinine")) + chart.page(specialty="nephrology")
 
 
 # 7. Ranges

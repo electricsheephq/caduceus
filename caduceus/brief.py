@@ -333,7 +333,7 @@ def _trend_section(samples, meds, policy, today) -> tuple[str, int]:
 
 
 def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
-    from .ops import lab_series
+    from .ops import _lab_matches, lab_series
 
     fhir = _module("health.fhir")
     if fhir is None:
@@ -376,7 +376,12 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             if p.get("converted_from"):  # only a converted number is rounded, never a recorded one
                 p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
                 p["reference_range"] = dict(zip(p["reference_range"], limits))
-        others = "; ".join(test["name"] for test in series.get("other_tests") or [])
+        if lab_codes is not None:  # the same name under another code, or with none
+            same = "HbA1c" if lab in fhir.ALIASES["hba1c"] else label
+            series["other_tests"] = [t for t in _lab_matches(vault, same, policy)[0] if t["query"] not in selected
+                                     and (t["rank"] == 0 or same == "HbA1c")]
+        others = "; ".join(test["name"] + (f" ({test['query']})" if test["name"] == label else "")
+                           for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         blank = [p for p in series.get("unplotted_points") or [] if not p.get("value_text")]
         units = Counter(series.get("other_units") or {})
