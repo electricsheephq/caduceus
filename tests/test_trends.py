@@ -159,7 +159,7 @@ def test_sparse_baselines_and_weight_means(samples):
     today = date(2024, 1, 31)
     for metric, base, recent in [("resting_heart_rate", 60, 90), ("steps", 8000, 100)]:
         _rollup(samples, metric, today-timedelta(days=26), base)
-        for i in range(4):
+        for i in range(4 if metric == "steps" else 3):  # steps: today and the last three full days
             _rollup(samples, metric, today-timedelta(days=i), recent)
     # The reviewer's single old baseline point must not trigger either signal.
     result = daily_check(samples, today=today)
@@ -167,7 +167,7 @@ def test_sparse_baselines_and_weight_means(samples):
     assert {m["metric"] for m in result["checked"] if "at least 7 earlier days" in m.get("not_checked", "")} == {"resting_heart_rate", "steps"}
     for metric, base in [("resting_heart_rate", 60), ("steps", 8000)]:
         for i in range(6):
-            _rollup(samples, metric, today-timedelta(days=4+i), base)
+            _rollup(samples, metric, today-timedelta(days=(4 if metric == "steps" else 3)+i), base)
     assert {s["metric"] for s in daily_check(samples, today=today)["signals"]} == {"resting_heart_rate", "steps"}
     # One value per window is insufficient even for a large weight difference.
     _rollup(samples, "weight", today, 90)
@@ -272,6 +272,18 @@ def test_the_daily_check_compares_full_days_of_steps(samples):
     steps = next(m for m in result["checked"] if m["metric"] == "steps")
     assert result["signals"] == []
     assert steps["recent"] == pytest.approx(17000/3) and steps["baseline"] == 8000
+    assert steps["recent_days"] == "2024-01-28 to 2024-01-30"
+
+
+def test_the_daily_check_takes_no_half_yesterday_for_a_full_day(samples):
+    """The last sync was yesterday morning: nothing from today shows that yesterday is all there."""
+    today = date(2024, 1, 31)
+    for i in range(1, 21):
+        _rollup(samples, "steps", today-timedelta(days=i), 150 if i == 1 else 4500 if i <= 3 else 8000)
+    result = daily_check(samples, today=today)
+    steps = next(m for m in result["checked"] if m["metric"] == "steps")
+    assert result["signals"] == [] and steps["recent"] is None
+    assert "yesterday is complete" in steps["not_checked"]
 
 
 def test_the_daily_check_says_why_it_could_not_compare(samples):
@@ -279,6 +291,7 @@ def test_the_daily_check_says_why_it_could_not_compare(samples):
     for i in range(1, 21):  # nothing from today yet
         _rollup(samples, "resting_heart_rate", today-timedelta(days=i), 60)
         _rollup(samples, "steps", today-timedelta(days=i), 8000)
+    _rollup(samples, "steps", today, 10)
     checked = {m["metric"]: m for m in daily_check(samples, today=today)["checked"]}
     assert checked["resting_heart_rate"]["not_checked"] == "needs a value on each of the last 3 days, today included"
     assert "not_checked" not in checked["steps"]

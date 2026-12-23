@@ -137,8 +137,9 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
 def trend_svg(points, *, unit, title, markers=()) -> str
 ```
 
-**`daily_check`:** compares the last 3 days, today included, with the days before; for steps the last 3 full days (0.12.0).
-A metric it could not compare carries `not_checked`, the reason in words.
+**`daily_check`:** compares the last 3 days, today included, with the days before (weight: with the days 7 to 9 days ago; sleep: with a
+fixed limit). For steps these are the last 3 full days, and only if today has steps too, which shows that yesterday
+arrived in full (0.12.0). `recent_days` names the days; a metric it could not compare carries `not_checked`, the reason.
 
 **`import_apple_health`:**
 - **Run:** the `import_run` lives in the vault; samples go to `samples`.

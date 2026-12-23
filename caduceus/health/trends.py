@@ -457,7 +457,8 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
 
     Threshold overrides: resting_heart_rate (bpm), sleep_hours (h), weight (kg),
     steps (fraction of baseline). Baselines exclude the recent three days. For steps
-    those are the last three full days, since today's count is only as far as the day has come.
+    those are the last three full days, since today's count is only as far as the day has come. Steps
+    from today must be there all the same: they show that yesterday arrived in full.
     """
     limits = {"resting_heart_rate": 10, "sleep_hours": 5, "weight": 2, "steps": 0.4}
     limits.update(thresholds or {})
@@ -480,7 +481,7 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
             value = mean(p["value"] for p in recent) if len(recent) >= 2 else None
             reference = mean(p["value"] for p in earlier) if len(earlier) >= 2 else None
             triggered = value is not None and reference is not None and abs(value-reference) > limits[metric]
-        elif len(recent) == 3:
+        elif len(recent) == 3 and (metric != "steps" or any(_day(p["day"]) == now for p in points)):
             value = mean(p["value"] for p in recent)
             reference = mean(p["value"] for p in baseline) if baseline else None
             if metric == "sleep_hours":
@@ -488,11 +489,13 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
             elif reference is not None and len(baseline) >= 7:
                 triggered = (value-reference > limits[metric] if metric == "resting_heart_rate"
                              else value < limits[metric]*reference)
-        item.update({"recent": value, "baseline": reference, "threshold": limits[metric]})
+        item.update({"recent": value, "baseline": reference, "threshold": limits[metric],
+                     "recent_days": f"{first.isoformat()} to {last.isoformat()}"})
         if metric == "weight" and None in (value, reference):
             item["not_checked"] = "needs values on 2 of the last 3 days and on 2 of the days 7 to 9 days ago"
         elif metric != "weight" and value is None:
-            item["not_checked"] = "needs a value on each of the last 3 " + ("full days" if metric == "steps" else "days, today included")
+            item["not_checked"] = ("needs steps on each of the last 3 full days, and first steps from today to show that yesterday is complete"
+                                   if metric == "steps" else "needs a value on each of the last 3 days, today included")
         elif metric in ("resting_heart_rate", "steps") and len(baseline) < 7:
             item["not_checked"] = "needs values on at least 7 earlier days to compare with"
         checked.append(item)
