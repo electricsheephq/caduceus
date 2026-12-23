@@ -199,6 +199,23 @@ def _group(kind, row):
     return row['kind'], fhir._normalized_name(row['name'])
 
 
+def _join_ids(vault, table, row):
+    """Add the records behind a replayed row to the stored row that says the same. Without them, taking back one record
+    would delete a diagnosis or result that another still states."""
+    stored = vault.execute(f'SELECT id,raw_json FROM {table} WHERE dedupe_key=?', (row['dedupe_key'],)).fetchone()
+    if stored is None or _ids(row) <= _ids(stored):
+        return
+    document, other = json.loads(stored['raw_json']), json.loads(row['raw_json'])['_caduceus']
+    own = document.setdefault('_caduceus', {})
+    own['resource_ids'] = sorted(_ids(stored) | _ids(row))
+    if typed := {*own.get('typed_ids', ()), *other.get('typed_ids', ())}:
+        own['typed_ids'] = sorted(typed)
+    raw = json.dumps(document, sort_keys=True, separators=(',', ':'))
+    vault.execute(f'UPDATE {table} SET raw_json=? WHERE id=?', (raw, stored['id']))
+    vault.execute('UPDATE search_doc SET body=? WHERE kind=? AND ref=?',
+                  (search.observation_search_body(raw), table, str(stored['id'])))
+
+
 def _publish(vault, scratch, cancel):
     added = {'condition': 0, 'observation': 0, 'report': 0}
     for table, kind, where in (('condition', 'condition', ''),
@@ -219,6 +236,8 @@ def _publish(vault, scratch, cancel):
             if key in keys or aliases & identities:
                 if table == 'health_history':
                     history.merge_stored(vault, row)
+                elif kind != 'report':  # a report's key holds its own id, so no two records share a row
+                    _join_ids(vault, table, row)
                 continue
             document = json.loads(row['raw_json'])
             document.setdefault('_caduceus', {})['recovered_by'] = 'clinical_replay'

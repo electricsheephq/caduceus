@@ -79,6 +79,7 @@ def test_a_result_with_a_sign_keeps_it_and_is_never_a_number(chart, specialty):
           lab("<9.1", A1C, "2025-04-02", "%", "HbA1c"), lab(8, A1C, "2025-05-02", "%", "HbA1c"))
     page = chart.page(specialty=specialty)
     assert "2025-01-02 9 % 2025-03-02 >14 % 2025-04-02 <9.1 % 2025-05-02 8 %" in page
+    assert "Not in the chart: 2 recorded with a sign or in words." in page
     reply = chart.ask("HbA1c")
     assert [(p["value"], p["value_text"]) for p in reply["points"]] == [(9, None), (None, ">14"), (None, "<9.1"), (8, None)]
     plan = next(a for a in ops.capture_tool(chart.ctx, {"op": "session_plan"})["areas"] if a["key"] == "own_numbers")
@@ -399,3 +400,34 @@ def test_the_brief_counts_only_gaps_inside_the_data(chart):
     assert f"7 days with data from {ago(36)} to {ago(30)}; 0 gaps of a week or more" in chart.page()
     weigh(chart, *map(ago, range(10, 12)), name="later.zip")
     assert "1 gap of a week or more" in chart.page()
+
+
+# A replay keeps every record that states an entry
+
+@pytest.mark.parametrize("record", [
+    {"resourceType": "Condition", "code": {"text": "Asthma"}, "onsetDateTime": "2010"},
+    lab(5, None, name="Invented test")], ids=["condition", "uncoded-result"])
+def test_a_replay_keeps_every_record_that_states_a_diagnosis_or_result(chart, vault, record):
+    from caduceus.health import replay
+
+    table = {"Condition": "condition", "Observation": "observation"}[record["resourceType"]]
+    chart({**record, "id": "a"})
+    vault.execute(f"DELETE FROM {table}")  # as an earlier version that missed it left the vault
+    vault.execute("DELETE FROM search_doc")
+    vault.execute("DELETE FROM settings WHERE key='clinical_replay'")
+    vault.execute("UPDATE import_run SET started_at='2020-01-01T00:00:00Z',finished_at='2020-01-01T00:00:01Z'")
+    vault.commit()
+    chart({**record, "id": "b"})
+    assert replay.replay(vault)["status"] == "done"
+    left = lambda: [json.loads(r[0]) for r in vault.execute(f"SELECT raw_json FROM {table}")]
+    assert [d["_caduceus"]["resource_ids"] for d in left()] == [["a", "b"]]
+    indexed = vault.execute("SELECT title,body FROM search_doc WHERE kind=?", (table,)).fetchall()
+    assert [(r["title"], json.loads(r["body"])) for r in indexed] == [(record["code"]["text"], left()[0])]
+    chart({**record, "id": "b", "status": "entered-in-error", "verificationStatus": {"coding": [{"code": "entered-in-error"}]}})
+    assert [d["_caduceus"]["resource_ids"] for d in left()] == [["a"]]
+
+
+def test_two_reports_never_share_a_row_so_a_replay_loses_no_id(chart, vault):
+    report = {"resourceType": "DiagnosticReport", "status": "final", "code": {"text": "X-ray"}, "effectiveDateTime": "2020-01-02"}
+    chart({**report, "id": "a"}, {**report, "id": "b"})
+    assert vault.execute("SELECT count(*) FROM clinical_report").fetchone()[0] == 2

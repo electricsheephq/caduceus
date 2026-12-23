@@ -407,6 +407,8 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         numbers = [abs(p["value"]) for p in points if p.get("value") is not None]
         if trends_mod is not None and unit and len(numbers) > 1 and max(numbers) >= 0.1:  # its axis has two decimals
             chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
+            if words := len(points) - len(numbers):
+                chart += f"<p class='note'>Not in the chart: {words} recorded with a sign or in words.</p>"
         rows = "".join(
             f"<tr><td>{_e(_result_day(p['date'], fhir))}</td><td>"
             f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
@@ -417,7 +419,6 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     if not blocks:
         return "", withheld
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
-
 
 
 def _result_day(when, fhir) -> str:
