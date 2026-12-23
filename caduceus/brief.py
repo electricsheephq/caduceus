@@ -332,7 +332,8 @@ def _trend_section(samples, meds, policy, today) -> tuple[str, int]:
 def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     from .ops import lab_series
 
-    if _module("health.fhir") is None:
+    fhir = _module("health.fhir")
+    if fhir is None:
         return "", 0
     if not allowed(policy, Category.RECORDS):
         return "", 1
@@ -342,7 +343,6 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     if lab_codes is not None:
         # Read only the requested codes, without the discovery list's 300-series cap. U3b's query and
         # series helpers retain code-system boundaries, conversions, privacy and recorded ranges.
-        fhir = _module("health.fhir")
         selected = {}
         for row in vault.execute(
                 "SELECT code_system,code,name,value_text,raw_json,category,interpretation,unit FROM observation "
@@ -368,7 +368,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         points = [p for p in series.get("points") or [] if p.get("value") is not None or p.get("value_text")]
         points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
                    if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
-        points.sort(key=lambda p: p["date"])
+        points.sort(key=lambda p: fhir._instant(p["date"]))
         others = "; ".join(test["name"] for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         converted = Counter(p["converted_from"] for p in points[-12:] if p.get("converted_from"))
@@ -384,7 +384,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         if trends_mod is not None and unit and len(numbers) > 1 and max(numbers) >= 0.1:  # its axis has two decimals
             chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
         rows = "".join(
-            f"<tr><td>{_e(str(p.get('date'))[:10])}</td><td>"
+            f"<tr><td>{_e(_result_day(p['date'], fhir))}</td><td>"
             f"{_value(p['value'], p.get('converted_from')) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
@@ -397,6 +397,12 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
 
 def _count(n, noun) -> str:
     return f"{n} {noun} was" if n == 1 else f"{n} {noun}s were"
+
+
+def _result_day(when, fhir) -> str:
+    """The recorded day. A time given in UTC may fall on another day for the patient, so it is printed as it is."""
+    utc = fhir.UTC_TIME.fullmatch(when)
+    return f"{utc[1]} {utc[2]} UTC" if utc else when[:10]
 
 
 def _point_range(point) -> str:

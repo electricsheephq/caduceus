@@ -80,3 +80,95 @@ def test_a_result_with_a_sign_keeps_it_and_is_never_a_number(chart, specialty):
     assert [(p["value"], p["value_text"]) for p in reply["points"]] == [(9, None), (None, ">14"), (None, "<9.1"), (8, None)]
     plan = next(a for a in ops.capture_tool(chart.ctx, {"op": "session_plan"})["areas"] if a["key"] == "own_numbers")
     assert plan["items"][0]["numeric"] == 2
+
+
+# 2. The same record, a newer copy
+
+A, B = "https://a.example/fhir", "https://b.example/fhir"
+OLD, NEW = {"meta": {"lastUpdated": "2025-01-03T08:00:00Z"}}, {"meta": {"lastUpdated": "2025-01-03T09:30:00+01:00"}}
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("base", [A, None])
+@pytest.mark.parametrize(("old", "new"), [
+    (lab(99, status="preliminary"), lab(89)),
+    (lab(99, **OLD), lab(89, **NEW)),
+    (lab(99, issued="2025-01-02T10:00:00Z"), lab(89, issued="2025-01-02T12:00:00Z")),
+    (lab(99, status="preliminary"), lab(99, referenceRange=[{"high": {"value": 90}}])),
+], ids=["preliminary-final", "version", "issued", "same-value"])
+def test_the_newer_copy_of_a_record_replaces_the_older(chart, base, old, new, newest_first):
+    for resource in (new, old) if newest_first else (old, new):
+        chart(resource, base=base)
+    reply = chart.ask("glucose")
+    assert [(p["value"], p["status"], p["reference_range"]["high"]) for p in reply["points"]] == [
+        (new["valueQuantity"]["value"], "final", 90 if "referenceRange" in new else None)]
+    assert len(ops.search_tool(chart.ctx, {"kinds": ["observation"]})["results"]) == 1
+
+
+def test_versions_that_do_not_say_which_is_newer_are_both_shown(chart):
+    chart(lab(99), base=A)
+    chart(lab(89), base=A)
+    assert sorted(chart.values("glucose")) == [89, 99]
+
+
+def test_another_hospital_keeps_its_copy_of_a_replaced_result(chart):
+    chart(lab(99, status="preliminary"), base=A)
+    chart(lab(99, rid="o2"), base=B)
+    chart(lab(89), base=A)
+    assert sorted(chart.values("glucose")) == [89, 99]
+
+
+@pytest.mark.parametrize(("base", "order"), [(A, (0, 1)), (A, (1, 0)), (None, (0, 1))])
+def test_a_correction_that_moves_the_date_leaves_no_old_result(chart, base, order):
+    files = [lab(99, when="2025-01-02"), lab(99, when="2025-01-12", status="corrected")]
+    for i in order:
+        chart(files[i], base=base)
+    assert [p["date"] for p in chart.ask("glucose")["points"]] == ["2025-01-12"]
+    chart(lab(99, when="2025-01-12", status="entered-in-error"), base=base)
+    assert chart.ask("glucose")["points"] == []  # and the old one doesn't return
+
+
+def test_a_bare_id_used_by_two_hospitals_keeps_both_results(chart):
+    chart(lab(99, when="2025-01-02", subject={"reference": "Patient/a"}, **OLD))
+    chart(lab(120, when="2025-01-12", status="corrected", subject={"reference": "Patient/b"}, **NEW))
+    assert chart.values("glucose") == [99, 120]
+
+
+def test_records_stored_before_this_version_are_read_the_same_way(chart, vault):
+    chart(lab(99, rid="o1", status="preliminary"), lab(89, rid="o2"), base=A)
+    vault.execute("UPDATE observation SET raw_json=replace(raw_json,'/o2','/o1')")
+    vault.commit()
+    assert chart.values("glucose") == [89]
+    assert ops.trend_tool(chart.ctx, {"op": "metrics"})["clinical_series"][0]["count"] == 1
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_one_draw_written_two_ways_is_one_result(chart, swap):
+    files = [(lab(99, when="2025-01-03T01:30:00.000Z"), B), (lab(99, when="2025-01-02T20:30:00-05:00"), A)]
+    for resource, base in files[::-1] if swap else files:
+        chart(resource, base=base)
+    chart(lab(99, when="2025-01-03T01:30:00+00:00"), base="https://c.example/fhir")
+    assert [p["date"] for p in chart.ask("glucose")["points"]] == ["2025-01-02T20:30:00-05:00"]  # the patient's own day
+    assert "2025-01-02 99 mg/dL" in chart.page()
+
+
+def test_results_are_ordered_by_instant(chart):
+    chart(lab(100, when="2023-06-06T08:05:00+09:00"), lab(90, when="2023-06-06T02:05:00Z", rid="o2"))
+    assert chart.values("glucose") == [100, 90]
+    plan = next(a for a in ops.capture_tool(chart.ctx, {"op": "session_plan"})["areas"] if a["key"] == "own_numbers")
+    assert plan["items"][0]["value"] == 90
+    assert plan["items"][0]["last"] == "2023-06-06T02:05:00Z"
+
+
+def test_a_time_in_utc_is_printed_as_utc(chart):
+    chart(lab(101, when="2025-01-02T23:10:00-05:00"), lab(102, when="2025-01-04T01:10:00Z", rid="o2"),
+          lab(103, when="2025-02-01", rid="o3"), lab(104, when="2025-03", rid="o4"))
+    page = chart.page()
+    assert "2025-01-02 101 mg/dL 2025-01-04 01:10 UTC 102 mg/dL 2025-02-01 103 mg/dL 2025-03 104 mg/dL" in page
+
+
+def test_coverage_counts_results_with_only_a_month_or_a_year(chart):
+    chart(lab(99, when="2022-08"), lab(98, when="2021", rid="o2"), lab(97, when="2023-01-05", rid="o3"))
+    coverage = chart.ask("glucose")["coverage"]
+    assert coverage["results_without_day"] == {"count": 2, "first": "2021", "last": "2022-08"}
+    assert (coverage["first_day"], coverage["days_with_data"]) == ("2023-01-05", 1)

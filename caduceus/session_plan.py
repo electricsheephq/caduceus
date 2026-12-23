@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import ops
 from .core.policy import Category, SENSITIVE, allowed, categorize
+from .health.fhir import _instant
 
 
 _AREAS = (
@@ -77,7 +78,7 @@ def session_plan(ctx, args):
             # Unplotted points include other numeric units on this path, plus text results.
             points = values.get("points", []) + values.get("unplotted_points", [])
             if points:
-                latest = max(points, key=lambda p: (p["date"], p["observation_id"]))
+                latest = max(points, key=lambda p: (_instant(p["date"]), p["observation_id"]))
                 clinical.append({**series, **_point(latest)})
         metrics = ops._need("health.trends", "metrics")(samples) if samples is not None else []
         if allowed(policy, Category.WELLNESS):

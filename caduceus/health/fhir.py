@@ -242,6 +242,71 @@ def _stale(document, identity, key, legacy_key=None):
     return superseded == key or (legacy_key is not None and superseded == legacy_key)
 
 
+def _newer(new, old):
+    """1 or -1 when the documents say which version is newer (``meta.lastUpdated``, else ``issued``), otherwise 0."""
+    for read in (lambda d: _report_object(d.get("meta")).get("lastUpdated"), lambda d: d.get("issued")):
+        a, b = _instant(read(new)), _instant(read(old))
+        if a and b and a != b:
+            return 1 if a > b else -1
+    return 0
+
+
+def _replaces(new, old, identity):
+    """Whether *new* is a newer version of *old*: (row, document) pairs of one code that *identity* sent.
+
+    Status decides first (preliminary, final, corrected), then the version. Results at different times are one record
+    only when that is certain: a URL names it, or the patient agrees, or a correction arrived later."""
+    (row, document), (old_row, old_document) = new, old
+    order = _report_rank(document) - _report_rank(old_document) or _newer(document, old_document)
+    if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):
+        return order > 0
+    patient, old_patient = (_report_object(d.get("subject")).get("reference") for d in (document, old_document))
+    if patient and old_patient and patient != old_patient:
+        return False
+    if _report_rank(document) == 2 and row["id"] > old_row["id"]:
+        return order >= 0
+    return order > 0 and (":" in identity or bool(patient and old_patient))
+
+
+def _withdraw_replaced(vault, identity, system, code, name, counts, resolver):
+    """Withdraw what *identity* sent for this test before its newest version, whatever the import order."""
+    sent = [(row, json.loads(row["raw_json"])) for row in vault.execute(
+        "SELECT id,name,effective_at,raw_json FROM observation WHERE source='fhir' AND code_system IS ? AND code IS ? AND "
+        "EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (system, code, identity))
+        if code is not None or system is not None or _normalized_name(row["name"]) == _normalized_name(name)]
+    for old in [old for old in sent if any(_replaces(new, old, identity) for new in sent)]:
+        _withdraw_row(vault, "observation", old[0], identity)
+        if resolver is not None:
+            resolver.refresh("Observation", old[0]["id"])
+        counts["observation_superseded"] = counts.get("observation_superseded", 0) + 1
+
+
+UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*(?:Z|[+-]00:00)")
+
+
+def current_results(rows):
+    """(row, document) pairs by instant, without replaced versions, and with one draw written two ways only once.
+
+    Rows stored by earlier versions are read the same way as new ones."""
+    pairs, sent, seen, result = [(row, json.loads(row["raw_json"] or "{}")) for row in rows], {}, set(), []
+    test = lambda row: (row["code_system"], row["code"]) if row["code"] else (None, _normalized_name(row["name"]))
+    for pair in pairs:
+        for identity in _resource_ids(pair[1]):
+            sent.setdefault((test(pair[0]), identity), []).append(pair)
+    # The same instant with the patient's own offset comes first: it names their calendar day.
+    for row, document in sorted(pairs, key=lambda p: (_instant(p[0]["effective_at"]) or "",
+                                                      bool(UTC_TIME.fullmatch(p[0]["effective_at"] or "")), p[0]["id"])):
+        ids = _resource_ids(document)
+        if ids and all(any(_replaces(new, (row, document), identity) for new in sent[test(row), identity]) for identity in ids):
+            continue
+        mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
+        if "T" in str(row["effective_at"]) and mark in seen:
+            continue
+        seen.add(mark)
+        result.append((row, document))
+    return result
+
+
 def _restatus(vault, kind, ref, fields, metadata):
     """Update only the status fields of a stored search document, keeping its text, title and category.
 
@@ -424,8 +489,11 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 typed_ids.add(f"Observation/{stored_id}")
             source_ids.update(report_source_ids(meta, existing["source_id"]))
             superseded = {**((stored.get("_caduceus") or {}).get("superseded") or {}), **superseded}
+        # A correction, or a newer version of the same record with the same value, brings its own status and range.
+        fresh = corrected or (existing is not None and identity in _resource_ids(stored)
+                              and (_report_rank(resource) - _report_rank(stored) or _newer(resource, stored)) > 0)
         superseded = {rid: copy for rid, copy in superseded.items() if rid not in identities}
-        if corrected or existing is None:
+        if fresh or existing is None:
             document, scope = own, full_url
         else:
             document = json.loads(existing["raw_json"])
@@ -448,17 +516,19 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 categories[category_code] = categories.get(category_code, 0) + 1
         elif existing:
             # Natural-key dedupe must retain all resource ids for later corrections.
-            if corrected:
+            if fresh:
                 vault.execute("UPDATE observation SET raw_json=?,name=?,category=?,source_id=?,"
                               "ref_low=?,ref_high=?,interpretation=? WHERE id=?",
                               (raw, name, category.value, source_id, ref_low, ref_high, interpretation, existing["id"]))
             else:
                 vault.execute("UPDATE observation SET raw_json=? WHERE id=?", (raw, existing["id"]))
             search.index_doc(vault, kind="observation", ref=str(existing["id"]),
-                             title=name if corrected else existing["name"], body=raw,
-                             category=category if corrected else existing["category"], ts=when)
+                             title=name if fresh else existing["name"], body=raw,
+                             category=category if fresh else existing["category"], ts=when)
         if resolver is not None:
             resolver.refresh("Observation", cur.lastrowid if cur.rowcount else existing["id"])
+        if identity:
+            _withdraw_replaced(vault, identity, system, code, name, counts, resolver)
     return inserted
 
 
@@ -1300,12 +1370,11 @@ def clinical_series(vault, *, allow=None, policy=None):
     """Discover visible observations before aggregation; no hidden metadata enters a group."""
     groups, withheld = {}, 0
     check_text = text_checker(policy) if policy is not None else None
-    for row in vault.execute("SELECT * FROM observation ORDER BY effective_at,id"):
+    for row, document in current_results(vault.execute("SELECT * FROM observation")):
         if ((allow is not None and not allow(row["category"]))
                 or (policy is not None and not visible(policy, row["category"], kind="observation"))):
             withheld += 1
             continue
-        document = json.loads(row["raw_json"] or "{}")
         if check_text is not None and not all(map(check_text, _observation_texts(row, document))):
             withheld += 1
             continue
@@ -1379,13 +1448,12 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         rows = [r for r in vault.execute("SELECT * FROM observation WHERE " + where + " ORDER BY effective_at,id",
                                         [*codes, LOINC]) if r["code"] or _normalized_name(r["name"]) == _normalized_name(name)]
     points = []
-    for r in rows:
+    for r, document in current_results(rows):
         if ((allow is not None and not allow(r["category"]))
                 or (policy is not None and not observation_visible(policy, r))):
             # Retain only what is needed to count hidden rows within the requested date window.
             points.append({"date": r["effective_at"], "category": r["category"], "_hidden": True})
             continue
-        document = json.loads(r["raw_json"] or "{}")
         points.append({**({"observation_id": r["id"]} if include_other_units else {}),
                "date": r["effective_at"], "date_precision": _date_value(r["effective_at"])[1],
                "code": r["code"], "value": r["value_num"], "value_text": r["value_text"], "unit": r["unit"],
@@ -1449,7 +1517,10 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     other_units = {u or "unknown": n for u, n in Counter(p["unit"] for p in points).items() if u != unit}
     unplotted = [p for p in points if p["value"] is None or (include_other_units and p["unit"] != unit)]
     points = [p for p in points if p["unit"] == unit]
+    covered = coverage([p["date"] for p in points], start, end)
+    if partial := sorted(p["date"] for p in points if len(p["date"]) < 10):  # no day is invented for them
+        covered["results_without_day"] = {"count": len(partial), "first": partial[0], "last": partial[-1]}
     return {"name": name, "points": points, "unplotted_points": unplotted, "unit": unit, "other_units": other_units,
             "source_policy": "individual clinical observations; most common unit after known conversions",
-            "coverage": coverage([p["date"] for p in points], start, end), "calc_version": "trend/1",
+            "coverage": covered, "calc_version": "trend/1",
             **({"withheld": withheld} if filtered else {})}
