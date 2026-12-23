@@ -220,7 +220,7 @@ def account_state(recorded, observed):
 
 
 def stored_account(db):
-    return _state(db, "account_id")
+    return _state(db, "account_id") or _state(db, "v060_account_id")
 
 
 def record_early(db, today, count):
@@ -235,7 +235,7 @@ def early_records(db, today):
 
 
 def _guard_account(db, observed):
-    recorded = stored_account(db)
+    recorded = _state(db, "account_id")
     if account_state(recorded, observed) == "mismatch":
         raise _Mismatch
 

@@ -289,7 +289,7 @@ def status(policy):
                 return {}
             last = ext._state(db, "last_pass")
             result = {"last_pass": json.loads(last) if last else None,
-                      "account_recorded": ext.stored_account(db) is not None,
+                      "account_recorded": ext._state(db, "account_id") is not None,
                       "held_counts": {name: len(ext._held(db, name)) for name in ext.SCOPES}}
             if ext._state(db, "migration:v060_error"):
                 result["migration_error"] = True

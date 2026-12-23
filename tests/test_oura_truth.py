@@ -399,3 +399,17 @@ def test_erase_waits_for_the_account_check(ring, monkeypatch):
         release.set()
         sync.join(20)
     assert oura_auth.load_token()["access_token"] == "new"
+
+
+def test_another_account_on_a_vault_from_060(ring, samples):
+    """0.6.0 stored personal_info with the core records; opening its vault copies the account id."""
+    samples.execute("DELETE FROM oura_ext_state")
+    samples.execute("INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) "
+                    "VALUES (1,'personal_info','person-a',NULL,'{\"id\": \"person-a\"}','2026-03-01T00:00:00+00:00')")
+    samples.commit()
+    ring.person = "person-b"
+    ring.records = {"daily_sleep": [score(MARCH, 11)]}
+    assert "different Oura account" in ring.sync()["error"]
+    assert ring.values("sleep_score") == {}
+    ring.person = "person-a"
+    assert ring.sync()["status"] == "succeeded"
