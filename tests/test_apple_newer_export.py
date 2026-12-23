@@ -209,3 +209,14 @@ def test_a_newer_reading_in_an_unknown_unit_is_left_out_not_replaced_by_the_old_
     assert days("systolic") == {D2: 118}
     notes = ops.trend_tool(fake_ctx, {"op": "series", "metric": "systolic", "bucket": "day"})["notes"]
     assert any(note.startswith("1 systolic reading left out") for note in notes)
+
+
+def test_half_a_newer_export_on_a_vault_from_before_this_change(load, days, samples, monkeypatch):
+    load(JUNE, rec("steps", D1, 100), rec("steps", D1, 50, at="09:00"))
+    samples.execute("DELETE FROM oura_ext_state WHERE key GLOB 'apple_export:*'")
+    new = JULY, rec("steps", D1, 100), rec("steps", D1, 70, at="09:00"), rec("steps", D1, 5, at="10:00")
+    with monkeypatch.context() as patch:
+        assert load(*new, **_stop_after_the_first_batch(patch, "crash")).status == "failed"
+    assert days("steps") == {D1: 150}
+    load(*new)
+    assert days("steps") == {D1: 175}
