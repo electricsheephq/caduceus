@@ -116,6 +116,8 @@ For each one:
 2. Show the user the preview it returns.
 3. Only after they agree, call it again with `confirm=true`. Never set `confirm=true` on your own.
 
+Then ask about allergies or intolerances and past operations. Record each with `op=allergy` or `op=procedure` and `name`, with the same preview and yes. A year is enough for `date`; leave it out when they don't know.
+
 ## 3. Privacy
 
 Explain the two levels in plain words:

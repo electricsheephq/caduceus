@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
 from threading import current_thread
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -116,6 +117,19 @@ class ExtensionClient(oura.OuraClient):
         return saved["access_token"]
 
     def page(self, collection, access, query):
+        """Read one page. Retry a busy or failing Oura twice, as the core client does, within the time limit."""
+        for attempt in range(3):
+            try:
+                return self._page_once(collection, access, query)
+            except HTTPError as exc:
+                with exc:
+                    delay = (oura._retry_after((exc.headers or {}).get("Retry-After")) if exc.code == 429
+                             else (2, 6, 0)[attempt])
+                if attempt == 2 or not (exc.code == 429 or 500 <= exc.code < 600) or delay >= self.check_time():
+                    raise
+            self.sleep(delay)
+
+    def _page_once(self, collection, access, query):
         url = oura.BASE_URL + collection + ("?" + urlencode(query) if query else "")
         request = Request(url, headers={"Authorization": "Bearer " + access, "Accept": "application/json",
                                         "User-Agent": oura.USER_AGENT})
@@ -178,6 +192,13 @@ def _next_seq(db):
     return value
 
 
+def failed_notes(db, *collections):
+    """One sentence when the last pass could not read these collections."""
+    states = json.loads(_state(db, "last_pass") or "{}").get("collections", {})
+    failed = [name for name in collections if states.get(name) == "failed"]
+    return [f"The last Oura sync could not read {' and '.join(failed)}, so data may be missing."] if failed else []
+
+
 def _held(db, collection):
     return json.loads(_state(db, "held:" + collection) or "[]")
 
@@ -196,6 +217,21 @@ def account_state(recorded, observed):
     if observed is None:
         return "unverified"
     return "verified" if recorded in (None, observed) else "mismatch"
+
+
+def stored_account(db):
+    return _state(db, "account_id") or _state(db, "v060_account_id")
+
+
+def record_early(db, today, count):
+    """Remember how many records the last core sync left out because they are dated after this computer's day."""
+    with write_txn(db):
+        _set(db, "early_records", oura._json([str(today), count]))
+
+
+def early_records(db, today):
+    day, count = json.loads(_state(db, "early_records") or '[null,0]')
+    return count if day == str(today) else 0
 
 
 def _guard_account(db, observed):
@@ -405,14 +441,43 @@ def _verify(client, access):
     return (ident if isinstance(ident, str) else None), record
 
 
+def check_account(recorded, token_provider):
+    """None to go on, "mismatch" for another account than the stored one, "unverified" when Oura gave no answer,
+    or the connection's own message."""
+    if recorded is None:
+        return None
+    client = ExtensionClient(samples_path().parent)
+    client.deadline = time.monotonic() + 30  # the caller is waiting
+    try:
+        try:
+            access = client.credential()
+        except _Deferred:
+            access = token_provider()  # expired since the last sync: refresh it, as the core sync would
+        observed = client.page("personal_info", access, {}).get("id")
+    except HTTPError as exc:
+        # Without the personal permission nothing can be compared. The core sync reports a rejected token.
+        return "unverified" if exc.code == 429 or exc.code >= 500 else None
+    except (oura_auth.OuraReconnect, oura_auth.OuraCredentialsError):
+        return None  # the core sync reports a lost connection
+    except oura_auth.OuraAuthError as exc:
+        return str(exc)
+    except (_Deadline, *_TRANSPORT_ERRORS):
+        return "unverified"
+    state = account_state(recorded, observed if isinstance(observed, str) else None)
+    return None if state == "verified" else state
+
+
+def _asked(scopes):
+    return ("personal_info", *(name for name, scope in SCOPES.items()
+                               if name != "personal_info" and (not scopes or scope in scopes)))
+
+
 def _run_windows(path, client, today, scopes, backfill, result):
     access = client.credential()
     observed, person = _verify(client, access)
-    names = (name for name, scope in SCOPES.items()
-             if name == "personal_info" or not scopes or scope in scopes)
     initial = str(today - (backfill - 1) * DAY)
     floor = today - 3650 * DAY
-    for collection in ("personal_info", *(name for name in names if name != "personal_info")):
+    for collection in _asked(scopes):
         name = "frontier:" + collection
         first = None
         if collection not in UNDATED:
@@ -420,6 +485,9 @@ def _run_windows(path, client, today, scopes, backfill, result):
                 _guard_account(db, observed)
                 prior = _state(db, name)
             first = max(floor, min(date.fromisoformat(prior or initial), today - 6 * DAY))
+        # After a longer gap, the ring can have uploaded readings from before the frontier. Only the request starts
+        # earlier, so failed passes do not move the frontier back.
+        resumed = prior if collection == "heartrate" else None
         result["collections"][collection] = "ok"
         for first, last, replay in _windows(path, collection, first, today):
             try:
@@ -439,7 +507,8 @@ def _run_windows(path, client, today, scopes, backfill, result):
                         if collection == "personal_info":
                             records, failed = ([person], False) if person is not None else ([], True)
                         else:
-                            client.list(collection, first, last, access, records)
+                            client.list(collection, first - 2 * DAY if str(first) == resumed else first, last, access,
+                                        records)
                     except _TRANSPORT_ERRORS:
                         failed = True
                     if client.credential() == access:
@@ -489,6 +558,8 @@ def run_pass(path, scopes, backfill, today, *, opener=None):
         }[type(exc)]
         result["status"] = status
         result["warnings"] = [*result["warnings"][:9], reason]
+        if not isinstance(exc, _Mismatch):
+            result["collections"] = {**dict.fromkeys(_asked(scopes), "failed"), **result["collections"]}
     except Exception:
         result["status"] = "failed"
         result["warnings"] = [*result["warnings"][:9], "The extension pass could not finish."]

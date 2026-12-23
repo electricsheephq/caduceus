@@ -101,7 +101,7 @@ config_schema:
     type: int
     default: 365
     label: "Oura first sync (days)"
-    description: "How many days the first Oura sync reads, from 1 to 3650. Later syncs normally start two days before the last synced day. After upgrading from 0.6.0, the first sync reads the history again once (up to 3,650 days) because 0.6.0 used a different parser version."
+    description: "How many days the first Oura sync reads, from 1 to 3650. Later syncs normally start 14 days before the last synced day. After upgrading from 0.6.0, the first sync reads the history again once (up to 3,650 days) because 0.6.0 used a different parser version."
   sync_sources:
     type: list
     default: ["auto"]
