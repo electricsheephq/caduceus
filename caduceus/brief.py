@@ -389,6 +389,8 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         others = "; ".join(test["name"] + (f" ({test['query']})" if test["name"] == label else "")
                            for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
+        if series.get("specimen_note"):
+            others = f"<p class='note'>{_e(series['specimen_note'])}</p>" + others
         blank = [p for p in series.get("unplotted_points") or [] if not p.get("value_text")]
         units = Counter(series.get("other_units") or {})
         units.subtract(p.get("unit") or "unknown" for p in (*points, *blank) if p.get("unit") != series.get("unit"))

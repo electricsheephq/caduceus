@@ -1433,7 +1433,7 @@ def _reference_ranges(document):
     return result
 
 
-_NOT_BLOOD = re.compile(r"urin|stool|fa?eca?l|csf|spinal|saliva|semen|sweat|fluid", re.I)
+_NOT_BLOOD = re.compile(r"urin|stool|fa?ec|csf|spinal|saliva|semen|sweat|fluid", re.I)
 
 
 def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
@@ -1485,8 +1485,9 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
-    # An uncoded "Glucose" from urine is not the glucose in blood; alone, it answers.
-    apart = sum(p["_apart"] for p in points) if not all(p["_apart"] for p in points) else 0
+    # An uncoded "Glucose" from urine is not the glucose in blood; alone, it answers and says so.
+    apart, only = sum(p["_apart"] for p in points), all(p["_apart"] for p in points)
+    apart, not_blood = (0, bool(points)) if only else (apart, False)
     points = [p for p in points if not (p.pop("_apart") and apart)]
     for point in points:
         scale, offset = None, 0
@@ -1546,4 +1547,5 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             "coverage": covered, "calc_version": "trend/1",
             **({"other_specimen": {"count": apart, "note": "Results from another specimen, such as urine, are left out."}}
                if apart else {}),
+            **({"specimen_note": "These results are not from blood, but from another specimen such as urine."} if not_blood else {}),
             **({"withheld": withheld} if filtered else {})}

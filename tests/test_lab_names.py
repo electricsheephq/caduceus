@@ -73,7 +73,7 @@ def test_the_only_near_match_is_named_without_its_value(records, lab, name):
 
 
 @pytest.mark.parametrize(("lab", "name"), [
-    ("free T4", "T4, Free"), ("ferritin", "Ferritin, serum"), ("total cholesterol", "Cholesterol, Total"),
+    ("platelets", "Platelets [#/volume] in Blood by Automated count"), ("free T4", "T4, Free"), ("ferritin", "Ferritin, serum"), ("total cholesterol", "Cholesterol, Total"),
     ("cholesterol", "Cholesterol [Mass/volume] in Serum or Plasma"), ("testosterone", "Testosterone, total")])
 def test_the_same_test_written_differently_answers(records, lab, name):
     records(("9999-9", name, 99, "mg/dL"), VLDL)
@@ -103,12 +103,16 @@ def test_a_newer_coded_result_with_the_same_name_is_pointed_at(records):
     assert "newer results, up to 2026-10-01" in reply["note"] and "2160-0" in reply["note"]
 
 
-def test_an_uncoded_urine_result_stays_out_of_the_blood_series(records):
-    records((None, "Glucose", 0, "mg/dL"), specimen="Urine")
-    assert [p["value"] for p in records.ask("glucose")["points"]] == [0]
+@pytest.mark.parametrize("specimen", ["Urine", "Feces", "Faecal sample", "24 hour urine", "Cerebrospinal fluid"])
+def test_an_uncoded_urine_result_stays_out_of_the_blood_series(records, specimen):
+    records((None, "Glucose", 0, "mg/dL"), specimen=specimen)
+    alone = records.ask("glucose")
+    assert [p["value"] for p in alone["points"]] == [0] and "not from blood" in alone["specimen_note"]
+    assert "not from blood" in records.brief_page()
     records(("2345-7", "Glucose", 95, "mg/dL"), day="2026-10-02")
     reply = records.ask("glucose")
     assert [p["value"] for p in reply["points"]] == [95] and reply["other_specimen"]["count"] == 1
+    assert "specimen_note" not in reply
     assert "1 from another specimen" in records.brief_page()
 
 

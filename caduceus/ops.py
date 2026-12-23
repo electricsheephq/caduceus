@@ -1091,7 +1091,7 @@ def default_after_days(samples, metric: str, pivot: date, today: date | None = N
 
 
 # Words that don't make a laboratory test another one: the usual specimen, and how a value is written.
-_LAB_FILLER = frozenset("serum plasma blood ser plas bld whole in or of the total level test result".split())
+_LAB_FILLER = frozenset("serum plasma blood ser plas bld whole in or of the total level test result by automated count".split())
 _A1C_WORDS = frozenset("hemoglobin haemoglobin glycated glycosylated hba1c".split())
 
 
