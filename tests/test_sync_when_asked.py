@@ -660,3 +660,24 @@ def test_a_sync_that_is_over_at_once_still_counts(world, monkeypatch, down):
         key, fn, wait_s=30 if key.startswith("refresh:") else wait_s))
     notes = world.ask("sleep_score")[1]
     assert ("A newer sync failed" in notes) == down and ("Oura: the data here is from" in notes) == down
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_a_sync_that_ends_while_the_record_is_read_is_not_running(world, monkeypatch, down):
+    monkeypatch.setattr(fresh, "WAIT_S", 0)
+    world.age(10)
+    world.nights.append(night(TODAY, 8))
+    world.gate, world.down = threading.Event(), down
+    real, reads = fresh._states, []
+
+    def states(*args):
+        found = real(*args)
+        reads.append(1)
+        if len(reads) == 2:  # read before the end, answered after it
+            world.gate.set()
+            world.settle()
+        return found
+
+    monkeypatch.setattr(fresh, "_states", states)
+    notes = world.ask("sleep_score")[1]
+    assert "still running" not in notes and ("A newer sync failed" in notes) == down

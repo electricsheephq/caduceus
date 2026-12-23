@@ -278,6 +278,8 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
             if name == "oura" and extension:
                 jobs.join("oura-ext", max(0.0, end - time.monotonic()))
         if not waited:
+            if running:  # they ended while the states were read
+                running, states = set(), look()
             break
         running = {name for name in waited if pending(name)}  # before the states: they must not be older
         states = look()
