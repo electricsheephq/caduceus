@@ -473,7 +473,7 @@ def _explanations(deliveries, truth, first, second):
             for row in d.rows:
                 kept.setdefault((row.metric, row.source, row.start, row.end, row.text, row.stage), row)
         out.append(("apple-newer-export-only-adds", "SILENT_WRONG", "plausible",
-                    merged(_days(kept.values()), second)))
+                    {k: v for k, v in merged(_days(kept.values()), second).items() if k not in first}))
     if any(row.device for d in apple for row in d.rows):
         out.append(("same-named-devices-added-up", "SILENT_WRONG", "ghost", merged({k: v for d in apple for k, v in _days(d.rows, by_device=False).items()},
                                                                                  second)))
@@ -481,7 +481,8 @@ def _explanations(deliveries, truth, first, second):
         out.append(("apple-half-day-beats-later-hae", "SILENT_WRONG", "common", merged(first, second)))
         ends = {metric: max(day for name, day in first if name == metric) for metric, _day in first}
         out.append(("apple-last-day-of-one-metric", "SILENT_WRONG", "plausible",
-                    {key: second[key][0] for key in first if key in second and key[1] == ends[key[0]]}))
+                    {key: second[key][0] for key in first if key in second and key[1] == ends[key[0]]
+                     and SPECS[key[0]].kind in ("sum", "sleep") and second[key][0] > first[key][0]}))
     if hae:
         noon = len(out)
         cut = {k: v for d in hae for k, v in _days(d.rows, cut_summaries=True).items() if k[0] == "sleep_hours"}
@@ -495,8 +496,12 @@ def _explanations(deliveries, truth, first, second):
         out.append(("hae-emptied-day-keeps-old-value", "SILENT_WRONG", "plausible",
                     {k: v[0] for k, v in emptied.items() if k not in first}))
         out.append(out.pop(noon))  # an emptied night explains more than its cut
-        kept = {(r.metric, r.source, r.start, r.end, r.stage): r for d in hae for r in d.rows}
-        out.append(("hae-deleted-reading-stays", "SILENT_WRONG", "plausible", merged(first, _days(kept.values()))))
+        for one, two in zip(hae, hae[1:]):  # only what is earlier than everything in the newer file may stay
+            old, new = sorted((one, two), key=lambda d: d.at)
+            begin = min((r.start for r in new.rows if not r.stage), default=None)
+            stays = {(r.metric, r.source, r.start, r.end, r.stage): r for r in
+                     [*(r for r in old.rows if r.stage or not in_order or begin and r.start < begin), *new.rows]}
+            out.append(("hae-deleted-reading-stays", "SILENT_WRONG", "plausible", merged(first, _days(stays.values()))))
         out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible", {
             ("sleep_hours", str(date.fromisoformat(r.day) + DAY)): "any" for d in hae for r in d.rows
             if r.stage == "summary" and r.end.hour >= 12}))
@@ -714,9 +719,14 @@ def _read_check(home, check, series, today):
         row = rows[metric]
         same = all((want is None and got is None) or (want is not None and close(want, got))
                    for want, got in ((value, row["recent"]), (usual, row["baseline"])))
-        edge = limit if metric in ("weight", "sleep_hours", "resting_heart_rate") else limit * (usual or 0)
-        moved = None if value is None else value if metric == "sleep_hours" or metric not in ("weight", "resting_heart_rate") else abs(value - (usual or 0))
-        tie = moved is not None and abs(moved - edge) < 1e-6  # exactly at the limit: rounding decides
+        if metric == "sleep_hours":
+            gap = None if value is None else value - limit
+        elif value is None or usual is None or metric != "weight" and not enough:
+            gap = None
+        else:
+            gap = (abs(value - usual) - limit if metric == "weight" else
+                   value - usual - limit if metric == "resting_heart_rate" else value - limit * usual)
+        tie = gap is not None and abs(gap) < 1e-6  # exactly at the limit: rounding decides
         if not same or alarm != (metric in signals) and not tie:
             check.add("SILENT_WRONG", "check-op", f"{metric}: expected recent {value}, usual {usual}, signal {alarm}; "
                       + json.dumps({k: row[k] for k in ("recent", "baseline", "threshold")}))
