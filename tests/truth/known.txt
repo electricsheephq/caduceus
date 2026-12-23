@@ -45,3 +45,4 @@ records replaced-version-still-shown  Two final versions with one id and neither
 records corrected-start-date-does-not-replace-old  A start date corrected without a stop leaves both starts in the brief; a comparison names the other one.
 records correction-missed-when-export-renames-resources  An exporter that gives a record a new id in every file hides its corrections.
 records search-list-count  Search lists the copies two hospitals sent of one draw; the lab answer shows it once.
+apple hae-running-entry-hides-others  If the next file's first entry was still running at the last export, readings logged during it are taken for deleted.

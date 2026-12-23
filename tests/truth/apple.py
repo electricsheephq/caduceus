@@ -500,6 +500,11 @@ def _explanations(deliveries, truth, first, second):
         out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible", {
             ("sleep_hours", str(date.fromisoformat(r.day) + DAY)): "any" for d in hae for r in d.rows
             if r.stage == "summary" and r.end.hour >= 12}))
+        for one, two in zip(hae, hae[1:]):  # an entry that was running at the first export makes the next file start earlier
+            begin = min((r.start for r in two.rows if not r.stage), default=None)
+            if begin and any(r.start == begin and not r.stage and r.end > one.at > r.start for r in two.rows):
+                rows = [r for r in one.rows if r.stage or r.start < begin] + two.rows
+                out.append(("hae-running-entry-hides-others", "SILENT_WRONG", "plausible", merged(first, _days(rows))))
         if any(d.truth is not d.rows for d in hae):
             out.append(("hae-part-day-export-replaces-day", "SILENT_WRONG", "plausible", merged(first, last)))
         if not in_order:
