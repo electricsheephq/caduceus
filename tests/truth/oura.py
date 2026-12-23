@@ -82,9 +82,9 @@ REALISM = {
     "late-upload": "plausible", "late-revision": "plausible", "scope-approved-later": "plausible",
     "workout-deleted": "common", "session-deleted": "plausible", "tag-deleted": "plausible",
     "workout-replaced": "plausible", "workout-moved": "plausible", "night-replaced": "plausible",
-    "night-deleted": "plausible", "night-gone": "plausible", "night-moved": "ghost", "score-replaced": "plausible",
+    "night-deleted": "plausible", "night-gone": "plausible", "score-replaced": "plausible",
     "no-personal-scope": "plausible", "unverified-first-pass": "ghost", "rest-mode-end-unseen": "plausible",
-    "oversized": "ghost", "no-id": "ghost", "machine-day-behind": "plausible", "other-account": "plausible",
+    "oversized": "ghost", "machine-day-behind": "plausible", "other-account": "plausible",
     "sync-failed": "common", "extension-failed": "plausible", "text-only-tag": "plausible",
     "gone-record-still-listed": "plausible", "first-day-partial": "common", "not-read-again": "plausible", "resync-changes-answer": "plausible",
 }
@@ -1103,6 +1103,8 @@ class Run:
 
     def _behind(self):
         """Records for a day that has not started yet on the computer's calendar are dropped by the sync."""
+        for tags in self.person.touched.values():  # a later sync reads those days again
+            tags.discard("machine-day-behind")
         for collection in CORE + EXTRA:
             # ``sleep_hours`` names a day of its own, so a later day can come from yesterday afternoon's record.
             if collection == "sleep" or any(_start_day(record) > self.today
@@ -1385,7 +1387,8 @@ class Run:
     # ------------------------------------------------ signals
 
     def nights_wrong(self, detail, label, *, collections=("sleep",)):
-        self.wrong(set(collections), self.person.span, detail, label=label)
+        ahead = any(_start_day(r) > self.today for name in collections for r in self.person.service.holds(name).values())
+        self.wrong(set(collections), [d for d in self.person.span if ahead or d <= self.today], detail, label=label)
 
     def since_start(self, spare_nights=0):
         """Oura's records from the back-fill start on, which is all a signal can know."""

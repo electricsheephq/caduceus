@@ -77,7 +77,7 @@ FAULTS = ("other-units", "unit-spelling", "no-unit", "comparator", "value-string
 DOCUMENTED = "documented known limit: "
 RULES = {
     ("labs", "duplicate", "same-draw-two-hospitals"): ("SILENT_WRONG", "same-draw-counted-twice-when-time-written-differently", "plausible"),
-    ("labs", "wrong", "preliminary-then-final"): ("SILENT_WRONG", "replaced-version-still-shown", "plausible"),
+    ("labs", "wrong", "preliminary-then-final"): ("SILENT_WRONG", "preliminary-result-still-shown", "plausible"),
     ("labs", "wrong", "revised-final"): ("SILENT_WRONG", "replaced-version-still-shown", "plausible"),
     ("labs", "wrong", "correction-moves-date"): ("SILENT_WRONG", "corrected-date-leaves-old-result", "plausible"),
     ("labs", "wrong", "rotating-urn"): ("SILENT_WRONG", "correction-missed-when-export-renames-resources", "plausible"),
@@ -878,7 +878,8 @@ class Checker:
         clean = not self.failed and not any(k.startswith(("same-draw", "replaced", "corrected", "correction", "withdrawn"))
                                             for k in self.found)
         if clean and len(listed) != min(25, len(draws)):
-            self.add("SILENT_MISSING" if len(listed) < len(draws) else "SILENT_WRONG", "search-list-count",
+            fewer = len(listed) < min(25, len(draws))
+            self.add("SILENT_MISSING" if fewer else "SILENT_WRONG", "search-list-misses-results" if fewer else "search-list-count",
                      [len(listed), len(draws)])
         if listed:
             item = self.home.call("caduceus_search", ref=self.person.rng.choice(listed)["ref"])

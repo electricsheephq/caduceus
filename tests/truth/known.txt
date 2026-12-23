@@ -49,3 +49,4 @@ apple hae-running-entry-hides-others  If the next file's first entry was still r
 records corrected-date-leaves-old-result  A correction that moves a result to another day replaces the old one only if the record has an address or names the patient, or arrives last.
 records labs-other-units-count-uncoded  Asked by code, the answer also counts a result of the same name without a code, in its own spelling of the unit.
 oura extension-failed  Sessions, tags, workouts or heart rate whose request failed are missing until the next sync; the sync's reply says so.
+apple hae-reading-on-the-hour  A reading logged exactly on the hour is taken for that hour's total when the next file starts later in the same hour.

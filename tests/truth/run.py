@@ -47,6 +47,8 @@ def main(argv=None):
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--out")
     args = parser.parse_args(argv)
+    if args.count < 1:
+        parser.error("--count: at least one person")
     began, found, tally = time.monotonic(), 0, Counter()
     out = open(args.out, "w", encoding="utf-8") if args.out else None
     jobs = ((args.surface, seed) for seed in range(args.start, args.start + args.count))
@@ -64,7 +66,7 @@ def main(argv=None):
     known = known_rules(args.surface)
     for (kind, rule, realism), n in tally.most_common():
         print(f"  {n:6d}  {kind:14s} {'known' if rule in known else realism:9s} {rule}")
-    new = sorted({rule for kind, rule, realism in tally if realism != "ghost" and (rule not in known or kind == "CRASH")})
+    new = sorted({rule for kind, rule, realism in tally if kind == "CRASH" or realism != "ghost" and rule not in known})
     if new:
         print(f"{args.surface}: wrong numbers that are not a known limit: {', '.join(new)}")
     return int(bool(new))

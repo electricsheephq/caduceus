@@ -505,6 +505,10 @@ def _explanations(deliveries, truth, first, second):
             if begin and any(r.start == begin and not r.stage and r.end > one.at > r.start for r in two.rows):
                 rows = [r for r in one.rows if r.stage or r.start < begin] + two.rows
                 out.append(("hae-running-entry-hides-others", "SILENT_WRONG", "plausible", merged(first, _days(rows))))
+            hour = begin and begin.replace(minute=0, second=0, microsecond=0)
+            if begin and begin != hour and any(r.start == r.end == hour for r in one.rows):
+                rows = [r for r in one.rows if r.stage or r.start < begin and not r.start == r.end == hour] + two.rows
+                out.append(("hae-reading-on-the-hour", "SILENT_WRONG", "plausible", merged(first, _days(rows))))
         if any(d.truth is not d.rows for d in hae):
             out.append(("hae-part-day-export-replaces-day", "SILENT_WRONG", "plausible", merged(first, last)))
         if not in_order:
@@ -710,7 +714,10 @@ def _read_check(home, check, series, today):
         row = rows[metric]
         same = all((want is None and got is None) or (want is not None and close(want, got))
                    for want, got in ((value, row["recent"]), (usual, row["baseline"])))
-        if not same or alarm != (metric in signals):
+        edge = limit if metric in ("weight", "sleep_hours", "resting_heart_rate") else limit * (usual or 0)
+        moved = None if value is None else value if metric == "sleep_hours" or metric not in ("weight", "resting_heart_rate") else abs(value - (usual or 0))
+        tie = moved is not None and abs(moved - edge) < 1e-6  # exactly at the limit: rounding decides
+        if not same or alarm != (metric in signals) and not tie:
             check.add("SILENT_WRONG", "check-op", f"{metric}: expected recent {value}, usual {usual}, signal {alarm}; "
                       + json.dumps({k: row[k] for k in ("recent", "baseline", "threshold")}))
 
