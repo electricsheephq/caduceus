@@ -154,9 +154,10 @@ def answer_notes(db, collection, start=None, end=None):
 
 
 def deleted_nights(db):
-    """Days whose stored nights are all marked deleted by Oura. The core sync keeps their HRV, heart rate and breathing."""
+    """Days with a night Oura marked as deleted and no other main night. The core sync keeps their HRV, heart rate and breathing."""
     return {day for day, in read_rows(db, "SELECT day FROM oura_document WHERE collection='sleep' GROUP BY day "
-                                      "HAVING min(json_extract(record_json,'$.type') IS 'deleted')")}
+                                      "HAVING max(json_extract(record_json,'$.type') IS 'deleted') "
+                                      "AND NOT max(json_extract(record_json,'$.type') IN ('long_sleep','sleep'))")}
 
 
 def _documents(db, collection, first, last, projection="record_json"):

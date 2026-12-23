@@ -306,11 +306,11 @@ credentials. The extension records its own result in `oura_ext_state`. It retrie
 and `oura` answers from that collection say so under `notes`.
 
 Before a sync writes anything, it reads `personal_info` and compares the account with the stored one. A different
-account ends the sync with `status: failed` and changes nothing, and so does a 429, a 5xx or no answer. The sync
-continues when no account is stored, the personal permission is missing or Oura rejects the token.
+account ends the sync with `status: failed` and changes no health data, and so does a 429, a 5xx or no answer. The
+failed run is recorded, so answers say that the last sync failed. The sync continues when no account is stored, the personal permission is missing or Oura rejects the token.
 
-Sync deletes no Oura documents. Reads leave out a day's night readings when every stored night of that day has the
-type `deleted`. They leave out a workout last fetched more than five minutes before a successful core sync that read
+Sync deletes no Oura documents. Reads leave out a day's night readings when a stored night of that day has the type
+`deleted` and none has the type `long_sleep` or `sleep`. They leave out a workout last fetched more than five minutes before a successful core sync that read
 its day. That sync must have returned a workout, skipped no record and covered at most 90 days, and the first and last
 day of its window do not count. So a deleted workout keeps counting if it was the only one returned. Answers that
 leave out workouts give their number and days under `notes`.

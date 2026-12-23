@@ -21,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .core import jobs, search as search_index, sources
-from .core.contracts import SourceKind
+from .core.contracts import ImportResult, SourceKind
 from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir, samples_path, vault_path
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
@@ -1349,14 +1349,14 @@ def _sync_oura(ctx, preference, _session_id):
     if status["needs_reconnect"]:
         raise ToolError(oura_auth.RECONNECT)
     backfill = _backfill_days(ctx, "oura")
-    with jobs.preparing():  # the check can save a refreshed token, so erase must not run meanwhile
-        with _Store(include_vault=False) as store:
-            recorded = oura_ext.stored_account(store.samples)
-        problem = oura_ext.check_account(recorded, lambda **kw: oura_auth.access_token(ctx, **kw))
-        if problem:
-            return {"status": "failed", "error": _OURA_ACCOUNT_PROBLEMS[problem]}
 
     def run(samples, vault):
+        problem = oura_ext.check_account(oura_ext.stored_account(samples), lambda **kw: oura_auth.access_token(ctx, **kw))
+        if problem:
+            problem = _OURA_ACCOUNT_PROBLEMS.get(problem, problem)
+            failed = sources.begin_run(vault, oura.source_for(vault), oura.PARSER, oura.PARSER_VERSION)
+            sources.finish_import(vault, failed.id, counts={}, status="failed", errors=[problem])
+            return ImportResult("failed", failed.id, failed.source_id, warnings=[problem])
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
         today, early, read = date.today(), set(), client.list
 

@@ -442,7 +442,8 @@ def _verify(client, access):
 
 
 def check_account(recorded, token_provider):
-    """None to go on, "mismatch" for another account than the stored one, "unverified" when Oura gave no answer."""
+    """None to go on, "mismatch" for another account than the stored one, "unverified" when Oura gave no answer,
+    or the connection's own message."""
     if recorded is None:
         return None
     client = ExtensionClient(samples_path().parent)
@@ -458,7 +459,9 @@ def check_account(recorded, token_provider):
         return "unverified" if exc.code == 429 or exc.code >= 500 else None
     except (oura_auth.OuraReconnect, oura_auth.OuraCredentialsError):
         return None  # the core sync reports a lost connection
-    except (_Deadline, oura_auth.OuraAuthError, *_TRANSPORT_ERRORS):
+    except oura_auth.OuraAuthError as exc:
+        return str(exc)
+    except (_Deadline, *_TRANSPORT_ERRORS):
         return "unverified"
     state = account_state(recorded, observed if isinstance(observed, str) else None)
     return None if state == "verified" else state

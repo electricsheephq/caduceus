@@ -138,7 +138,8 @@ def test_another_account_changes_nothing(ring, monkeypatch, expired):
     ring.requests.clear()
     reply = ring.sync(MARCH + DAY)
     assert reply["status"] == "failed"
-    assert "different Oura account" in reply["error"] and "/caduceus erase" in reply["error"]
+    assert "different Oura account" in reply["warnings"][0] and "/caduceus erase" in reply["warnings"][0]
+    assert "The last sync of" in ring.ask("series", metric="sleep_score", bucket="day")["notes"][0]
     assert [name for name, _ in ring.requests] == (["token"] if expired else []) + ["personal_info"]
     assert ring.values("sleep_score") == {str(MARCH): 80}
     assert ring.values("workout_minutes") == {str(MARCH): 20}
@@ -197,6 +198,14 @@ def test_a_night_marked_deleted_leaves_no_readings(ring):
     assert "data_range" not in result
     recovery = ring.ask("recovery", days=7)["contributors"]
     assert next(row["value"] for row in recovery if row["signal"] == "resting_heart_rate") is None
+
+
+def test_a_rest_beside_a_deleted_night_does_not_keep_its_readings(ring):
+    ring.records = {"sleep": [night("gone", MARCH, 8, 40), night("rest", MARCH, 1, 90, type="rest")]}
+    ring.sync()
+    ring.records = {"sleep": [night("gone", MARCH, 8, 40, type="deleted"), night("rest", MARCH, 1, 90, type="rest")]}
+    ring.sync(MARCH + DAY)
+    assert all(ring.values(metric) == {} for metric in (*NIGHT, "sleep_hours"))
 
 
 def test_a_rescored_night_replaces_the_one_marked_deleted(ring):
@@ -407,7 +416,7 @@ def test_another_account_on_a_vault_from_060(ring, samples):
     samples.commit()
     ring.person = "person-b"
     ring.records = {"daily_sleep": [score(MARCH, 11)]}
-    assert "different Oura account" in ring.sync()["error"]
+    assert "different Oura account" in ring.sync()["warnings"][0]
     assert ring.values("sleep_score") == {}
     ring.person = "person-a"
     assert ring.sync()["status"] == "succeeded"
@@ -424,5 +433,27 @@ def test_an_account_that_cannot_be_checked_is_not_synced(ring, failure):
     ring.records = {"daily_sleep": [score(MARCH, 11)]}
     reply = ring.sync(MARCH + DAY)
     assert reply["status"] == "failed"
-    assert "could not be checked" in reply["error"] and "later" in reply["error"]
+    assert "could not be checked" in reply["warnings"][0] and "later" in reply["warnings"][0]
     assert ring.values("sleep_score") == {str(MARCH): 80}
+    note, = ring.ask("series", metric="sleep_score", bucket="day")["notes"]
+    assert "The last sync of" in note and "failed" in note
+    ring.failing, ring.person = {}, "person-a"
+    assert ring.sync(MARCH + DAY)["status"] == "succeeded"
+    assert "notes" not in ring.ask("series", metric="sleep_score", bucket="day")
+
+
+def test_a_refused_client_secret_is_named(ring, monkeypatch):
+    monkeypatch.setenv("OURA_CLIENT_SECRET", "fixture-secret")
+    ring.sync()
+    ring.connect(expires_at=0)
+    ring.ctx.config.update(oura_client_id="app")
+    reply = ring.reply
+
+    def refuse(request, *, timeout=None):
+        if request.full_url.endswith("/token"):
+            raise HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}"))
+        return reply(request, timeout=timeout)
+
+    monkeypatch.setattr(oura_auth, "open_request", refuse)
+    result = ring.sync(MARCH + DAY)
+    assert result["status"] == "failed" and "Check the Oura app settings" in result["warnings"][0]
