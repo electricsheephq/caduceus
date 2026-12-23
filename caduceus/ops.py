@@ -781,7 +781,7 @@ def answer_notes(vault, samples, points, start, end, today) -> list[str]:
         if count:
             left_out[metric, unit] = left_out.get((metric, unit), 0) + count
     notes += [f"{count} {metric} reading{'s' if count > 1 else ''} left out: Caduceus cannot convert the unit "
-              f"{unit or '(none)'}." for (metric, unit), count in left_out.items()]
+              f"{(unit or '(none)')[:20]}." for (metric, unit), count in left_out.items()]
     for metric, names in apple.items():
         last = max(names.values())
         if last <= tomorrow and trends.METRICS[metric][2] != "mean" and any(
