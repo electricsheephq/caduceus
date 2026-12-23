@@ -503,6 +503,19 @@ def test_hiding_any_topic_of_an_entry_hides_it(load, find, vault, tmp_path, fake
     assert len(find(kinds=[kind])["results"]) == 1
 
 
+@pytest.mark.parametrize(("resource", "topic"), [
+    (_allergy(name="Latex", note=[{"text": "Hives during my C section"}]), "reproductive"),
+    (_procedure(name="Medication review", note=[{"text": "on sertraline"}]), "mental_health"),
+    (_procedure(name="Wound care", reasonCode=[_coded("Cesarean wound")]), "reproductive"),
+    (_procedure(code={"text": "Delivery", "coding": [{"code": "x1", "display": "Cesarean section"}]}), "reproductive")])
+def test_an_operation_or_drug_named_anywhere_counts(load, find, vault, tmp_path, fake_ctx, resource, topic):
+    load(resource, _allergy("ok", "Nickel"), _procedure("ok2", "Appendectomy"))
+    fake_ctx.config["hidden_categories"] = [topic]
+    listed = find(kinds=["allergy", "procedure"])
+    assert {r["title"] for r in listed["results"]} == {"Nickel", "Appendectomy"} and listed["withheld"] == 1
+    assert resource["code"]["text"] not in _page(vault, tmp_path, ops.policy_for(fake_ctx))
+
+
 @pytest.mark.parametrize("again", ["merged", "changed"])
 def test_topics_of_merged_and_replaced_records_are_kept(load, find, fake_ctx, vault, again):
     load(_procedure("p1", reasonCode=[_coded("Pregnancy")]))
@@ -626,6 +639,19 @@ def test_replay_respects_later_retraction_and_existing_rows(vault, load, monkeyp
     result = replay.replay(vault)
     assert result["status"] == "done" and result["added"] == {"condition": 0, "observation": 0, "report": 0}
     assert [tuple(r) for r in vault.execute("SELECT * FROM health_history")] == before and len(before) == 1
+
+
+def test_replay_keeps_the_topics_of_a_record_already_stored(vault, load, find, fake_ctx, monkeypatch, old_version):
+    with monkeypatch.context() as patch:
+        old_version(patch)
+        load(_procedure(reasonCode=[_coded("Bipolar disorder")]))
+    with db.write_txn(vault):
+        vault.execute("DELETE FROM settings WHERE key='clinical_replay'")
+        vault.execute("UPDATE import_run SET started_at='2020-01-01T00:00:00Z',finished_at='2020-01-01T00:00:01Z'")
+    load(_procedure("p2"))  # the same operation from another record, without the reason
+    assert replay.replay(vault)["status"] == "done" and len(_entries(vault, "procedure")) == 1
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    assert find(kinds=["procedure"])["withheld"] == 1
 
 
 def test_a_fresh_export_works_when_replay_is_blocked(vault, load, monkeypatch, old_version):

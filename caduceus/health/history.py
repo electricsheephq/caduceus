@@ -167,15 +167,29 @@ def _procedure_topics(text, concepts):
 
 def _topics(entry, resource, *, among=SENSITIVE):
     """Every sensitive topic in the entry or its record, including fields never displayed. One category is stored, but
-    an operation can touch several topics, and hiding any of them hides it."""
-    text, concepts = f"{title(entry)}\n{body(entry)}", _concepts(resource)
+    an entry can touch several topics (an operation or a drug named in a note, too), and hiding any of them hides it."""
+    texts, concepts = [title(entry), body(entry), *search._strings(resource)], _concepts(resource)
     found = {fhir._code_category(c.get("system"), str(c.get("code") or "").strip().upper())
              for concept in concepts for c in concept["coding"]}
     found.update((resource.get("_caduceus") or {}).get("topics", ()))  # from merged or replaced copies of the record
-    found.update(medication_topics(text) if entry["kind"] == "allergy" else _procedure_topics(text, concepts))
-    for words in (title(entry), body(entry), *search._strings(resource)):
+    text = "\n".join(texts)
+    found.update(medication_topics(text), _procedure_topics(text, concepts))
+    for words in texts:
         found |= sensitive_categories(words, among=among)
     return among & {Category(topic) for topic in found if topic is not None}
+
+
+def merge_topics(vault, other):
+    """Keep the topics of a record that a replay leaves out because the same entry is already stored."""
+    entry, document = entry_of(other), json.loads(other["raw_json"])
+    topics = _topics(entry, document)
+    for row in vault.execute("SELECT * FROM health_history WHERE source='fhir' AND kind=?", (other["kind"],)).fetchall() if topics else ():
+        kept = json.loads(row["raw_json"])
+        if row["dedupe_key"] == other["dedupe_key"] or (
+                fhir._resource_ids(kept) & fhir._resource_ids(document) and _same(row, entry)):
+            kept["_caduceus"]["topics"] = sorted(topics | set(kept["_caduceus"].get("topics", ())))
+            vault.execute("UPDATE health_history SET raw_json=? WHERE id=?",
+                          (json.dumps(kept, sort_keys=True, separators=(",", ":")), row["id"]))
 
 
 def _category(entry, concepts=()):
@@ -309,6 +323,7 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
     def count(name):
         counts[name] = counts.get(name, 0) + 1
 
+    resource = {name: value for name, value in resource.items() if name != "_caduceus"}  # our own notes, never a file's
     kind = KINDS[resource["resourceType"]]
     identity, entry = fhir._report_identity(resource, full_url), _parse(kind, resource)
     unique = identity is not None and identity != resource.get("id")
