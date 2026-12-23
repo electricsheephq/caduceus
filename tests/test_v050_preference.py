@@ -7,14 +7,21 @@ from caduceus.core.db import write_txn
 from caduceus.health import trends
 
 
-def _sample(samples, metric, provider, source, *, value=None, start="00:00:00"):
+def _sample(samples, metric, provider, source, *, value=None, start="00:00:00", day="2024-03-10"):
     kind = trends.type_id(metric)
     unit = trends.METRICS[metric][1]
     stage = "HKCategoryValueSleepAnalysisAsleepUnspecified" if metric == "sleep_hours" else None
     samples.execute(
         "INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,"
-        "value,value_text,dedupe_key) VALUES(1,?,?,?,?,?,'2024-03-10T08:00:00Z',0,'2024-03-10',?,?,?)",
-        (provider, kind, source, unit, f"2024-03-10T{start}Z", value, stage, f"{provider}/{metric}/{source}/{start}"))
+        "value,value_text,dedupe_key) VALUES(1,?,?,?,?,?,?,0,?,?,?,?)",
+        (provider, kind, source, unit, f"{day}T{start}Z", f"{day}T08:00:00Z", day, value, stage,
+         f"{provider}/{metric}/{source}/{day}/{start}"))
+
+
+def _next_apple_day(samples):
+    """The ranking decides every day but Apple's last one, so give Apple a later day."""
+    for metric, value in (("steps", 1), ("sleep_hours", None)):
+        _sample(samples, metric, "apple", "Apple", value=value, day="2024-03-11")
 
 
 def _point(samples, metric):
@@ -27,6 +34,7 @@ def test_provider_defaults_and_override_through_trend_refresh(samples, fake_ctx)
             _sample(samples, "steps", provider, provider, value=value)
         _sample(samples, "sleep_hours", "apple", "Apple", start="00:00:00")
         _sample(samples, "sleep_hours", "oura", "Synthetic future provider", start="01:00:00")
+        _next_apple_day(samples)
     trends.recompute_rollups(samples)
     assert _point(samples, "steps")["value"] == 4000
     assert _point(samples, "sleep_hours")["value"] == 7
@@ -43,7 +51,7 @@ def test_provider_defaults_and_override_through_trend_refresh(samples, fake_ctx)
     assert trends.rollups_stale(samples)
     canonical = json.dumps(preference, sort_keys=True, separators=(",", ":"))
     fingerprint = hashlib.sha256(canonical.encode()).hexdigest()[:12]
-    assert {r[0] for r in samples.execute("SELECT calc_version FROM daily_rollup")} == {f"trend/3+{fingerprint}"}
+    assert {r[0] for r in samples.execute("SELECT calc_version FROM daily_rollup")} == {f"trend/4+{fingerprint}"}
     assert trends.rebuild_rollups(samples, preference) is False
 
 
@@ -59,6 +67,7 @@ def test_unlisted_providers_rank_with_apple_and_keep_existing_source_rules(sampl
         _sample(samples, "sleep_hours", "apple", "Apple", start="02:00:00")
         _sample(samples, "sleep_hours", "other", "Other", start="01:00:00")
         _sample(samples, "sleep_hours", "hae", "HAE", start="00:00:00")
+        _next_apple_day(samples)
     trends.recompute_rollups(samples)
     assert (_point(samples, "steps")["value"], _point(samples, "steps")["sources"]) == (50, ["Same source"])
     assert (_point(samples, "weight")["value"], _point(samples, "weight")["sources"]) == (65, ["Apple", "Other"])

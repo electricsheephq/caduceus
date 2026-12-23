@@ -351,7 +351,8 @@ def test_hourly_then_daily_replaces(plugin, tmp_path):
 
 
 def test_apple_precedes_hae_for_quantity_means_sums_and_sleep(tmp_path, samples, vault):
-    src, _ = sources.store_source(vault, make_export(tmp_path / "apple.zip", days=1), "apple_health")
+    # Two days: on an export's last day the largest total wins, not the ranking (tests/test_daily_answers.py).
+    src, _ = sources.store_source(vault, make_export(tmp_path / "apple.zip", days=2), "apple_health")
     assert import_apple_health(samples, vault, src).status == "succeeded"
     data = payload(metric(qty=25000, day="2024-02-01"), metric(qty=9000, day="2024-02-02"),
                    metric("body_mass", 10, "kg", day="2024-02-01"),
@@ -371,7 +372,7 @@ def test_apple_only_rollups_byte_identical_to_pre_hae(tmp_path, vault, samples):
     after, new_warnings = trends._rollup_rows(samples)
     assert json.dumps([row[:-1] for row in before]).encode() == json.dumps([row[:-1] for row in after]).encode()
     assert old_warnings == new_warnings
-    assert trends.CALC_VERSION == "trend/3"
+    assert trends.CALC_VERSION == "trend/4"
 
 
 def test_old_samples_database_migration(tmp_path):
