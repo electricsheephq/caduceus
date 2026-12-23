@@ -483,6 +483,11 @@ def _grain(row):
     return 0 if local.minute or local.second else 1 if local.hour else 2
 
 
+def _on_the_hour(time, offset):
+    past = datetime.fromisoformat(time) + timedelta(minutes=offset) if time else None
+    return _utc(past - timedelta(minutes=offset + past.minute, seconds=past.second)) if past else time
+
+
 def _add(days, row):
     """Add one row to its day: first and last start, latest end, and per source the total and the last entry's figure."""
     day = days.setdefault(row[7], {"first": "~", "last": "", "end": "", "total": {}, "closing": {}})
@@ -512,11 +517,12 @@ def _plan_part_days(samples, files, state, warnings):
     """Decide what the first and last day of each type in a file may replace, before anything is written.
 
     A file can start or stop part-way through those two days, so it replaces only stored rows inside its own span. If
-    the stored data goes later than the file, or already has a larger total for the day, the file is the older of the
-    two and its overlapping entries are left out. The days in between are replaced whole, as before.
+    the stored data goes later than the file, or has a larger total where the file ends, the file is taken for the older
+    one and its overlapping entries are left out. The days in between are replaced whole, as before.
     Returns, per file, the time from which its entries for a (type, day) are left out."""
     whole = {(kind, day) for file in files for kind, item in file.items() for day in item["days"]
-             if min(item["days"]) < day < max(item["days"]) or item["grain"] == 2 and day != max(item["days"])}
+             if min(item["days"]) < day < max(item["days"]) or item["grain"] == 2 and day < max(
+                 max(other["days"]) for name, other in file.items() if name != _SLEEP)}  # a day's total the file went past
     part_days, stops, kept = state.setdefault("part_days", {}), [{} for _ in files], set()
     edges = [(file, stop, kind, item, day) for file, stop in zip(files, stops) for kind, item in file.items()
              for day in {min(item["days"]), max(item["days"])} if (kind, day) not in whole]
@@ -548,15 +554,17 @@ def _plan_part_days(samples, files, state, warnings):
             if day not in days:
                 continue
             theirs = [row for row in near if row[0] == source_id and row[7] == day]
-            begin, end = _span([days], day)
+            (begin, end), start = _span([days], day), first
+            if (item["grain"] > 0) != all(map(_grain, theirs)):  # an hour's total counts the readings after its time
+                begin, start = _on_the_hour(begin, theirs[0][6]), _on_the_hour(first, theirs[0][6])
             if item["grain"] == 2 or all(_grain(row) == 2 for row in near if row[0] == source_id):
                 begin, inside = "", theirs  # one side is a total for the whole day
                 newer = _most(stored[day]["total"]) > _most(mine["total"]) if kind in _TOTALS else end == "~"
-            elif end < first or begin > last:
+            elif end < start or begin > last:
                 continue  # separate pieces of the day add up
             else:
-                inside = [row for row in theirs if first <= row[4] <= last]
-                newer = end > last or kind in _TOTALS and end == mine["last"] and last != "~" and (
+                inside = [row for row in theirs if start <= row[4] <= last]
+                newer = end > last or kind in _TOTALS and end == mine["last"] == last and (
                     _most(days[day]["closing"]) > _most(mine["closing"]))
             if newer:
                 stop[kind, day] = min(begin, stop.get((kind, day), begin))
@@ -565,8 +573,9 @@ def _plan_part_days(samples, files, state, warnings):
                 gone.update(row[10] for row in inside)
     for kind in sorted({kind for kind, _ in kept}):
         days = sorted(day for name, day in kept if name == kind)
-        warnings.append(f"{kind.rsplit('Identifier', 1)[-1]}: kept newer stored data instead of this file's part of "
-                        f"{len(days)} day(s), {days[0]} to {days[-1]}")
+        warnings.append(f"{kind.rsplit('Identifier', 1)[-1]}: kept the stored data for {len(days)} day(s), {days[0]} to "
+                        f"{days[-1]}, because it goes later or adds up to more than this file. If this file is the newer "
+                        "one, export up to today and import that.")
     return stops
 
 

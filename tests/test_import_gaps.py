@@ -185,6 +185,8 @@ def test_sleep_stages_keep_the_noon_rule(samples, vault, tmp_path):
     assert _series(samples, "sleep_hours") == {D: 7, _day(0): 1}
 
 
+KEPT = ("StepCount: kept the stored data for 1 day(s), {0} to {0}, because it goes later or adds up to more than this "
+        "file. If this file is the newer one, export up to today and import that.")
 FULL_DAY = [_entry(f"{hour:02}:00", 100) for hour in range(8, 21)]  # 1300 steps, hour by hour until 20:00
 
 
@@ -255,7 +257,7 @@ def test_older_file_never_replaces_the_newer_last_day(samples, vault, tmp_path, 
     result = _import(samples, vault, tmp_path, _file(*complete, *older))
     assert _series(samples, "steps") == expected
     assert _gone(before, samples) == []
-    assert result.warnings == [f"StepCount: kept newer stored data instead of this file's part of 1 day(s), {D} to {D}"]
+    assert result.warnings == [KEPT.format(D)]
 
 
 @pytest.mark.parametrize("newer, older", [([_entry("00:00", 9000)], [_entry("00:00", 3000)]),
@@ -295,7 +297,7 @@ def test_older_summary_of_a_night_still_going_on_is_left_out(samples, vault, tmp
     before = _stored(samples)
     result = _import(samples, vault, tmp_path, nights(_night("07:00", 7.5, _day(2)), _night("03:00", 4)))
     assert _series(samples, "sleep_hours") == {_day(2): 7.5, D: 8} and before.keys() == _stored(samples).keys()
-    assert len(result.warnings) == 1 and result.warnings[0].startswith("SleepAnalysis: kept newer stored data")
+    assert len(result.warnings) == 1 and result.warnings[0].startswith("SleepAnalysis: kept the stored data")
     # A correction that ends at the same time still replaces the night.
     _import(samples, vault, tmp_path, nights(_night("07:00", 6)))
     assert _series(samples, "sleep_hours") == {_day(2): 7.5, D: 6}
@@ -450,3 +452,31 @@ def test_nights_corrected_after_an_empty_sync_are_all_taken_over(samples, vault)
     _hae_sync(samples, vault, steps={}, today=TODAY + timedelta(days=1))
     _hae_sync(samples, vault, sleep=[_bucket(entry["start"][:10], 6) for entry in buckets], today=TODAY + timedelta(days=2))
     assert {day for day, hours in _series(samples, "sleep_hours").items() if hours != 6} == {_day(back) for back in range(4, 31)}
+
+
+HOURLY = [_entry("08:00", 900), _entry("12:00", 500), _entry("18:00", 600)]
+MINUTES = [_entry("08:20", 400), _entry("08:40", 500), _entry("12:10", 500), _entry("18:05", 600)]
+
+
+@pytest.mark.parametrize("offset", ["+0100", "+0530"])
+@pytest.mark.parametrize("stored,file", [(HOURLY, MINUTES), (MINUTES, HOURLY)])
+def test_an_hour_total_and_the_readings_in_that_hour_count_once(samples, vault, tmp_path, stored, file, offset):
+    for entries in (stored, file):
+        _import(samples, vault, tmp_path, _file(*({**entry, "date": entry["date"].replace("+0100", offset)} for entry in entries)))
+    assert _series(samples, "steps") == {D: 2000}
+
+
+def _protein(day, at, qty, *steps):
+    return {"data": {"metrics": [
+        {"name": "protein", "units": "g", "data": [_entry(at, qty, day)]},
+        {"name": "step_count", "units": "count", "data": list(steps)}]}}
+
+
+@pytest.mark.parametrize("day,at,first,second", [
+    (D, "13:00", [_entry("09:00", 500), _entry("14:00", 500)], [_entry("09:00", 500), _entry("18:00", 500)]),
+    (D, "00:00", [_entry("00:00", 5000)], [_entry("00:00", 6000), _entry("00:00", 500, _day(0))]),
+])
+def test_a_corrected_entry_counts_when_the_file_goes_on_after_it(samples, vault, tmp_path, day, at, first, second):
+    _import(samples, vault, tmp_path, _protein(day, at, 300, *first))
+    assert not _import(samples, vault, tmp_path, _protein(day, at, 30, *second)).warnings
+    assert _series(samples, "protein") == {D: 30}
