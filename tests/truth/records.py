@@ -606,6 +606,8 @@ class Checker:
             self.found[rule] = Violation(SURFACE, self.seed, kind, rule, str(detail)[:900], list(self.person.faults), realism)
 
     def report(self, place, symptom, tag, detail, kind="SILENT_WRONG"):
+        if (place, symptom, tag) == ("labs", "wrong", "retracted") and self.person.has("rewrapped-import"):
+            tag = "retracted-then-old-copy"  # the older file came again after the withdrawal
         rule = RULES.get((place, symptom, tag)) or RULES.get((place, symptom, None))
         if rule:
             self.add(rule[0], rule[1], (DOCUMENTED if tag in ("rotating-urn", "retracted-then-old-copy") else "") + str(detail), rule[2])
@@ -982,7 +984,12 @@ class Checker:
         shown = set()
         for day, value, *_ in rows:
             text, _, unit = value.partition(" ")
-            sign, number = (text[0], text[1:]) if text[:1] in "<>" else ("", text)
+            if not text:
+                blank = next((c for c in copies if c.when[:10] == day and c.num is not None and c.tag == "value-integer"), None)
+                self.report("labs" if blank else "brief", "missing" if blank else "blank", blank.tag if blank else None,
+                            f"brief prints {label} {day} with an empty result")
+                continue
+            sign, number = (text[0], text[1:]) if text[:1] in ("<", ">") else ("", text)
             try:
                 number = float(number.replace(",", ""))
             except ValueError:
