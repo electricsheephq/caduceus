@@ -1,5 +1,6 @@
 """Extension transaction lifetime and job admission on synthetic samples."""
 from contextlib import closing, contextmanager
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -187,11 +188,12 @@ def test_a1_erase_refused_until_extension_finishes(data_dir, fake_ctx, provider)
 
 
 def test_ax4_stale_rollup_waits_for_extension_job(samples, fake_ctx, provider):
-    for source, value in (("apple", 1000), ("oura", 1200)):
+    later = MARCH + timedelta(days=1)  # the ranking decides every day but Apple's last one
+    for source, value, day in (("apple", 1000, MARCH), ("oura", 1200, MARCH), ("apple", 1, later)):
         samples.execute(
             "INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
             "local_day,value,dedupe_key) VALUES (1,?,?,?,'count',?,?,0,?,?,?)",
-            (source, trends.type_id("steps"), source, str(MARCH), str(MARCH), str(MARCH), value, source),
+            (source, trends.type_id("steps"), source, str(day), str(day), str(day), value, f"{source}/{day}"),
         )
     trends.recompute_rollups(samples)
     release = _hold_pass(provider)

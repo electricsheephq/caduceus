@@ -418,8 +418,9 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
 
 def _comparable(value, version):
     if isinstance(value, dict):
+        # source_policy and notes are text about the answer, not the answer: every number, day and unit is compared.
         return {key: "current" if key == "calc_version" and item == version else _comparable(item, version)
-                for key, item in value.items()}
+                for key, item in value.items() if key not in ("source_policy", "notes")}
     return [_comparable(item, version) for item in value] if isinstance(value, list) else value
 
 

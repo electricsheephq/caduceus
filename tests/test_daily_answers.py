@@ -4,7 +4,10 @@ from datetime import date
 import pytest
 
 from caduceus import ops
+from caduceus.brief import write_brief
+from caduceus.core import sources
 from caduceus.core.db import write_txn
+from caduceus.core.policy import Policy
 from caduceus.health import trends
 
 LAST = "2026-03-10"  # the day the invented Apple export was made
@@ -95,3 +98,141 @@ def test_the_first_open_rebuilds_older_rollups_once(samples, fake_ctx):
         samples.execute("PRAGMA user_version = 3")
     assert series(fake_ctx, "body_fat")["points"][0]["value"] == pytest.approx(22.1)
     assert not trends.rollups_stale(samples)
+
+
+# ---- what the answer says about itself: source_policy and notes
+
+TODAY = date(2026, 3, 10)
+
+
+@pytest.fixture
+def today(monkeypatch):
+    class Day(date):
+        @classmethod
+        def today(cls):
+            return TODAY
+
+    monkeypatch.setattr(ops, "date", Day)
+    monkeypatch.setattr(trends, "date", Day)
+    return TODAY
+
+
+def sync_run(vault, status="succeeded", *, device="d1", counts=None, day="2026-03-09"):
+    """A finished EVA01 sync, and its source id."""
+    src = sources.virtual_source(vault, "eva01_sync", device, f"EVA01 ({device})" if device else "EVA01")
+    run = sources.begin_run(vault, src, "eva01_sync", "1")
+    sources.finish_import(vault, run.id, counts=counts or {}, status=status)
+    with write_txn(vault):
+        vault.execute("UPDATE import_run SET finished_at=? WHERE id=?", (day + "T10:00:00Z", run.id))
+    return src.id
+
+
+def rolled(samples):
+    trends.recompute_rollups(samples)
+
+
+@pytest.mark.parametrize(("metric", "words"), [
+    ("weight", "average"), ("steps", "largest device total"), ("sleep_hours", "longest night")])
+def test_source_policy_names_the_ranking(metric, words):
+    policy = trends._metadata(metric, [])["source_policy"]
+    assert policy.startswith("highest-ranked source with data each day") and words in policy
+    assert ("last day of Apple Health data" in policy) == (metric != "weight")
+
+
+def test_a_finished_well_understood_answer_has_no_notes(samples, vault, fake_ctx, today):
+    add(samples, "steps", "eva01", 5000, day=BEFORE, source_id=sync_run(vault))
+    rolled(samples)
+    assert "notes" not in series(fake_ctx, "steps")
+
+
+def test_unknown_units_are_counted_and_named(samples, fake_ctx, today):
+    for n in range(3):
+        add(samples, "weight", "apple", 2000 + n, day=BEFORE, unit="oz")
+    add(samples, "weight", "apple", 70, day=BEFORE, unit="stone-ish")
+    rolled(samples)
+    result = series(fake_ctx, "weight")
+    assert result["points"] == []
+    assert result["notes"] == ["3 weight readings left out: Caduceus cannot convert the unit oz.",
+                               "1 weight reading left out: Caduceus cannot convert the unit stone-ish."]
+    assert "notes" not in series(fake_ctx, "weight", start=LAST)  # nothing was left out of that window
+    assert "3 weight" in ops.trend_tool(fake_ctx, {"op": "compare", "metric": "weight", "pivot": BEFORE})["notes"][0]
+
+
+def test_sleep_needs_no_unit(samples, fake_ctx, today):
+    add(samples, "sleep_hours", "apple", 1, day=BEFORE, unit="none", hours=("00:00", "07:00"))
+    rolled(samples)
+    result = series(fake_ctx, "sleep_hours")
+    assert result["points"][0]["value"] == 7 and "notes" not in result
+
+
+def test_today_is_named_as_unfinished(samples, fake_ctx, today):
+    for day in ("2026-03-08", BEFORE, LAST):
+        add(samples, "steps", "hae", 5000, day=day)
+    rolled(samples)
+    said = [f"{LAST} is not over: its values are unfinished and can still change."]
+    assert series(fake_ctx, "steps")["notes"] == said
+    assert ops.trend_tool(fake_ctx, {"op": "compare", "metric": "steps", "pivot": BEFORE})["notes"] == said
+    assert ops.trend_tool(fake_ctx, {"op": "check"})["notes"] == said
+    assert "notes" not in series(fake_ctx, "steps", end=BEFORE)
+
+
+def test_days_after_today_are_named(samples, fake_ctx, today):
+    add(samples, "weight", "apple", 75, day="2036-01-01")
+    add(samples, "weight", "apple", 75, day="2036-01-02")
+    add(samples, "sleep_hours", "apple", None, day=LAST, hours=("13:00", "14:00"))  # a nap: tomorrow's night
+    rolled(samples)
+    assert series(fake_ctx, "weight")["notes"] == [
+        "2 days are dated after today, from 2036-01-01: the date in the source is probably wrong."]
+    assert series(fake_ctx, "sleep_hours")["notes"] == [
+        f"{AFTER} is not over: its values are unfinished and can still change."]
+
+
+@pytest.mark.parametrize(("status", "counts", "said"), [
+    ("failed", {"since": "2026-03-07"}, "failed: days from 2026-03-07 may be missing or out of date."),
+    ("interrupted", {}, "did not finish: days may be missing or out of date."),
+    ("succeeded", {"since": "2026-03-07", "windows_empty": 1},
+     "could not read everything: days from 2026-03-07 may be missing or out of date."),
+    ("succeeded", {"since": "2026-03-07", "skip_reasons": {"metrics": {"date": 2}}},
+     "could not read everything: days from 2026-03-07 may be missing or out of date."),
+    ("succeeded", {"since": "2026-03-07", "skip_reasons": {"workouts": {"date": 2}}}, None)])
+def test_the_last_sync_of_a_used_source(samples, vault, fake_ctx, today, status, counts, said):
+    sync_run(vault)
+    add(samples, "steps", "eva01", 5000, day="2026-03-01", source_id=sync_run(vault, status, counts=counts))
+    rolled(samples)
+    expected = [f"The last sync of EVA01 (d1) (2026-03-09) {said}"] if said else None
+    assert series(fake_ctx, "steps").get("notes") == expected
+    # An empty recent window is where a failed sync matters most; a window it did not cover is unaffected.
+    assert series(fake_ctx, "steps", start="2026-03-05").get("notes") == expected
+    if "since" in counts:
+        assert "notes" not in series(fake_ctx, "steps", end="2026-03-06")
+    sync_run(vault)
+    assert "notes" not in series(fake_ctx, "steps")
+
+
+def test_a_sync_that_failed_before_it_knew_its_device(samples, vault, fake_ctx, today):
+    add(samples, "steps", "eva01", 5000, day=BEFORE, source_id=sync_run(vault))
+    add(samples, "weight", "apple", 70, day=BEFORE, source_id=999)
+    sync_run(vault, "failed", device="")
+    rolled(samples)
+    assert series(fake_ctx, "steps")["notes"] == [
+        "The last sync of EVA01 (2026-03-09) failed: days may be missing or out of date."]
+    assert "notes" not in series(fake_ctx, "weight")  # Apple Health alone answered
+
+
+def test_an_oura_only_metric_names_a_failed_oura_sync(vault, today):
+    src = sources.virtual_source(vault, "oura_sync", "oura", "Oura Ring (Oura API)")
+    run = sources.begin_run(vault, src, "oura_sync", "1")
+    sources.finish_import(vault, run.id, counts={"windows_failed": 1}, status="failed")
+    notes = ops.answer_notes(vault, None, {"sleep_efficiency": []}, None, None, TODAY)
+    assert len(notes) == 1 and notes[0].startswith("The last sync of Oura Ring (Oura API)")
+
+
+def test_the_brief_names_the_sources_it_used(samples, vault, tmp_path):
+    add(samples, "steps", "oura", 5000, day=BEFORE, source="Oura")
+    add(samples, "steps", "oura", 100, day=LAST, source="Oura")
+    add(samples, "weight", "hae", 2000, day=BEFORE, unit="oz")
+    rolled(samples)
+    page = write_brief(vault, samples, tmp_path, policy=Policy(), today=TODAY).read_text(encoding="utf-8")
+    assert "Source: Oura (highest-ranked source" in page and "Apple Health trends" not in page
+    assert "Trends from Apple Health" not in page and "Source: Apple" not in page
+    assert f"{LAST} is not over" in page and "1 weight reading left out" in page and "unit oz" in page

@@ -314,8 +314,10 @@ def _metadata(metric, points, start=None, end=None):
         return oura_metrics.metadata(metric, points, start, end)
     if metric not in METRICS:
         raise ValueError("unknown metric: " + str(metric))
-    policy = ("all sources averaged" if METRICS[metric][2] == "mean"
-              else "single source with largest daily total")
+    policy = "highest-ranked source with data each day, then " + (
+        "the average of its readings" if METRICS[metric][2] == "mean" else
+        ("its longest night" if metric == "sleep_hours" else "its largest device total")
+        + "; on the last day of Apple Health data, the largest of all sources")
     return {"metric": metric, "unit": METRICS[metric][1], "source_policy": policy,
             "coverage": coverage([p["day"] for p in points], start, end), "calc_version": CALC_VERSION}
 
@@ -340,6 +342,22 @@ def _points(samples, metric, start=None, end=None):
     rows = samples.execute(sql + " ORDER BY day", args)
     return [{"day": r["day"], "value": r["value"], "n": r["n"],
              "sources": json.loads(r["source_name"])} for r in rows]
+
+
+def stored_readings(samples, metrics, start=None, end=None) -> list[tuple]:
+    """(metric, source_id, source_name, unit, left_out) for each metric's stored readings, in one scan. ``left_out``
+    counts those from *start* to *end* whose unit has no conversion. A night needs no unit."""
+    kinds = {type_id(metric): metric for metric in metrics}
+    if not kinds:
+        return []
+    cases = " ".join(f"WHEN '{kind}' THEN {_converted(metric)}" for kind, metric in kinds.items()
+                     if metric != "sleep_hours")
+    rows = samples.execute(
+        f"SELECT type,source_id,source_name,unit,SUM(local_day BETWEEN ? AND ? AND value IS NOT NULL "
+        f"AND type<>'{type_id('sleep_hours')}' AND CASE type {cases or 'WHEN 0 THEN 0'} END IS NULL) FROM sample "
+        f"WHERE type IN ({','.join('?' * len(kinds))}) GROUP BY 1,2,3,4",
+        (str(start or date.min), str(end or date.max), *kinds))
+    return [(kinds[row[0]], *tuple(row)[1:]) for row in rows]
 
 
 def metrics(samples) -> list[dict]:

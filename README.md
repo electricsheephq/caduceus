@@ -242,8 +242,9 @@ The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit w
 Health Auto Export otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three.
 Sync EVA01 Connect with `source=eva01` and phone apps with `source=phone`, in the conversation they're linked to. For
 each trend metric and day, the default order is Apple Health export, Conduit, EVA01 Connect, phone apps, Health Auto
-Export, then Oura. Sleep hours prefer Oura first. To change a metric's order, add a `source_preference` entry such as
-`steps:conduit,apple,hae,oura`.
+Export, then Oura. Sleep hours prefer Oura first. An Apple Health export stops part-way through its last day, so on that
+day steps, energy, protein and sleep take the largest total of any source. To change a metric's order, add a
+`source_preference` entry such as `steps:conduit,apple,hae,oura`.
 
 ## Tools
 
