@@ -142,3 +142,44 @@ def test_empty_first_phone_app_sync_fails_and_its_days_are_read_next_time(sample
     today[0] += timedelta(days=5)
     assert sync([{"date": _day(80), "metrics": {"steps": 7}}]).status == "succeeded"
     assert _series(samples, "steps") == {_day(80): 7}
+
+
+# ---------------------------------------------------------------- Health Auto Export files
+
+def _entry(at, qty, day=D, source="Watch"):
+    return {"date": f"{day} {at}:00 +0100", "qty": qty, "source": source}
+
+
+def _night(end, hours, day=D, source="Watch"):
+    return {"date": f"{day} 00:00:00 +0100", "sleepEnd": f"{day} {end}:00 +0100", "totalSleep": hours, "source": source}
+
+
+def _file(*entries, name="step_count", units="count"):
+    return {"data": {"metrics": [{"name": name, "units": units, "data": list(entries)}]}}
+
+
+def _import(samples, vault, tmp_path, *members, status="succeeded"):
+    """Import one JSON file, or a zip when several members are given."""
+    path = tmp_path / f"export-{len(list(tmp_path.iterdir()))}"
+    if len(members) == 1:
+        path.write_text(json.dumps(members[0]))
+    else:
+        with zipfile.ZipFile(path, "w") as archive:
+            for number, member in enumerate(members):
+                archive.writestr(f"{number}.json", json.dumps(member))
+    result = hae.import_hae(samples, vault, sources.store_source(vault, path, "hae")[0])
+    assert result.status == status, result
+    return result
+
+
+@pytest.mark.parametrize("end, hours", [("07:00", 8), ("13:00", 8), ("14:25", 1.4), ("10:00", 23)])
+def test_night_summary_is_kept_whole_on_the_day_it_ends(samples, vault, tmp_path, end, hours):
+    _import(samples, vault, tmp_path, _file(_night(end, hours), name="sleep_analysis"))
+    assert _series(samples, "sleep_hours") == {D: pytest.approx(min(hours, 20))}  # the documented 20 h clip
+
+
+def test_sleep_stages_keep_the_noon_rule(samples, vault, tmp_path):
+    _import(samples, vault, tmp_path, _file(
+        {"date": f"{D} 05:00:00 +0100", "start": f"{D} 05:00:00 +0100", "end": f"{D} 13:00:00 +0100", "value": "Core",
+         "source": "Watch"}, name="sleep_analysis"))
+    assert _series(samples, "sleep_hours") == {D: 7, _day(0): 1}

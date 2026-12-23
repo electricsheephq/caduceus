@@ -220,6 +220,9 @@ def _metric_rows(name, metric, entry, source_id):
             sleep_end = entry.get("sleepEnd") or entry.get("inBedEnd")
             if sleep_end:
                 end = _date(sleep_end)
+                noon = end.replace(hour=12, minute=0, second=0, microsecond=0)
+                if end > noon or end - timedelta(hours=hours) < noon - timedelta(days=1):
+                    end = noon  # rollups cut nights at noon: keep the total whole on the day it ends, as syncs do
                 start = end - timedelta(hours=hours)
             else:
                 start = _sleep_bucket_start(entry, hours)

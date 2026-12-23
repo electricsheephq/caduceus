@@ -221,7 +221,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   must be finite, nonnegative numbers, and the chosen sleep total must not exceed 24 hours. A valid zero-sleep
   summary counts as parsed but returns no rows, stores nothing and does not clear stored nights; both ingestion
   and the file pre-scan accept that empty row list. Export summaries keep `sleepEnd`/`inBedEnd` as the end and
-  subtract the hours. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
+  subtract the hours; one that would cross a noon ends at noon of the local day its end falls on instead, so the total
+  stays whole under that day. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
   bucket's `end`: the interval ends at noon of the bucket start's day in its offset and starts `hours` earlier,
   so even a night over 12 hours stays in that day's noon-to-noon night.
 - **`import_hae`:** imports a stored JSON file or safe JSON zip members. Before ingesting, scans valid sleep entries
