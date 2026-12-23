@@ -21,6 +21,8 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
   its own row. "Before and after" starts on the first day of the course, whatever the strength, and lists the other
   starts. A recorded stop, or more than 400 days after a completed prescription, begins a new course.
 - **Medicine labels** under the brief's charts no longer overlap.
+- **A brief for one specialty** now names the tests that are on file without a standard code. Before, an endocrinology
+  brief could leave out the only HbA1c without saying so.
 - **Allergies and operations** are read from FHIR records and Apple Health clinical records, and your agent can record
   what you tell it. The brief shows both near the top, and shows when an allergy has the same name as a current
   medication. Files you imported earlier need one `caduceus_capture op=replay`; your agent offers it.
