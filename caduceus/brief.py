@@ -244,11 +244,19 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             if fhir.observation_visible(policy, row):
                 selected[query] = row["name"]
         labs = sorted(selected.items(), key=lambda item: item[1])
-    for lab, label in labs:
+    labs, counted = list(labs), set()
+    while labs:
+        lab, label = labs.pop(0)
         series, _err = _try(lab_series, vault, lab, policy)
         if not series:
             continue
-        withheld += series.get("withheld", 0)
+        withheld += series.get("withheld", 0) if lab not in counted else 0
+        if series.get("matches"):  # several tests share the word: each gets its own panel under its own name
+            labs[:0] = [(test["query"], test["name"]) for test in series["matches"]]
+            counted.update(test["query"] for test in series["matches"])  # their hidden rows are in this reply's count
+            continue
+        if series.get("asked"):
+            label = series["name"]
         points = [p for p in series.get("points") or []
                   if p.get("value") is not None or lab_codes is not None]
         if lab_codes is not None:
@@ -257,7 +265,11 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
                         and point not in points):
                     points.append(point)
             points.sort(key=lambda p: p["date"])
+        others = "; ".join(test["name"] for test in series.get("other_tests") or [])
+        others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         if not points:
+            if others:
+                blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{others}</div>")
             continue
         unit = series.get("unit") if isinstance(series.get("unit"), str) else ""
         chart = ""
@@ -269,7 +281,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
-                      f"<th>Reference range</th><th>Flag</th></tr>{rows}</table></div>")
+                      f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{others}</div>")
     if not blocks:
         return "", withheld
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
