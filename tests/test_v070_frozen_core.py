@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 W = {
     'caduceus/health/oura.py': '3fecabd070ab2a26090460e933555c4c35f77e6c517f2b34a4ad8f6eb0e3ffcd',
     # Changed after 0.10.0 so imports and syncs keep late, unreadable and part-day data (tests/test_import_gaps.py).
-    'caduceus/health/hae.py': '1a9f55b755bd319993e76db6c58d151c660ed3d46f6d360575a72dfa4169cd8f',
+    'caduceus/health/hae.py': '753b6bec61074d3c948e9356326134a75ec0c4f4a22d33ef7e6a5b3111eae4fd',
     'caduceus/core/sources.py': '3aeb088bc9a477821d7a0b695c47677b8241b237ac1ab2b89cc7aa4017805062',
     'caduceus/core/jobs.py': '63f52e0e327ad05ff97b5d9214adcfebc5254e7d66b8f755dbabadf602f96ef4',
     'caduceus/core/contracts.py': '8a578e498908e06540f9e003acfe039e6b0b4debeb8284d4b009f3bf1218414c',

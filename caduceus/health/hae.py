@@ -496,9 +496,9 @@ def _total(rows):
     return round(max(totals.values(), default=0), 3)
 
 
-def _span(rows, day, days):
-    """From when to when these rows cover *day*: all of it on the sides where their source goes on."""
-    starts = [row[4] for row in rows]
+def _span(rows, day):
+    """From when to when these rows cover *day*: all of it on a side where they go on."""
+    starts, days = [row[4] for row in rows], [row[7] for row in rows]
     return "" if min(days) < day else min(starts), "~" if max(days) > day else max(starts)
 
 
@@ -512,17 +512,16 @@ def _plan_part_days(samples, files, state, warnings):
     whole = {(kind, day) for file in files for kind, item in file.items() for day in item["days"]
              if day not in item["edges"] or item["daily"] and day != max(item["days"])}
     part_days, stops, kept = state.setdefault("part_days", {}), [{} for _ in files], set()
-    edges = [(stop, kind, item, day, rows) for file, stop in zip(files, stops) for kind, item in file.items()
+    edges = [(file, stop, kind, item, day, rows) for file, stop in zip(files, stops) for kind, item in file.items()
              for day, rows in item["edges"].items() if (kind, day) not in whole]
     with write_txn(samples):  # before the first import there is no index, and every lookup would scan the whole table
         samples.execute("CREATE INDEX IF NOT EXISTS sample_hae_type_day ON sample(provider,type,local_day)")
-    for stop, kind, item, day, rows in edges:
-        around = date.fromisoformat(day)
+    for file, stop, kind, item, day, rows in edges:
         # The fields of _sample in order, with the row id in place of the key.
         near = [tuple(row) for row in samples.execute(
             "SELECT source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,value,value_text,id "
-            "FROM sample WHERE provider='hae' AND type=? AND local_day BETWEEN ? AND ?",
-            (kind, str(around - timedelta(days=1)), str(around + timedelta(days=1))))]
+            "FROM sample WHERE provider='hae' AND type=? AND local_day BETWEEN date(?,'-1 day') AND date(?,'+1 day')",
+            (kind, day, day))]
         today = [row for row in near if row[7] == day and row[9] not in (SLEEP["In Bed"], SLEEP["Awake"])]
         if kind == _SLEEP:  # edge nights of stages only ever add; a last night's summary would replace
             if (today and day == max(item["days"]) and {row[2] for row in rows} <= state["sleep_summaries"].get(day, set())
@@ -531,20 +530,22 @@ def _plan_part_days(samples, files, state, warnings):
                 kept.add((kind, day))
             continue
         gone = part_days.setdefault((kind, day), set())
-        first, last = _span(rows, day, item["days"])
+        # Entries of any type given reading by reading show what the file covers; its last one of this type may be partial.
+        covered = [row for name, other in file.items() if name != _SLEEP and not other["daily"]
+                   for edge in other["edges"].values() for row in edge]
+        (first, last), newest = _span(covered or rows, day), max(row[4] for row in rows)
         for source_id in {row[0] for row in today}:
             source = [row for row in near if row[0] == source_id]
-            theirs, days = [row for row in source if row[7] == day], {row[7] for row in source}
-            begin, end = _span(theirs, day, days)
+            theirs, (begin, end) = [row for row in source if row[7] == day], _span(source, day)
             if item["daily"] or all(map(_at_midnight, source)):  # one side is a total for the whole day
                 begin, inside = "", theirs
-                newer = _total(today) > _total(rows) if kind in _TOTALS else max(days) > day
+                newer = _total(today) > _total(rows) if kind in _TOTALS else end == "~"
             elif end < first or begin > last:
                 continue  # separate pieces of the day add up
             else:
                 inside = [row for row in theirs if first <= row[4] <= last]
-                newer = end > last or kind in _TOTALS and end == last and (
-                    _total([row for row in theirs if row[4] == last]) > _total([row for row in rows if row[4] == last]))
+                newer = end > last or kind in _TOTALS and end == newest and last != "~" and (
+                    _total([row for row in theirs if row[4] == end]) > _total([row for row in rows if row[4] == end]))
             if newer:
                 stop[kind, day] = min(begin, stop.get((kind, day), begin))
                 kept.add((kind, day))

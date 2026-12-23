@@ -158,9 +158,8 @@ the server answers with an error, Caduceus reports a fixed message and never pas
 The sync asks for whole days in the phone's own time zone. If no entry of one kind (health metrics, sleep or
 workouts) can be read, the sync fails, says which kind, and the next one reads those days again.
 If a file holds a night's sleep summary and that night's stages from the same source, the summary is used, so the
-night counts once. A file can start or stop part-way through a day, so on its first and last day it replaces only the time
-it covers: a morning export and an evening export add up. An older file never replaces data that goes later in the
-day; the import then says which days it kept.
+night counts once. On its first and last day a file replaces only the time it covers, so a morning and an evening export
+add up. An older file never replaces data that goes later in the day; the import then says which days it kept.
 
 ### Conduit
 

@@ -234,7 +234,7 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   lists only the affected night dates, never source names. `run_state["sleep_summaries"]` maps nights to summary
   source sets for this file-only selection. Does not set `sleep_clear_from`.
   Non-JSON members are skipped unopened. `_plan_part_days` decides before any write what a file's first and last day may
-  replace: stored HAE rows of that type between its first and last entry (`run_state["part_days"]`: row ids). Days in
+  replace: stored HAE rows of that type inside the span of its reading-by-reading entries (`run_state["part_days"]`). Days in
   between, and finished days given as one total, are replaced whole. Stored data that goes later, or has the larger total
   when either side is one total for the day (for an average: when its source also has the next day), is newer: it stays,
   the file's overlapping entries are left out (`run_state["stops"]`) and a warning names the type and days. The same goes

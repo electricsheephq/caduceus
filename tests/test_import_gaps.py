@@ -212,6 +212,23 @@ def test_a_file_replaces_only_its_own_span_of_its_edge_days(samples, vault, tmp_
     assert result.counts["samples_replaced"] == 8 and result.warnings == []
 
 
+def _two(weights, pulse):
+    data = _file(*weights, name="weight_body_mass", units="kg")
+    data["data"]["metrics"] += _file(*pulse, name="heart_rate", units="bpm")["data"]["metrics"]
+    return data
+
+
+def test_a_reading_deleted_on_the_phone_goes_when_the_file_covers_its_time(samples, vault, tmp_path):
+    _import(samples, vault, tmp_path, _two([_entry("07:10", 7.5), _entry("21:30", 7.6)], [_entry("03:30", 50)]))
+    before = _stored(samples)
+    # The first typo falls inside the new file, whose pulse starts at 03:30; the second is later than all of it.
+    result = _import(samples, vault, tmp_path, _two([_entry("14:57", 78)], [_entry("03:30", 50), _entry("20:00", 60)]))
+    assert _gone(before, samples) == [] and len(result.warnings) == 1  # stored weight goes later: told, not replaced
+    result = _import(samples, vault, tmp_path, _two([_entry("14:57", 78)], [_entry("03:30", 50), _entry("22:00", 60)]))
+    assert _gone(before, samples) == [("hae", WEIGHT, D, 7.5), ("hae", WEIGHT, D, 7.6)] and result.warnings == []
+    assert _series(samples, "weight") == {D: 78}
+
+
 def test_the_same_piece_again_changes_nothing(samples, vault, tmp_path):
     _import(samples, vault, tmp_path, _file(_entry("08:00", 3000)))
     evening = _file(_entry("18:00", 6000), _entry("19:00", 10))
