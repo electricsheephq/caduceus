@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import threading
 import zipfile
+from contextlib import suppress
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -14,13 +16,14 @@ from ..core import sources
 from ..core.contracts import ImportResult
 from ..core.db import write_txn
 from . import fhir
-from .trends import recompute_rollups
+from .trends import APPLE_EXPORTS, recompute_rollups
 
 PARSER = "apple_health"
 PARSER_VERSION = "1"
 BATCH = 10_000
 MAX_MEMBER = 8 << 30
 MAX_TOTAL = 16 << 30
+_ONE_EXPORT = threading.Lock()  # of two exports read at once, the older could keep readings the newer holds too
 EXPORT_XML_ERROR = "zip must contain exactly one Apple Health export XML"
 REPRODUCTIVE = frozenset({"MenstrualFlow", "IntermenstrualBleeding", "OvulationTestResult",
                          "CervicalMucusQuality", "SexualActivity", "Contraceptive", "Pregnancy",
@@ -92,17 +95,66 @@ def _flush(samples, pending, counts):
         samples.executemany(
             "INSERT OR IGNORE INTO sample(source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,"
             "value,value_text,dedupe_key,category) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", pending)
-        counts["samples"] += samples.total_changes - before
+        added = samples.total_changes - before
+        counts["samples"] += added
+        if added < len(pending):  # another export brought the rest: _read_export moves them once this one is read
+            samples.executemany(
+                "INSERT OR REPLACE INTO temp.apple_seen SELECT id,?,?,? FROM sample WHERE dedupe_key=? AND source_id<>?",
+                [(row[3], row[6], row[7], row[10], row[0]) for row in pending])
     pending.clear()
 
 
+def _latest(samples, added_at, rows="1"):
+    """The latest Apple reading that is no later than its file; a date after that comes from a wrong clock."""
+    return samples.execute("SELECT max(end_utc) FROM sample WHERE provider='apple' AND end_utc<=? AND " + rows,
+                           (added_at,)).fetchone()[0] or ""
+
+
+def _store_dates(samples, dates):
+    samples.executemany("INSERT INTO oura_ext_state VALUES ('apple_export:'||?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", dates)
+
+
+def _read_export(samples, vault, stream, src, run_id, counts, cancel, warnings):
+    """Read one export, then let its readings answer for their days, unless a newer export has readings there.
+
+    A reading belongs to the newest whole export that holds it. An export gets its date, and the readings it shares
+    with older ones, in one transaction after its last record: half an export never replaces or joins a whole one.
+    """
+    with _ONE_EXPORT:
+        with write_txn(samples):
+            samples.execute("DROP TABLE IF EXISTS temp.apple_seen")
+            samples.execute("CREATE TEMP TABLE apple_seen (id INTEGER PRIMARY KEY, unit, tz_offset_min, local_day)")
+            if not samples.execute(APPLE_EXPORTS).fetchone():
+                # Rows from before exports had dates don't say who saw them last: those exports share one date.
+                old = [row[0] for row in samples.execute("SELECT DISTINCT source_id FROM sample WHERE provider='apple'")]
+                added_at = vault.execute("SELECT max(added_at) FROM source_artifact WHERE id IN "
+                                         f"({','.join(map(str, old))})").fetchone()[0]
+                date = _latest(samples, added_at or "")
+                _store_dates(samples, [(0, ""), *((source_id, date) for source_id in old)])
+        exported = _xml(samples, vault, stream, src.id, run_id, counts, cancel, warnings)
+        if exported is None:
+            return
+        with write_txn(samples):
+            exported = exported or _latest(samples, src.added_at,
+                                           f"(source_id={src.id} OR id IN (SELECT id FROM temp.apple_seen))")
+            date = f"{min(exported, src.added_at)} {src.id:09d}"  # the id decides between equal dates
+            _store_dates(samples, [(src.id, date)])
+            samples.execute(
+                "UPDATE sample SET (source_id,unit,tz_offset_min,local_day)="
+                "(SELECT ?,s.unit,s.tz_offset_min,s.local_day FROM temp.apple_seen AS s WHERE s.id=sample.id) "
+                "WHERE id IN (SELECT id FROM temp.apple_seen) "
+                f"AND source_id NOT IN (SELECT source_id FROM ({APPLE_EXPORTS}) WHERE exported>?)", (src.id, date))
+
+
 def _xml(samples, vault, stream, source_id, run_id, counts, cancel, warnings):
+    """Store the records. Returns the file's own date, "" when it has none, or None when cancelled half-way."""
     prefix = stream.read(64 << 10)
     if b"<!ENTITY" in prefix.upper() or b"\x00" in prefix:
         raise UnsafeXml("XML entity declaration or unsupported encoding")
     stream.seek(0)
     stack, pending, positions = [], [], []
-    position = 0
+    position, exported = 0, ""
     for event, elem in ET.iterparse(_XmlStream(stream), events=("start", "end")):
         if event == "start":
             position += 1
@@ -111,7 +163,7 @@ def _xml(samples, vault, stream, source_id, run_id, counts, cancel, warnings):
             continue
         if cancel is not None and counts["records"] % 1000 == 0 and cancel.is_set():
             _flush(samples, pending, counts)
-            return
+            return None
         if elem.tag == "Record":
             counts["records"] += 1
             try:
@@ -154,6 +206,9 @@ def _xml(samples, vault, stream, source_id, run_id, counts, cancel, warnings):
                     "INSERT OR IGNORE INTO activity_summary(source_id,day,record_json,dedupe_key) VALUES (?,?,?,?)",
                     (source_id, elem.get("dateComponents", ""), raw, _key(raw)))
                 counts["activity_summaries"] += cur.rowcount
+        elif elem.tag == "ExportDate":
+            with suppress(ValueError, OverflowError):
+                exported = _date(elem.get("value", ""))[0]
         elif elem.tag == "Me":
             counts["me_skipped"] += 1
         stack.pop()
@@ -164,6 +219,7 @@ def _xml(samples, vault, stream, source_id, run_id, counts, cancel, warnings):
                 stack[-1].remove(elem)
             elem.clear()
     _flush(samples, pending, counts)
+    return exported
 
 
 def _safe_members(archive):
@@ -229,7 +285,7 @@ def import_apple_health(samples, vault, src, *, preference=None, cancel=None) ->
                     if len(exports) != 1:
                         raise ValueError(EXPORT_XML_ERROR)
                     with archive.open(exports[0]) as stream:
-                        _xml(samples, vault, stream, src.id, run.id, counts, cancel, warnings)
+                        _read_export(samples, vault, stream, src, run.id, counts, cancel, warnings)
                     for document in clinical_documents(archive, members, cancel=cancel):
                         clinical = fhir.ingest(vault, document, src.id, cancel=cancel, run_id=run.id)
                         for key, value in clinical.items():
@@ -245,7 +301,7 @@ def import_apple_health(samples, vault, src, *, preference=None, cancel=None) ->
                 warnings.append("Imported an Apple Health XML on its own. Health records are read only from the "
                                 "export zip (its clinical-records folder); import export.zip to include them.")
                 with stored.open("rb") as stream:
-                    _xml(samples, vault, stream, src.id, run.id, counts, cancel, warnings)
+                    _read_export(samples, vault, stream, src, run.id, counts, cancel, warnings)
             if cancel is not None and cancel.is_set():
                 status = "cancelled"
             sleep_warnings = recompute_rollups(samples, preference)
