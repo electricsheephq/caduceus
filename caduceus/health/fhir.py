@@ -10,6 +10,7 @@ import math
 import re
 import sqlite3
 from collections import Counter
+from contextlib import suppress
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urlunsplit
@@ -27,6 +28,7 @@ REPORT_TYPES = ("DiagnosticReport", "DocumentReference", "Composition", "Imaging
 MAX_ATTACHMENT = 2 << 20
 MAX_NARRATIVE = 200_000
 LOINC = "http://loinc.org"
+_GROUP = re.compile(r"\b(?:fe)?males?\b|\b(?:wo)?m[ae]n\b|\b(?:boy|girl|child|adult|infant|newborn|pregnan|trimester|menopaus|year|month|age)", re.I)
 UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*(?:Z|[+-]00:00)")
 ALIASES = {"hba1c": ("4548-4", "17856-6", "59261-8"),
            "glucose": ("2345-7", "2339-0", "1558-6"),
@@ -210,7 +212,8 @@ def _instant(value):
     if precision == "timestamp":
         parsed = datetime.fromisoformat(when)
         if parsed.tzinfo is not None:
-            return parsed.astimezone(timezone.utc).isoformat()
+            with suppress(OverflowError):  # an empty date some systems send as year 1
+                return parsed.astimezone(timezone.utc).isoformat()
     return when
 
 
@@ -255,6 +258,8 @@ def _replaces(new, old, identity):
     """Whether *new* is a newer version of *old*: (row, document) pairs of one test, both sent by *identity*, never of two
     patients. At another time it must be certain: the identity is a URL, the patient agrees, or a correction arrived later."""
     (row, document), (old_row, old_document) = new, old
+    if any(_identity(d, _report_object(d.get("_caduceus")).get("full_url")) != identity for d in (document, old_document)):
+        return False  # the row keeps another resource's document, whose status and dates say nothing about this one
     order = _order(document, old_document)
     patients = {_report_object(d.get("subject")).get("reference") for d in (document, old_document)}
     if len(patients - {None}) > 1:
@@ -263,7 +268,7 @@ def _replaces(new, old, identity):
         return order > 0
     if _report_rank(document) == 2 and row["id"] > old_row["id"]:
         return order >= 0
-    return order > 0 and (":" in identity or None not in patients)
+    return order > 0 and ("://" in identity or identity.startswith("urn:") or None not in patients)
 
 
 def current_results(rows, hidden=None):
@@ -276,11 +281,15 @@ def current_results(rows, hidden=None):
     for pair in pairs:
         for identity in _resource_ids(pair[1]):
             sent.setdefault((test(pair[0]), identity), []).append(pair)
+    gone = {row["id"] for row, document in pairs if (ids := _resource_ids(document)) and all(
+        any(_replaces(new, (row, document), identity) for new in sent[test(row), identity]) for identity in ids)}
+    for versions in sent.values():  # dates that contradict each other would leave none
+        if all(row["id"] in gone for row, _ in versions):
+            gone.discard(max(row["id"] for row, _ in versions))
     # The same instant with the patient's own offset comes first: it names their calendar day.
     for row, document in sorted(pairs, key=lambda p: (_instant(p[0]["effective_at"]) or "",
                                                       bool(UTC_TIME.fullmatch(p[0]["effective_at"] or "")), p[0]["id"])):
-        ids = _resource_ids(document)
-        if ids and all(any(_replaces(new, (row, document), identity) for new in sent[test(row), identity]) for identity in ids):
+        if row["id"] in gone:
             continue
         mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
         if "T" in str(row["effective_at"]) and mark in seen and not (hidden and hidden(*seen[mark])):
@@ -1494,8 +1503,10 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         original_units = {quantity.get("unit"), quantity.get("code"), point["unit"]} - {None, ""}
         ranges = point.pop("_ranges")
         if len(ranges) > 1:  # the one meant for anyone, or none when each is for a sex, an age or a purpose
-            ranges = [_read_bounds(x) for x in ranges if not (x.get("appliesTo") or x.get("age"))
+            ranges = [_read_bounds(x) for x in ranges if not (x.get("appliesTo") or x.get("age") or _GROUP.search(str(x.get("text"))))
                       and "normal" in json.dumps(x.get("type") or "normal").lower()]
+            if len({tuple(_number(x.get(k, {}).get("value")) for k in ("low", "high")) for x in ranges}) > 1:
+                ranges = []  # which one is meant isn't said
             point["reference_range"] = {k: _number(ranges[0].get(k, {}).get("value")) if ranges else None for k in ("low", "high")}
             point.update({} if ranges else {"reference_range_by_group": True})
         first_range = _read_bounds(ranges)

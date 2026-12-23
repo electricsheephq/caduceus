@@ -266,12 +266,13 @@ def test_renewals_are_one_course_from_its_first_day(chart):
     assert f"before Ozempic started ({ago(200)})" in page and "no longer taken" not in page
 
 
-def test_a_new_strength_is_named_and_a_stop_ends_the_course(chart):
-    weigh(chart, *map(ago, range(1, 60)))
+def test_a_new_strength_has_its_own_row_and_a_stop_ends_the_course(chart):
+    weigh(chart, *map(ago, range(1, 230)))
     chart(order("m1", ago(200), "completed", "Ozempic 0.25 mg/dose pen"), order("m2", ago(170)))
     assert chart.trend(op="compare", metric="weight", drug="semaglutide")["pivot"] == ago(200)
-    assert (f"Ozempic 0.25 mg/dose pen start; prescribed again 1 time, last on {ago(170)} as Ozempic 0.5 mg/dose pen {ago(200)}"
-            in chart.page())
+    page = chart.page()
+    assert f"Ozempic 0.25 mg/dose pen start (no longer taken; stop date unknown) {ago(200)}" in page
+    assert f"Ozempic 0.5 mg/dose pen start {ago(170)}" in page and f"before Ozempic started ({ago(200)})" in page
     for event, day in (("stop", ago(150)), ("start", ago(40))):
         ops.capture_tool(chart.ctx, {"op": "medication", "drug": "semaglutide", "event": event, "date": day, "confirm": True})
     chart(order("m3", ago(30), "completed"))
@@ -279,8 +280,86 @@ def test_a_new_strength_is_named_and_a_stop_ends_the_course(chart):
     assert reply["pivot"] == ago(40)
     assert [(s["date"], s["renewal"]) for s in reply["other_starts"]] == [(ago(200), False), (ago(170), True), (ago(30), True)]
     page = chart.page()
-    assert f"before Semaglutide started ({ago(40)})" in page
-    assert f"Semaglutide start; prescribed again 1 time, last on {ago(30)} as Ozempic 0.5 mg/dose pen {ago(40)} You" in page
+    assert f"before Ozempic started ({ago(40)})" in page
+    assert f"Semaglutide start {ago(40)} You" in page
+    assert f"Ozempic 0.5 mg/dose pen start (no longer taken; stop date unknown) {ago(30)}" in page
+
+
+def allergy(name):
+    return {"resourceType": "AllergyIntolerance", "id": "a1", "code": {"text": name}, "category": ["medication"],
+            "clinicalStatus": {"coding": [{"code": "active"}]}}
+
+
+def test_a_combination_is_never_a_renewal_of_one_of_its_drugs(chart):
+    plain, both = "Hydrochlorothiazide 25 mg oral tablet", "Hydrochlorothiazide 12.5 mg / lisinopril 10 mg oral tablet"
+    chart(order("m1", ago(200), "completed", plain), order("m2", ago(100), name=both), order("m3", ago(20), "completed", plain),
+          allergy("Lisinopril"))
+    page = chart.page()
+    assert f"{both} start {ago(100)}" in page and "On both lists" in page
+    assert f"{plain} start; prescribed again 1 time, last on {ago(20)} (no longer taken" in page
+
+
+@pytest.mark.parametrize("names", [("Vitamin b 12 1000 mcg", "Vitamin b 6 50 mg"), ("Insulin 70/30", "Insulin 100 unit/ml lispro")])
+def test_two_medicines_with_a_common_first_word_keep_their_rows(chart, names):
+    chart(order("m1", ago(200), name=names[0]), order("m2", ago(100), name=names[1]))
+    page = chart.page()
+    assert all(f"{name} start {day}" in page for name, day in zip(names, (ago(200), ago(100)))) and "prescribed again" not in page
+
+
+def test_one_strength_that_ended_says_nothing_about_the_other(chart):
+    chart(order("m1", ago(200), name="Warfarin sodium 5 mg"), order("m2", ago(100), "completed", "Warfarin sodium 1 mg"),
+          allergy("Warfarin"))
+    page = chart.page()
+    assert f"Warfarin sodium 5 mg start {ago(200)}" in page and "On both lists" in page
+    assert f"Warfarin sodium 1 mg start (no longer taken; stop date unknown) {ago(100)}" in page
+
+
+def statement(rid, name, start, end=None, status="active"):
+    return {"resourceType": "MedicationStatement", "id": rid, "status": status, "medicationCodeableConcept": {"text": name},
+            "effectivePeriod": {"start": start, **({"end": end} if end else {})}}
+
+
+def test_a_change_of_strength_on_one_day_keeps_the_course_and_the_drug(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(statement("m1", "Lisinopril 10 mg", ago(200), ago(90), "stopped"), order("m2", ago(90), name="Lisinopril 20 mg"),
+          allergy("Lisinopril"))
+    reply = chart.trend(op="compare", metric="weight", drug="lisinopril")
+    assert (reply["pivot"], reply["other_starts"]) == (ago(200), [{"date": ago(90), "renewal": True}])
+    page = chart.page()
+    assert "On both lists" in page and f"before Lisinopril started ({ago(200)})" in page
+
+
+def test_a_prescription_after_a_stopped_one_begins_a_new_course(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(900), "stopped"), order("m2", ago(100)))
+    reply = chart.trend(op="compare", metric="weight", drug="semaglutide")
+    assert (reply["pivot"], reply["other_starts"]) == (ago(100), [{"date": ago(900), "renewal": False}])
+    page = chart.page()
+    assert f"before Ozempic started ({ago(100)})" in page and "prescribed again" not in page
+    assert f"start (no longer taken; stop date unknown) {ago(900)}" in page and f"pen start {ago(100)}" in page
+
+
+# 4b. Which version is the newest
+
+def test_a_copy_from_another_resource_never_decides_which_version_is_newer(chart):
+    potassium = lambda rid, value, updated: lab(value, "2823-3", unit="mmol/L", name="Potassium", rid=rid, meta={"lastUpdated": updated},
+                                                subject={"reference": "Patient/p"})
+    chart(potassium("copy", 4.1, "2025-05-01T00:00:00Z"), potassium("lab", 4.1, "2025-03-06T00:00:00Z"))
+    chart(potassium("lab", 6.1, "2025-03-08T00:00:00Z"))
+    assert chart.values("2823-3") == [4.1, 6.1]
+
+
+def test_an_empty_date_in_one_result_does_not_break_the_others(chart):
+    chart(lab(90, rid="o1", issued="0001-01-01T00:00:00+01:00"), lab(5, TSH, "0001-01-01T00:00:00+01:00", name="TSH", rid="o2"))
+    assert chart.values("glucose") == [90]
+    assert chart.trend(op="metrics")["clinical_series"]
+
+
+def test_a_short_name_with_a_colon_is_not_an_address(chart):
+    card = lambda value, when, issued: lab(value, when=when, rid="resource:1", issued=issued)
+    chart(card(90, "2024-01-02", "2024-01-03T00:00:00Z"))
+    chart(card(99, "2025-01-02", "2025-01-03T00:00:00Z"))
+    assert chart.values("glucose") == [90, 99]
 
 
 def test_a_hidden_start_is_counted_and_never_listed(chart):
@@ -348,8 +427,12 @@ def limits(low, high, group=None, **extra):
     ([limits(12, 16, age={"high": {"value": 12}}), limits(13, 17, age={"low": {"value": 12}})], (None, None)),
     ([limits(8, 20, type={"coding": [{"code": "therapeutic"}]}), limits(13, 17)], (13, 17)),
     ([limits(13, 17, type={"coding": [{"code": "normal"}]}), limits(8, 20, type={"coding": [{"code": "critical"}]})], (13, 17)),
+    ([limits(12, 16, text="Female"), limits(14, 18, text="Male")], (None, None)),
+    ([limits(12, 16, "female"), limits(14, 18, text="Men")], (None, None)),
+    ([limits(12, 16), limits(14, 18)], (None, None)),
+    ([limits(13, 17, text="13-17"), limits(13, 17)], (13, 17)),
     ([limits(13, 17)], (13, 17)),
-], ids=["sex", "age", "purpose", "normal-first", "plain"])
+], ids=["sex", "age", "purpose", "normal-first", "sex-as-text", "half-as-text", "unlabelled", "twice", "plain"])
 def test_a_range_for_another_group_is_not_this_persons_range(chart, ranges, shown):
     chart(lab(14, "718-7", unit="g/dL", name="Hemoglobin", referenceRange=ranges))
     point = chart.ask("718-7")["points"][0]

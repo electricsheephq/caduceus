@@ -144,7 +144,6 @@ def _meds_section(meds, hidden) -> tuple[str, int]:
         event, again = _EVENT.get(m["event"], m["event"]), m["renewed"]
         if again:
             event += f"; prescribed again {len(again)} time{'s'[:len(again) - 1]}, last on {again[-1]['occurred_on']}"
-            event += f" as {display_drug(again[-1]['drug'])}" if again[-1]["drug"] != m["drug"] else ""
         event += " (no longer taken; stop date unknown)" if _not_current(m) else ""
         cells = [display_drug(m["drug"])] + ([m["brand"] or ""] if brand else []) + [event]
         cells += ([m["dose"] or ""] if dose else []) + [(m["occurred_on"] or "")[:10] or "date unknown",
@@ -291,6 +290,16 @@ def _pivot_start(starts):
     return (chosen or starts)[-1]
 
 
+def _course_day(vault, meds, latest) -> str | None:
+    """The day the chat compares around for this medicine: the first of its course, whatever the strength."""
+    from .ops import canonical_drug, course_starts, same_drug, short_drug
+
+    asked = canonical_drug(latest["drug"]) or short_drug(latest["drug"])
+    events = [e for m in meds for e in (m, *m["renewed"]) if any(same_drug(asked, n) for n in (e["drug"], e["brand"]) if n)]
+    days = [course["date"] for course in course_starts(vault, events) if _is_day(course["date"])]
+    return days[-1][:10] if days else None
+
+
 def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
     trends_mod = _module("health.trends")
     if trends_mod is None:
@@ -300,6 +309,7 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
     blocks, start = [], today - timedelta(days=365)
     starts = [m for m in meds if m["event"] == "start" and _is_day(m["occurred_on"])]
     latest = _pivot_start(starts)
+    begun = latest and _course_day(vault, meds, latest)
     markers = _markers(starts)
     daily = {metric: trends_mod._points(samples, metric, start, today) for metric, _label in TREND_METRICS}
     for metric, label in TREND_METRICS:
@@ -311,10 +321,10 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
                                    markers=markers)
         cov = series.get("coverage") or {}
         text = ""
-        if latest and metric in ("weight", "lean_mass"):
-            pivot = date.fromisoformat(latest["occurred_on"][:10])
+        if begun and metric in ("weight", "lean_mass"):
             from .ops import default_after_days, short_drug
 
+            pivot = date.fromisoformat(begun)
             # The same window as caduceus_trend op=compare, so the brief and the chat give the same numbers.
             cmp, _err = _try(_lane(trends_mod.compare_windows), samples, metric, pivot=pivot, before_days=28,
                              after_days=default_after_days(samples, metric, pivot, today))
