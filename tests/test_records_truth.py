@@ -408,6 +408,19 @@ def test_two_short_cures_over_a_year_apart_are_two_courses(chart, days, status, 
         assert "Amoxicillin start" in chart.page(raw=True)
 
 
+@pytest.mark.parametrize("before", [
+    (statement("s1", "Warfarin 5 mg", ago(1200), ago(60), "completed"),),
+    (order("m1", ago(770), name="Warfarin 5 mg"), order("m2", ago(500), "completed", "Warfarin 1 mg")),
+    (order("m1", ago(500), "completed", "warfarin"),)], ids=["long-statement", "another-strength-runs", "the-users-own-start"])
+def test_a_drug_taken_without_a_break_keeps_its_first_day(chart, before):
+    weigh(chart, *map(ago, range(1, 230)))
+    first = {1: ago(1200), 2: ago(770)}[len(before)]
+    if before[0]["resourceType"] == "MedicationRequest" and len(before) == 1:
+        ops.capture_tool(chart.ctx, {"op": "medication", "drug": "warfarin", "event": "start", "date": first, "confirm": True})
+    chart(*before, order("m9", ago(60), name="Warfarin 2 mg"))
+    assert chart.trend(op="compare", metric="weight", drug="warfarin")["pivot"] == first
+
+
 def test_a_stop_and_a_restart_the_user_records_on_one_day_begin_a_new_course(chart):
     weigh(chart, *map(ago, range(1, 230)))
     for event, day in (("start", ago(200)), ("stop", ago(120)), ("start", ago(120))):
