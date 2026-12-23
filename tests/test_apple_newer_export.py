@@ -87,6 +87,14 @@ def test_a_reading_dated_in_the_future_does_not_make_an_undated_export_newest(lo
     assert days("steps")[D1] == 111
 
 
+@pytest.mark.parametrize("dates", [(JULY, JULY), ("2099-01-01 09:00:00 +0000", "2098-01-01 09:00:00 +0000")])
+def test_equal_and_future_export_dates_leave_it_to_the_import_order(load, days, dates):
+    both = rec("steps", D2, 222)
+    load(dates[0], rec("steps", D1, 999), both)
+    load(dates[1], rec("steps", D1, 111), both)
+    assert days("steps") == {D1: 111, D2: 222}
+
+
 def test_same_export_twice(load, days):
     records = [rec("steps", D1, 100), rec("weight", D1, 70)]
     load(JUNE, *records)
