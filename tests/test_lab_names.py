@@ -64,7 +64,11 @@ def test_a_name_answers_with_its_own_test(records, lab, stored, name, value):
 
 @pytest.mark.parametrize(("lab", "name"), [
     ("hemoglobin", A1C[1]), ("LDL", VLDL[1]), ("AST", "Fasting glucose"), ("vitamin B1", "Vitamin B12"), ("PT", "PTH, Intact"),
-    ("protein C", "C-Reactive Protein"), ("total cholesterol", "Total cholesterol/HDL ratio"), ("T4", "T4, Free")])
+    ("protein C", "C-Reactive Protein"), ("HDL cholesterol", "Cholesterol.total/Cholesterol in HDL [Mass Ratio] in Serum"),
+    ("HDL cholesterol", "Cholesterol/HDL"), ("free testosterone", "Testosterone Free/Testosterone.total"),
+    ("free PSA", "% Free PSA"), ("testosterone", "Testosterone [Free]"), ("total testosterone", "Testosterone [Free]"),
+    ("hemoglobin", "Average glucose from hemoglobin A1c"), ("creatinine", "Creatinine (urine)"),
+    ("bilirubin", "Bilirubin, direct"), ("LDL ratio", "LDL / HDL Ratio"), ("total cholesterol", "Total cholesterol/HDL ratio"), ("T4", "T4, Free")])
 def test_the_only_near_match_is_named_without_its_value(records, lab, name):
     records(("9999-9", name, 99, "mg/dL"))
     reply = records.ask(lab)
@@ -73,7 +77,12 @@ def test_the_only_near_match_is_named_without_its_value(records, lab, name):
 
 
 @pytest.mark.parametrize(("lab", "name"), [
-    ("platelets", "Platelets [#/volume] in Blood by Automated count"), ("free T4", "T4, Free"), ("ferritin", "Ferritin, serum"), ("total cholesterol", "Cholesterol, Total"),
+    ("platelets", "Platelets [#/volume] in Blood by Automated count"), ("platelet count", "Platelets"),
+    ("total cholesterol", "Cholesterol [Mass/volume] in Serum or Plasma"), ("ferritin level", "Ferritin"),
+    ("blood urea nitrogen", "Urea nitrogen [Mass/volume] in Ser/Plas"), ("triglycerides", "Triglyceride [Mass/volume] in Serum"),
+    ("hemoglobin A1c", "HbA1c"), ("A1c", "Hemoglobin A1c/Hemoglobin.total in Blood"), ("glycated hemoglobin A1c", "HBA1C"),
+    ("hematocrit", "Hematocrit [Volume Fraction] of Blood by Automated count"), ("LDL/HDL ratio", "LDL / HDL Ratio"),
+    ("% free PSA", "PSA, Free %"), ("free T4", "T4, Free"), ("ferritin", "Ferritin, serum"), ("total cholesterol", "Cholesterol, Total"),
     ("cholesterol", "Cholesterol [Mass/volume] in Serum or Plasma"), ("testosterone", "Testosterone, total")])
 def test_the_same_test_written_differently_answers(records, lab, name):
     records(("9999-9", name, 99, "mg/dL"), VLDL)
@@ -100,10 +109,37 @@ def test_a_newer_coded_result_with_the_same_name_is_pointed_at(records):
     records(("2160-0", "Creatinine", 0.9, "mg/dL"))
     reply = records.ask("Creatinine")
     assert [p["value"] for p in reply["points"]] == [1.4]
-    assert "newer results, up to 2026-10-01" in reply["note"] and "2160-0" in reply["note"]
+    assert "newer results, up to 2026-10-01, in mg/dL" in reply["note"] and "2160-0" in reply["note"]
+    assert "another specimen" in reply["note"]
+    none = records.ask("Creatinine", start="2026-01-01")["note"]
+    assert "in these dates" in none and "newer results, up to 2026-10-01" in none
 
 
-@pytest.mark.parametrize("specimen", ["Urine", "Feces", "Faecal sample", "24 hour urine", "Cerebrospinal fluid"])
+def test_an_older_or_differently_named_test_is_not_called_newer(records):
+    records((None, "Creatinine", 1.4, "mg/dL"), ("9999-9", "Creatinine, whole blood", 0.8, "mg/dL"))
+    records(("2160-0", "Creatinine", 0.9, "mg/dL"), day="2019-01-01")
+    assert "note" not in records.ask("Creatinine")
+
+
+@pytest.mark.parametrize("specimen", ["Blood, drawn during fasting", "Plasma, sodium fluoride", "Serum", "Infected blood",
+                                      "Blood after infusion fluid"])
+def test_a_blood_sample_is_not_taken_for_another_specimen(records, specimen):
+    records((None, "Glucose", 95, "mg/dL"), specimen=specimen)
+    records(("2345-7", "Glucose", 96, "mg/dL"), day="2026-10-02")
+    reply = records.ask("glucose")
+    assert [p["value"] for p in reply["points"]] == [95, 96] and "other_specimen" not in reply
+
+
+def test_a_coded_urine_result_says_so(records, fake_ctx):
+    records(("5792-7", "Glucose", 0, "mg/dL"), specimen="Urine")
+    assert "not from blood" in records.ask("glucose")["specimen_note"] and "not from blood" in records.ask("5792-7")["specimen_note"]
+    assert "not from blood" in records.brief_page()
+    areas = ops.capture_tool(fake_ctx, {"op": "session_plan"})["areas"]
+    assert "not from blood" in next(a for a in areas if a["key"] == "own_numbers")["items"][0]["specimen_note"]
+
+
+@pytest.mark.parametrize("specimen", ["Urine", "Feces", "Faecal sample", "24 hour urine", "Cerebrospinal fluid", "Saliva", "Semen",
+                                      "Sweat", "Synovial fluid"])
 def test_an_uncoded_urine_result_stays_out_of_the_blood_series(records, specimen):
     records((None, "Glucose", 0, "mg/dL"), specimen=specimen)
     alone = records.ask("glucose")
@@ -118,7 +154,9 @@ def test_an_uncoded_urine_result_stays_out_of_the_blood_series(records, specimen
 
 def test_a_test_that_was_never_on_file_is_not_blamed_on_the_dates(records):
     records(CREAT)
-    assert "in these dates" not in records.ask("ferritin", start="2026-01-01")["note"]
+    for asked in ("ferritin", "2276-4"):
+        assert "in these dates" not in records.ask(asked, start="2026-01-01")["note"]
+        assert "op=metrics lists the names on file" in records.ask(asked)["note"]
     assert "in these dates" in records.ask("creatinine", start="2026-11-01")["note"]
 
 
@@ -165,7 +203,11 @@ NIH_LDL = ("96259-7", "LDLc SerPl Calc-mCnc", 88, "mg/dL")
 RATIO = ("11054-4", "LDL/HDL Ratio", 1.9, "ratio")
 
 
-@pytest.mark.parametrize(("lab", "stored"), [("platelet", [PLT, VOLUME]), ("LDL", [NIH_LDL, RATIO])])
+SHARE = ("736-9", "Lymphocytes/100 leukocytes in Blood", 31, "%")
+
+
+@pytest.mark.parametrize(("lab", "stored"), [("lymphocyte", [SHARE, ("731-0", "Lymphocytes Abs", 2.1, "10*3/uL")]),
+                                             ("LDL", [NIH_LDL, RATIO])])
 def test_a_plural_or_longer_word_is_listed_too(records, lab, stored):
     records(*stored)
     assert {m["name"] for m in records.ask(lab)["matches"]} == {test[1] for test in stored}

@@ -1433,7 +1433,17 @@ def _reference_ranges(document):
     return result
 
 
-_NOT_BLOOD = re.compile(r"urin|stool|fa?ec|csf|spinal|saliva|semen|sweat|fluid", re.I)
+_NOT_BLOOD = re.compile(r"\b(?:urin|stool|fa?ec|csf|cerebrospinal|spinal|saliva|semen|sweat|\w*\s?fluid)", re.I)
+_BLOOD = re.compile(r"\b(?:blood|serum|plasma)\b", re.I)
+
+
+def _from_another_specimen(document) -> bool:
+    """Whether the record itself says, in words, that the sample was not blood."""
+    kinds = [_report_object(s.get("type")) for s in _read_objects(document.get("specimen"))]
+    words = " ".join(str(text) for text in (
+        *(s.get("display") for s in _read_objects(document.get("specimen"))), *(k.get("text") for k in kinds),
+        *(c.get("display") for k in kinds for c in _read_objects(k.get("coding")))) if text)
+    return bool(_NOT_BLOOD.search(words)) and not _BLOOD.search(words)
 
 
 def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
@@ -1472,7 +1482,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
-               "_apart": not r["code"] and bool(_NOT_BLOOD.search(json.dumps(document.get("specimen") or ""))),
+               "_apart": _from_another_specimen(document),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):

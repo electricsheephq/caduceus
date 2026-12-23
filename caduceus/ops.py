@@ -1092,28 +1092,42 @@ def default_after_days(samples, metric: str, pivot: date, today: date | None = N
 
 # Words that don't make a laboratory test another one: the usual specimen, and how a value is written.
 _LAB_FILLER = frozenset("serum plasma blood ser plas bld whole in or of the total level test result by automated count".split())
-_A1C_WORDS = frozenset("hemoglobin haemoglobin glycated glycosylated hba1c".split())
+_A1C_WORDS = frozenset("a1c hba1c hemoglobin haemoglobin glycated glycosylated".split())
+# "[Mass/volume]" says how a value is written; "[Free]" or "[Mass Ratio]" would say what it is.
+_LAB_PROPERTY = re.compile(r"\[[^]]*(?:/|\b(?:presence|fraction|entitic|time|titer|type|identifier|interpretation)\b)[^]]*\]")
+_LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|serum|plas|plasma|bld|blood)\b)")
+
+
+def _lab_word(word: str) -> str:
+    """One word of a laboratory name as it is compared: "Platelets" and "platelet" are one."""
+    low = word.casefold()
+    plural = len(low) > 4 and low.endswith("s") and not low.endswith(("ss", "us", "is"))
+    return word[:-1] if plural else word
 
 
 def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
     """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
-    Rank 0 is the same test: the typed words, and beside them only filler ("creatinine" in "Creatinine [Mass/volume] in
-    Serum"). Rank 1 has words that start with the typed ones ("platelet" in "Platelets", but also "PT" in "PTH"), rank 2
-    parts of words ("LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
+    Rank 0 is the same test: the typed words, apart from filler on either side ("total creatinine" and "Creatinine
+    [Mass/volume] in Serum"). A name with "/" or "%" is a ratio or a share, so it is the same only if that was typed.
+    Rank 1 has words that start with the typed ones ("platelet" in "Platelets", but also "PT" in "PTH"), rank 2 parts of
+    words ("LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
     asked = " ".join(lab.casefold().split())
-    lab = "A1c" if asked == "hba1c" else lab  # most laboratories write "Hemoglobin A1c"
-    words = re.findall(r"\w+", lab.casefold())
+    typed = [_lab_word(word) for word in re.findall(r"\w+", lab)]
+    typed = [word for word in typed if word.casefold() not in _LAB_FILLER] or typed
+    a1c = {"a1c", "hba1c"} & {word.casefold() for word in typed} and {word.casefold() for word in typed} <= _A1C_WORDS
+    typed = ["a1c"] if a1c else typed  # laboratories write "Hemoglobin A1c", "HbA1c" and more
+    words = [word.casefold() for word in typed]
     if not words:
         return [], 0
     # LIKE ignores case for ASCII only, so any other letter is a wildcard here and compared below.
-    like = ["%" + "".join(c if c.isascii() else "_" for c in word) + "%" for word in re.findall(r"\w+", lab)]
+    like = ["%" + "".join(c if c.isascii() else "_" for c in word) + "%" for word in typed]
     found, withheld = {}, 0
     for row in vault.execute("SELECT * FROM observation WHERE " + " AND ".join(["name LIKE ?"] * len(like)) +
                              " ORDER BY effective_at,id", like):
         name = " ".join(row["name"].casefold().split())
-        name_words = set(re.findall(r"\w+", name))
+        name_words = {_lab_word(word) for word in re.findall(r"\w+", name)}
         letters = {n.rstrip("0123456789") for n in name_words}  # "d" in "D3"
         if not all(word in name if len(word) > 1 else word in name_words | letters for word in words):
             continue
@@ -1121,10 +1135,11 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
             day = str(row["effective_at"])[:10]
             withheld += (not start or day >= str(start)) and (not end or day <= str(end))
             continue
-        plain = set(re.findall(r"\w+", re.sub(r"\[[^]]*\]", " ", name)))
-        beside = plain - set(words) - _LAB_FILLER - (_A1C_WORDS if words == ["a1c"] else frozenset())
-        same = name == asked or not beside and plain.issuperset(words)
-        rank = 0 if same else 1 if asked == "hba1c" or all(any(n.startswith(w) for n in name_words) for w in words) else 2
+        bare = _LAB_SPECIMENS.sub(" ", _LAB_PROPERTY.sub(" ", name))
+        plain = {_lab_word(word) for word in re.findall(r"\w+", bare)} - _LAB_FILLER
+        same = name == asked or (plain <= _A1C_WORDS if a1c else
+                                 plain == set(words) and (not re.search("[/%]", bare) or bool(re.search("[/%]", lab))))
+        rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
         test.update(name=row["name"], query=query, rank=min(rank, test["rank"]), unit=row["unit"],
@@ -1148,19 +1163,21 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
         return [{key: test[key] for key in ("name", "query", *(("unit", "last") if names[test["name"].casefold()] > 1 else ()))}
                 for test in tests]
 
-    result, on_file = read(lab, start=start, end=end), True
+    result = read(lab, start=start, end=end)
+    known = read(lab) if start or end else result  # an empty date range must not turn into another test
+    own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
+    on_file = bool(own or known.get("withheld"))
     if by_word and not _LOINC.match(lab) and "|" not in lab:
         tests, hidden = _lab_matches(vault, lab, policy, start, end)
-        known = read(lab) if start or end else result  # an empty date range must not turn into another test
-        own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
-        on_file = bool(own or tests or hidden or known.get("withheld"))
+        on_file = bool(on_file or tests or hidden)
         if own or known.get("withheld"):
             others = [t for t in tests if t["query"] not in {p["code"] for p in own} and t["rank"] < 2
                       and t["query"].casefold() != lab.casefold()]
             newest = max((p["date"] for p in own), default="")[:10]
             if newer := [t for t in others if t["name"].casefold() == lab.casefold() and t["last"] > newest]:
-                result["note"] = (f"A test with the same name but its own code has newer results, up to {newer[0]['last']}: "
-                                  f"ask again with the query {newer[0]['query']}, and say which one you quote.")
+                result["note"] = (f"A test with the same name but its own code has newer results, up to {newer[0]['last']}, in "
+                                  f"{newer[0]['unit'] or 'no unit'}. It can be from another specimen or method: ask again with "
+                                  f"the query {newer[0]['query']}, and say which one you quote.")
         else:
             closest = [t for t in tests if t["rank"] == 0]
             if len(closest) != 1 and tests:
@@ -1185,8 +1202,11 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
     units = sorted({p["unit"] for p in points if p.get("unit")})
     out = {**result, "points": points, "unit": units[0] if len(units) == 1 else units}
     if not points and not withheld:
-        out["note"] = ("No results for this lab in these dates." if (start or end) and on_file else
-                       "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
+        none = ("No results for this lab in these dates." if (start or end) and on_file else
+                "No results for this lab: no test on file has this name. op=metrics lists the names on file."
+                if vault.execute("SELECT 1 FROM observation LIMIT 1").fetchone() else
+                "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
+        out["note"] = " ".join(filter(None, (none, out.get("note"))))
     return {**out, **_withheld(withheld)}
 
 
