@@ -79,7 +79,7 @@ def _value(value) -> str:
         return _e(value)
     if not math.isfinite(number):
         return "–"
-    text = f"{Decimal(f'{number:.12g}'):,f}"  # 7.999999999999999 is a computer's 8
+    text = f"{Decimal(f'{number:.15g}'):,f}"  # 7.999999999999999 is a computer's 8
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 

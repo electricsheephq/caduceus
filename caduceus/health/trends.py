@@ -561,7 +561,7 @@ def trend_svg(points, *, unit, title, markers=()) -> str:
         day = parsed.toordinal()
         if values and first <= day <= last:
             xpos = x(day)
-            anchor = ' text-anchor="end"' if xpos > right - 120 else ""
+            anchor = ' text-anchor="end"' if xpos + 7.5 * len(str(marker.get("label", ""))) > right + 15 else ""
             parts.append(f'<path d="M{xpos:.2f},40 L{xpos:.2f},{bottom + 5:.0f}" stroke="#777" stroke-dasharray="4 3"/>')
             text, at = _xml_text(marker.get("label", "")), xpos + (-4 if anchor else 4)
             start, end = (at - 7.5 * len(text), at) if anchor else (at, at + 7.5 * len(text))

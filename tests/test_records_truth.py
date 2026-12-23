@@ -54,7 +54,7 @@ def chart(fake_ctx, tmp_path):
 
 @pytest.mark.parametrize(("value", "printed"), [
     (0.004, "0.004"), (0.068, "0.068"), (2.345, "2.345"), (0.00001, "0.00001"), (168.0, "168"), (12345.5, "12,345.5"), (0, "0"),
-    (7.999999999999999, "8"), (100, "100"), (1200, "1,200")])
+    (7.999999999999999, "8"), (7.3999999999999995, "7.4"), (1234567890123, "1,234,567,890,123"), (100, "100"), (1200, "1,200")])
 def test_the_brief_prints_a_result_and_its_range_as_recorded(chart, value, printed):
     chart(lab(value, TSH, unit="mIU/L", name="TSH", referenceRange=[{"low": {"value": 0.004}, "high": {"value": 4.125}}]))
     assert f"2025-01-02 {printed} mIU/L 0.004 to 4.125" in chart.page(specialty="endocrinology")
@@ -357,10 +357,14 @@ def test_the_chart_marks_each_course_once_and_its_labels_never_overlap(chart):
     assert chart_of_weight.count("stroke-dasharray") == 4  # the second Ozempic strength is no new start
     labels = [(float(x), int(y), text) for x, y, text in re.findall(r'<text x="([\d.]+)" y="(222|236)"[^>]*>([^<]*)</text>', chart_of_weight)]
     assert [text for *_, text in labels][:2] == ["Ozempic start", "Warfarin start"]
-    chart(order("m6", ago(60), name="Metformin 500 mg / sitagliptin 50 mg"), order("m7", ago(50), name="Hydrochlorothiazide 12.5 mg / lisinopril 10 mg"))
-    assert "Hydrochlorothiazide / Lisinopril start" in chart.page(raw=True)
     for x, y, text in labels:
         assert not any(y == row and x < at < x + 7 * len(text) for at, row, _ in labels)
+
+
+def test_the_chart_names_both_medicines_of_a_combination_inside_its_edges(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(50), name="Hydrochlorothiazide 12.5 mg / lisinopril 10 mg"))
+    assert re.search(r'text-anchor="end"[^>]*>Hydrochlorothiazide / Lisinopril start<', chart.page(raw=True))
 
 
 def test_a_prescription_written_the_day_the_last_one_ended_continues_the_course(chart):
@@ -392,6 +396,26 @@ def test_a_later_stopped_prescription_ends_a_drug_whose_dose_the_user_changed(ch
     assert "On both lists" in chart.page()
     chart(order("m2", ago(50), "stopped", "Warfarin"))
     assert "On both lists" not in chart.page()
+
+
+@pytest.mark.parametrize(("days", "status", "pivot"), [
+    ((560, 60), "completed", 60), ((420, 60), "completed", 420), ((560, 60), "active", 560), ((560, 300, 60), "completed", 560)])
+def test_two_short_cures_over_a_year_apart_are_two_courses(chart, days, status, pivot):
+    weigh(chart, *map(ago, range(1, 600)))
+    chart(*[order(f"m{i}", ago(day), status, f"Amoxicillin {250 * (i + 1)} mg") for i, day in enumerate(days)])
+    assert chart.trend(op="compare", metric="weight", drug="amoxicillin")["pivot"] == ago(pivot)
+    if pivot == 60:
+        assert "Amoxicillin start" in chart.page(raw=True)
+
+
+def test_a_stop_and_a_restart_the_user_records_on_one_day_begin_a_new_course(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    for event, day in (("start", ago(200)), ("stop", ago(120)), ("start", ago(120))):
+        ops.capture_tool(chart.ctx, {"op": "medication", "drug": "warfarin", "event": event, "date": day, "confirm": True})
+    chart(order("m1", ago(40), name="Warfarin 5 mg"))
+    reply = chart.trend(op="compare", metric="weight", drug="warfarin")
+    assert (reply["pivot"], reply["other_starts"]) == (ago(120), [{"date": ago(200), "renewal": False}, {"date": ago(40), "renewal": True}])
+    assert f"before Warfarin started ({ago(120)})" in chart.page()
 
 
 def test_a_prescription_after_a_stopped_one_begins_a_new_course(chart):

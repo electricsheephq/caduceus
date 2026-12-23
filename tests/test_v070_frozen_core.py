@@ -66,7 +66,7 @@ F = {
         '_tick': '7826648fef53941b7265323c1e2bf9368467d53617c7415a11aae065b5cad0d2',
         '_when': '2cfe401c9d72bc31170673daca5025c843e9a297a598a15b8d32b8ad31e6d50c',
         # Labels of medicines under a chart no longer overlap (tests/test_records_truth.py).
-        'trend_svg': 'ea4754a0ab69d498f776839cd1136925179ae31a543a92b86ecc862ca1a1949b',
+        'trend_svg': 'b481de516ccc8f50f4bb171067589dbb856f77561229df6ada9515f84ab23bd0',
         '_xml_text': 'f7bd2ad94130850997fc1da618ead29ff838fafae467c70a34ac0097b2257c2c',
     },
     'caduceus/ops.py': {

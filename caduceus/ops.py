@@ -754,9 +754,12 @@ def courses(vault, events) -> list[dict]:
 
 def course_starts(vault, events) -> list[dict]:
     """When the courses of one medicine began, from its start and stop events: {"date", "renewals"}. A prescription written
-    while another of any strength still runs continues the course."""
+    while another of any strength still runs continues the course, unless the last one was completed over 400 days before:
+    a yearly renewal comes sooner, and two short cures are two courses."""
     written, taking, found = _written(vault), {}, []  # taking: name -> since when
-    for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop", e["id"])):
+    last = None  # the start before this one
+    # On one day a record's stop comes after the starts (a change of strength); the user's events keep their order.
+    for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop" and e["source"] == "fhir", e["id"])):
         name = " ".join(event["drug"].casefold().split())
         if event["event"] == "stop":
             again = taking.get(name, event["occurred_on"]) < event["occurred_on"] and any(
@@ -767,6 +770,11 @@ def course_starts(vault, events) -> list[dict]:
             elif not again:
                 taking.pop(name, None)
         elif event["event"] == "start":
+            if last and last["source"] == "fhir" and '"status": "completed"' in (last.get("own_note", last["note"]) or "") and \
+                    _ISO_DAY.match(last["occurred_on"]) and _ISO_DAY.match(event["occurred_on"]) and \
+                    (date.fromisoformat(event["occurred_on"][:10]) - date.fromisoformat(last["occurred_on"][:10])).days > 400:
+                taking = {}
+            last = event
             if taking and event["source"] == "fhir" and str(event["id"]) in written:
                 found[-1]["renewals"].append(event["occurred_on"])
             else:
