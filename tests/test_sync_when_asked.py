@@ -27,7 +27,7 @@ class World:
     def __init__(self, ctx):
         self.ctx, self.nights, self.steps, self.asked, self.phone_asked = ctx, [night(YESTERDAY, 7)], {str(YESTERDAY): 9000}, 0, 0
         self.down, self.gate, self.cut, self.shares, self.heart = False, None, False, True, []
-        self.sleep, self.phones = [], ["d"]
+        self.sleep, self.phones, self.sent = [], ["d"], {}
 
     def oura(self, request, *, timeout=None):
         import io
@@ -54,7 +54,8 @@ class World:
         if not self.shares:
             return json.dumps({"ok": False, "error": "nothing_shared"})
         if args["kind"] == "overview":
-            return json.dumps({"ok": True, "devices": [{"id": i, "name": f"Phone {i}", "time_zone": "UTC"} for i in self.phones]})
+            return json.dumps({"ok": True, "devices": [
+                {"id": i, "name": f"Phone {i}", "time_zone": "UTC", "last_sync": self.sent.get(i)} for i in self.phones]})
         if self.cut is True or self.cut == args["device_id"]:
             return "cut off"
         days = {"daily": [{"date": day, "steps": n} for day, n in self.steps.items()], "sleep": self.sleep}.get(args["kind"], [])
@@ -504,3 +505,77 @@ def test_another_profile_does_not_wait_for_this_one(world):
         assert world.ask("steps")[0][str(TODAY)] == 1200
     finally:
         held.set()
+
+
+# ---------------------------------------------------------------- the phone's own time
+
+def ago(hours):
+    """(what the bridge hands over, what the answer says)"""
+    at = datetime.now(UTC) - timedelta(hours=hours)
+    return at.isoformat(timespec="seconds"), f"{at.astimezone():%Y-%m-%d %H:%M}"
+
+
+def test_a_phone_quiet_since_the_morning_is_named_though_the_sync_worked(world):
+    """The phone sent at 08:00, the question comes at 14:00: today has a value, but an old one."""
+    world.steps[str(TODAY)] = 1200
+    world.sent["d"], said = ago(6)
+    world.age(10)
+    values, notes = world.ask("steps")
+    assert values[str(TODAY)] == 1200 and world.statuses("eva01_sync") == ["succeeded", "succeeded"]
+    assert f"but the phone had last sent health data at {said}." in notes
+    assert "failed" not in notes and "hasn't sent" not in notes
+    before = world.phone_asked
+    assert said in world.ask("steps")[1] and world.phone_asked == before  # the next answer says it too, without a sync
+
+
+def test_a_quiet_phone_is_asked_again_soon_and_the_note_ends(world):
+    world.steps[str(TODAY)] = 1200
+    world.sent["d"], _ = ago(6)
+    world.age(10)
+    world.ask("steps")
+    world.steps[str(TODAY)], world.sent["d"] = 4000, ago(0.1)[0]
+    world.age(0.5)  # well before the three hours are over
+    values, notes = world.ask("steps")
+    assert values[str(TODAY)] == 4000 and "last sent" not in notes
+
+
+def test_a_phone_that_sent_lately_needs_no_time(world):
+    world.steps[str(TODAY)] = 1200
+    world.sent["d"], _ = ago(1)
+    world.age(10)
+    assert "last sent" not in world.ask("steps")[1]
+
+
+def test_the_time_comes_with_every_other_note(world, monkeypatch):
+    world.sent["d"], said = ago(30)
+    world.age(10)
+    notes = world.ask("steps")[1]
+    assert "hasn't sent any readings after" in notes and f"The phone's last health data came at {said}." in notes
+    world.age(10)
+    assert f"the phone had last sent health data at {said}" in world.ask("steps", session="cron-7")[1]
+    world.age(10)
+    world.cut = True
+    notes = world.ask("steps")[1]
+    assert f"the phone had last sent health data at {said}" in notes and "A newer sync failed" in notes
+
+
+def test_the_phone_that_sent_last_counts(world):
+    world.steps[str(TODAY)] = 1200
+    world.phones, world.sent = ["d", "e"], {"d": ago(50)[0], "e": ago(1)[0]}
+    world.age(10)
+    assert "last sent" not in world.ask("steps")[1]
+
+
+@pytest.mark.parametrize("value", [None, "", "yesterday", 5, "2026-12-24T08:00:00"])
+def test_an_app_without_a_usable_time_gets_no_time_and_no_failure(world, value):
+    world.steps[str(TODAY)] = 1200
+    world.sent["d"] = value
+    world.age(10)
+    values, notes = world.ask("steps")
+    assert values[str(TODAY)] == 1200 and "EVA01" not in notes
+
+
+def test_the_time_is_only_said_where_the_phone_answers(world):
+    world.sent["d"], _ = ago(30)
+    world.age(10)
+    assert "last sent" not in world.ask("sleep_score")[1]

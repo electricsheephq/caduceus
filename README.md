@@ -142,6 +142,8 @@ steps, heart rate and other trends, the daily check, the brief) then first syncs
   old it is, and the sync finishes in the background.
 - **When there is nothing new:** the answer tells a failed sync apart from a source that has nothing for today yet, for
   example because the phone hasn't sent it. Either way, a question about 15 minutes later tries again.
+- **When the phone went quiet:** a sync can work and still bring old data. If EVA01 Connect's phone last sent health data
+  longer ago than your setting, the answer says when that was. The other sources don't give Caduceus a time it can use.
 - **Never** for DNA, labs, records or a time long past, and never on a timer of its own. A schedule you created counts
   as asking: the daily check then syncs first too.
 - **Where the data goes:** nowhere new. It is the same sync as `op=sync`, into the vault on your machine.

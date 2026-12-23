@@ -39,6 +39,7 @@ class Source(NamedTuple):
     failed: datetime | None  # when a newer sync failed
     unread: bool            # the last sync could not read everything
     newest: str             # the newest day it has sent; for Oura the newest night
+    sent: datetime | None   # when the phone last sent anything, as of the last good sync; only EVA01 Connect says so
 
 
 def _hours(ctx) -> float:
@@ -137,7 +138,11 @@ def _states(home, names) -> dict:
                 newest = samples.execute(
                     "SELECT max(day) FROM (SELECT CASE type WHEN ? THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') "
                     "ELSE local_day END AS day FROM sample WHERE provider=?) WHERE day<=?", (type_id("sleep_hours"), name, today))
-            found[name] = Source(good, failed, any(counts.get(key) for key in _UNREAD), newest.fetchone()[0] or "")
+            # Each phone's last good sync; with several phones, the one that sent last.
+            sent = vault.execute("SELECT json_extract(counts_json,'$.phone_last_sent') FROM import_run WHERE id IN (SELECT max(id) "
+                                 "FROM import_run WHERE parser=? AND status='succeeded' GROUP BY source_id)", (parser,))
+            sent = max((datetime.fromisoformat(row[0]) for row in sent if row[0]), default=None)
+            found[name] = Source(good, failed, any(counts.get(key) for key in _UNREAD), newest.fetchone()[0] or "", sent)
     return found
 
 
@@ -197,6 +202,11 @@ def _waiting_for_today(source) -> bool:
     return datetime.now().hour >= _MORNING and source.newest < date.today().isoformat()
 
 
+def _quiet(source, hours) -> bool:
+    """The phone itself has sent nothing for longer than the setting, however fresh the sync is."""
+    return source.sent is not None and datetime.now(UTC) - source.sent >= timedelta(hours=hours)
+
+
 def _just(when) -> bool:
     return when is not None and datetime.now(UTC) - when < timedelta(seconds=RETRY_S)
 
@@ -235,7 +245,7 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
         if (name == "oura" and reconnect) or _just(source.failed) or _unanswered(home, name, session_id, source):
             return False
         return age >= timedelta(hours=hours) or (
-            not _just(source.good) and (nights or name != "oura") and _waiting_for_today(source))
+            not _just(source.good) and (_quiet(source, hours) or (nights or name != "oura") and _waiting_for_today(source)))
 
     def pending(name):
         return jobs.is_active(keys[name]) or (name == "oura" and extension and jobs.is_active("oura-ext"))
@@ -263,7 +273,8 @@ def _note(home, name, source, hours, session_id, running, reconnect, nights) -> 
     from .health import conduit, eva01, oura_auth
 
     label, at = _SOURCES[name][1], source.good.astimezone()
-    stored = f"{label}: the data here is from the sync of {at:%Y-%m-%d %H:%M}."
+    sent = f"{source.sent.astimezone():%Y-%m-%d %H:%M}" if _quiet(source, hours) else ""
+    stored = f"{label}: the data here is from the sync of {at:%Y-%m-%d %H:%M}{sent and f', and the phone had last sent health data at {sent}'}."
     if running:
         return f"{stored} A new sync is still running; ask again in a minute."
     if reconnect:
@@ -275,13 +286,14 @@ def _note(home, name, source, hours, session_id, running, reconnect, nights) -> 
     if datetime.now(UTC) - source.good >= timedelta(hours=hours):
         return stored
     if not _waiting_for_today(source) or (name == "oura" and not nights):
-        return None
+        return f"{label}: read at {at:%H:%M}, but the phone had last sent health data at {sent}." if sent else None
+    sent = f" The phone's last health data came at {sent}." if sent else ""
     after = f"after {source.newest} yet" if source.newest else "yet"
     if source.unread:
-        return f"{label}: read at {at:%H:%M}, but Caduceus could not read everything it sent and has no readings {after}."
+        return f"{label}: read at {at:%H:%M}, but Caduceus could not read everything it sent and has no readings {after}.{sent}"
     read = f"{label}: read at {at:%H:%M} without a problem, but"
     if name == "oura":
         return f"{read} it has no night {after}. The ring may not have passed it on to the Oura app."
     if name == "hae":
         return f"{read} it had no readings {after}."
-    return f"{read} the phone hasn't sent any readings {after}."
+    return f"{read} the phone hasn't sent any readings {after}.{sent}"

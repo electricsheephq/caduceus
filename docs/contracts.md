@@ -809,6 +809,10 @@ their existing queries. Fixed sensitive markers and pack-gene policy checks stil
 - **One job per source and data folder**, `refresh:<data folder>:<source>`, which runs `_bound_sync`. Within a folder they start in
   the order above, each waiting at most 10 seconds for the earlier ones. Questions share a running job and wait at most 10 seconds. A job lasts as long as the sync it started or found
   running. Questions answered by Oura's second pass also wait for `oura-ext` within the same 10 seconds.
+- **The phone's own time:** a phone app sync stores the device's `last_sync` as `phone_last_sent` in the run's counts, if
+  it is a timestamp with an offset. For `eva01`, `fresh.py` takes it from each phone's last good sync (the latest of
+  several phones). Older than the setting: every note about the source carries the time, also after a good sync, and the
+  source is asked again after 15 minutes. Conduit gives a phrase instead of a timestamp; Oura and HAE give nothing.
 - **Notes** come from `import_run`: "failed" only if a sync newer than the last good one failed, "still running" only
   while the job runs. A try that left no run (a refusal, nothing shared, an error before the sync began) is remembered
   in memory until a good sync replaces it. A failure is left unreported, so the next `op=sync` still names it.

@@ -14,14 +14,18 @@ could leave out last night because nobody had synced, without a warning.
   is. The sync finishes in the background.
 - **A failed sync and data that was never sent are told apart.** "A newer sync failed" is one note; "the phone hasn't
   sent any readings after 2026-12-24 yet" is another. Either way, a question about 15 minutes later tries again.
+- **A quiet phone is named.** A sync can work and still bring old data. If EVA01 Connect's phone last sent health data
+  longer ago than your setting, every such answer says when that was, for example "the phone had last sent health data at
+  2026-12-24 08:00".
 - **Never** for DNA, labs, records or a time long past, and never on a timer of its own. The daily check you scheduled
   counts as a question.
 - **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
 
 **Known limits**
 - A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
-- Only the newest day is checked: if the phone sent part of today, or Oura counts a nap as sleep but the night is missing, the answer can't
-  tell that more is on its way.
+- For Oura, Conduit and Health Auto Export only the newest day is checked: if part of today is there, or Oura counts a nap
+  as sleep but the night is missing, the answer can't tell that more is on its way.
+- With several phones on EVA01 Connect, the time in the note is that of the phone that sent last.
 - If one of two phones on the same app fails, the note names that phone, and it is asked again with the next sync.
 - Tested with invented data. How long a real first sync of the morning takes depends on Oura and your connection.
 
