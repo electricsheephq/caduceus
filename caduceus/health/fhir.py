@@ -243,43 +243,27 @@ def _stale(document, identity, key, legacy_key=None):
     return superseded == key or (legacy_key is not None and superseded == legacy_key)
 
 
-def _newer(new, old):
-    """1 or -1 when the documents say which version is newer (``meta.lastUpdated``, else ``issued``), otherwise 0."""
-    for read in (lambda d: _report_object(d.get("meta")).get("lastUpdated"), lambda d: d.get("issued")):
-        a, b = _instant(read(new)), _instant(read(old))
-        if a and b and a != b:
-            return 1 if a > b else -1
-    return 0
+def _order(new, old):
+    """Above 0 when document *new* is the newer version: by status (preliminary, final, corrected), then by
+    ``meta.lastUpdated`` or ``issued`` where both give it."""
+    times = [[_instant(v) for v in (_report_object(d.get("meta")).get("lastUpdated"), d.get("issued"))] for d in (new, old)]
+    return _report_rank(new) - _report_rank(old) or next(
+        ((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
 
 
 def _replaces(new, old, identity):
-    """Whether *new* is a newer version of *old*: (row, document) pairs of one code that *identity* sent.
-
-    Status decides first (preliminary, final, corrected), then the version. Results at different times are one record
-    only when that is certain: a URL names it, or the patient agrees, or a correction arrived later."""
+    """Whether *new* is a newer version of *old*: (row, document) pairs of one test, both sent by *identity*. At another
+    time that must be certain: the identity is a URL, the patient agrees, or a correction arrived later."""
     (row, document), (old_row, old_document) = new, old
-    order = _report_rank(document) - _report_rank(old_document) or _newer(document, old_document)
+    order = _order(document, old_document)
     if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):
         return order > 0
-    patient, old_patient = (_report_object(d.get("subject")).get("reference") for d in (document, old_document))
-    if patient and old_patient and patient != old_patient:
+    patients = {_report_object(d.get("subject")).get("reference") for d in (document, old_document)}
+    if len(patients - {None}) > 1:
         return False
     if _report_rank(document) == 2 and row["id"] > old_row["id"]:
         return order >= 0
-    return order > 0 and (":" in identity or bool(patient and old_patient))
-
-
-def _withdraw_replaced(vault, identity, system, code, name, counts, resolver):
-    """Withdraw what *identity* sent for this test before its newest version, whatever the import order."""
-    sent = [(row, json.loads(row["raw_json"])) for row in vault.execute(
-        "SELECT id,name,effective_at,raw_json FROM observation WHERE source='fhir' AND code_system IS ? AND code IS ? AND "
-        "EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (system, code, identity))
-        if code is not None or system is not None or _normalized_name(row["name"]) == _normalized_name(name)]
-    for old in [old for old in sent if any(_replaces(new, old, identity) for new in sent)]:
-        _withdraw_row(vault, "observation", old[0], identity)
-        if resolver is not None:
-            resolver.refresh("Observation", old[0]["id"])
-        counts["observation_superseded"] = counts.get("observation_superseded", 0) + 1
+    return order > 0 and (":" in identity or None not in patients)
 
 
 UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*(?:Z|[+-]00:00)")
@@ -333,6 +317,12 @@ def _skip(counts, kind, reason):
     counts[key] = counts.get(key, 0) + 1
 
 
+def _medication_name(resource):
+    """The drug's name, from its concept or from a reference that carries only a display name."""
+    named = _report_object(resource.get("medicationReference")).get("display")
+    return _display(resource.get("medicationCodeableConcept")) or (named if isinstance(named, str) else None)
+
+
 def _medications(vault, resource, source_id, name, counts=None, full_url=None):
     """Write only dates provided by the source, with activity status in metadata.
 
@@ -346,7 +336,7 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
     events = [("start", start, precision)] if start else []
     if status in ("completed", "stopped") and end:
         events.append(("stop", end, end_precision))
-    category = _category([resource.get("medicationCodeableConcept") or {}], Category.MEDICATION)
+    category = _category([resource.get("medicationCodeableConcept") or {"text": name}], Category.MEDICATION)
     if category not in SENSITIVE:
         category = medication_category(name)  # a drug prescribed mainly for a sensitive condition
     identity = _identity(resource, full_url)
@@ -415,9 +405,9 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
     parts = ([(resource, None)] if not components or any(k.startswith("value") for k in resource) else [])
     parts += [(component, component.get("code")) for component in components]
     identity = _identity(resource, full_url)
-    corrected = resource.get("status") in ("corrected", "amended")
     inserted = 0
     for part, component in parts:
+        corrected = resource.get("status") in ("corrected", "amended")
         # Each row stores only its own part of a panel: a sibling's code or value must never ride along under
         # this row's category (a glucose result beside a depression score).
         own = base if component is None else {**parent, "component": [part]}
@@ -490,11 +480,10 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 typed_ids.add(f"Observation/{stored_id}")
             source_ids.update(report_source_ids(meta, existing["source_id"]))
             superseded = {**((stored.get("_caduceus") or {}).get("superseded") or {}), **superseded}
-        # A correction, or a newer version of the same record with the same value, brings its own status and range.
-        fresh = corrected or (existing is not None and identity in _resource_ids(stored)
-                              and (_report_rank(resource) - _report_rank(stored) or _newer(resource, stored)) > 0)
+            # A newer version of the same record brings its own status and range, as a correction does.
+            corrected = corrected or identity in _resource_ids(stored) and _order(resource, stored) > 0
         superseded = {rid: copy for rid, copy in superseded.items() if rid not in identities}
-        if fresh or existing is None:
+        if corrected or existing is None:
             document, scope = own, full_url
         else:
             document = json.loads(existing["raw_json"])
@@ -517,19 +506,27 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 categories[category_code] = categories.get(category_code, 0) + 1
         elif existing:
             # Natural-key dedupe must retain all resource ids for later corrections.
-            if fresh:
+            if corrected:
                 vault.execute("UPDATE observation SET raw_json=?,name=?,category=?,source_id=?,"
                               "ref_low=?,ref_high=?,interpretation=? WHERE id=?",
                               (raw, name, category.value, source_id, ref_low, ref_high, interpretation, existing["id"]))
             else:
                 vault.execute("UPDATE observation SET raw_json=? WHERE id=?", (raw, existing["id"]))
             search.index_doc(vault, kind="observation", ref=str(existing["id"]),
-                             title=name if fresh else existing["name"], body=raw,
-                             category=category if fresh else existing["category"], ts=when)
+                             title=name if corrected else existing["name"], body=raw,
+                             category=category if corrected else existing["category"], ts=when)
         if resolver is not None:
             resolver.refresh("Observation", cur.lastrowid if cur.rowcount else existing["id"])
-        if identity:
-            _withdraw_replaced(vault, identity, system, code, name, counts, resolver)
+        sent = vault.execute("SELECT * FROM observation WHERE source='fhir' AND code_system IS ? AND code IS ? AND EXISTS "
+                             "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)",
+                             (system, code, identity)).fetchall()
+        kept = {row["id"] for row, _ in current_results(sent)}
+        for row in sent:  # the resource's own older versions, whatever the import order
+            if row["id"] not in kept:
+                _withdraw_row(vault, "observation", row, identity)
+                counts["observation_superseded"] = counts.get("observation_superseded", 0) + 1
+                if resolver is not None:
+                    resolver.refresh("Observation", row["id"])
     return inserted
 
 
@@ -559,7 +556,7 @@ def _retract(vault, resource, kind, counts, full_url=None):
     if identity is None:
         return
     if kind.startswith("Medication"):
-        name = _display(resource.get("medicationCodeableConcept"))
+        name = _medication_name(resource)
         period = resource.get("effectivePeriod") or {}
         start, _ = _date_value(period.get("start") or resource.get("effectiveDateTime") or resource.get("authoredOn"))
         _retract_medications(vault, identity, counts, drug=name.strip().lower() if name else None, start=start)
@@ -1177,22 +1174,16 @@ def _retract_report(vault, resource, counts, full_url=None, resolver=None):
             resolver.refresh("ImagingStudy", row["id"])
 
 
-# What reading a field of the wrong shape raises; a database that is locked, full or damaged still stops the import.
-_UNREADABLE = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError, sqlite3.InterfaceError,
-               sqlite3.ProgrammingError)
-
-
 def ingest(vault, document, source_id, *, cancel=None, run_id=None):
     """Shared local ingestion. One malformed record is skipped and counted; the rest of the file is read."""
     counts = {"observation": 0, "condition": 0, "medication": 0, "report": 0, "ignored": 0,
               "ignored_by_type": {}, "observation_by_category": {}}
     resources, current = [(document, None)], {}
-    if not isinstance(document, dict):
-        raise ValueError("not a FHIR resource")
     while True:
         try:
             return _ingest(vault, resources, current, counts, source_id, cancel, run_id)
-        except _UNREADABLE:
+        except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError,
+                sqlite3.InterfaceError, sqlite3.ProgrammingError):  # a locked or damaged database still stops the import
             if not current:  # the file's own structure, not one record
                 raise
             counts.clear()  # the record's transaction was rolled back, so its counts are too
@@ -1211,9 +1202,9 @@ def _ingest(vault, resources, current, counts, source_id, cancel, run_id):
         if processed and processed % 10_000 == 0 and run_id is not None:
             sources.update_progress(vault, run_id, counts)
         resource, full_url = resources.pop()
-        kind = resource.get("resourceType") if isinstance(resource, dict) else None
+        kind = resource.get("resourceType")
         if kind == "Bundle":
-            resources.extend(reversed([(e["resource"], e.get("fullUrl")) for e in resource.get("entry", [])
+            resources.extend(reversed([(_report_object(e["resource"]), e.get("fullUrl")) for e in resource.get("entry", [])
                                        if isinstance(e, dict) and "resource" in e]))
             continue
         current.update(kind=kind, counts=copy.deepcopy(counts))
@@ -1258,7 +1249,7 @@ def _ingest(vault, resources, current, counts, source_id, cancel, run_id):
             if status not in allowed and status != "stopped":
                 _skip(counts, kind, "status")
                 continue
-            name = _display(resource.get("medicationCodeableConcept"))
+            name = _medication_name(resource)
             if not name or not name.strip():
                 _skip(counts, kind, "name")
                 continue

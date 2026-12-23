@@ -3,6 +3,8 @@ import html
 import json
 import re
 import sqlite3
+import zipfile
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -207,3 +209,71 @@ def test_an_entry_that_is_no_record_is_counted_and_a_locked_database_still_fails
     monkeypatch.setattr(fhir, "_observations", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
     with pytest.raises(sqlite3.OperationalError):
         fhir.ingest(vault, lab(97), None)
+
+
+# 4. Medications
+
+def order(rid, day, status="active", name="Ozempic 0.5 mg/dose pen", reference=False, **extra):
+    named = {"medicationReference": {"reference": "Medication/m", "display": name}} if reference else {
+        "medicationCodeableConcept": {"text": name}}
+    return {"resourceType": "MedicationRequest", "id": rid, "status": status, "authoredOn": day, **named, **extra}
+
+
+def weigh(chart, *days, records=(), name="export.zip", status="succeeded"):
+    """An invented Apple Health export: one weight a day, and files for its clinical-records folder."""
+    rows = "".join(f'<Record type="HKQuantityTypeIdentifierBodyMass" sourceName="Scale" unit="kg" value="80" '
+                   f'startDate="{day} 07:00:00 +0000" endDate="{day} 07:00:00 +0000"/>' for day in days)
+    path = chart.tmp / name
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("apple_health_export/export.xml", f'<?xml version="1.0"?>\n<HealthData>{rows}</HealthData>')
+        for i, text in enumerate(records):
+            archive.writestr(f"apple_health_export/clinical-records/Observation-{i}.json", text)
+    assert ops.capture_tool(chart.ctx, {"op": "import", "path": str(path)})["status"] == status
+
+
+def test_a_medication_named_by_reference_is_read(chart):
+    reply = chart(order("m1", "2025-01-05", name="Metformin 500 mg tablet", reference=True), order("m2", "2025-02-01", name="", reference=True))
+    assert reply["counts"]["medication"] == 1 and reply["counts"]["skipped:MedicationRequest:name"] == 1
+    assert chart.trend(op="compare", metric="weight", drug="metformin")["pivot"] == "2025-01-05"
+    assert "Metformin 500 mg tablet start 2025-01-05 Health records" in chart.page()
+
+
+def ago(days):
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def test_renewals_are_one_course_from_its_first_day(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(200), "completed"), order("m2", ago(110), "completed"), order("m3", ago(20)))
+    reply = chart.trend(op="compare", metric="weight", drug="semaglutide")
+    assert reply["pivot"] == ago(200)
+    assert reply["other_starts"] == [{"date": ago(110), "renewal": True}, {"date": ago(20), "renewal": True}]
+    page = chart.page()
+    assert f"Ozempic 0.5 mg/dose pen start; prescribed again 2 times, last on {ago(20)} {ago(200)} Health records" in page
+    assert f"before Ozempic started ({ago(200)})" in page and "no longer taken" not in page
+
+
+def test_a_new_strength_is_named_and_a_stop_ends_the_course(chart):
+    weigh(chart, *map(ago, range(1, 60)))
+    chart(order("m1", ago(200), "completed", "Ozempic 0.25 mg/dose pen"), order("m2", ago(170)))
+    assert chart.trend(op="compare", metric="weight", drug="semaglutide")["pivot"] == ago(200)
+    assert (f"Ozempic 0.25 mg/dose pen start; prescribed again 1 time, last on {ago(170)} as Ozempic 0.5 mg/dose pen {ago(200)}"
+            in chart.page())
+    for event, day in (("stop", ago(150)), ("start", ago(40))):
+        ops.capture_tool(chart.ctx, {"op": "medication", "drug": "semaglutide", "event": event, "date": day, "confirm": True})
+    chart(order("m3", ago(30), "completed"))
+    reply = chart.trend(op="compare", metric="weight", drug="semaglutide")
+    assert reply["pivot"] == ago(40)
+    assert [(s["date"], s["renewal"]) for s in reply["other_starts"]] == [(ago(200), False), (ago(170), True), (ago(30), True)]
+    page = chart.page()
+    assert f"before Semaglutide started ({ago(40)})" in page
+    assert f"Semaglutide start; prescribed again 1 time, last on {ago(30)} as Ozempic 0.5 mg/dose pen {ago(40)} You" in page
+
+
+def test_a_hidden_start_is_counted_and_never_listed(chart):
+    ops.capture_tool(chart.ctx, {"op": "medication", "drug": "warfarin", "event": "start", "date": "2025-01-05",
+                                 "text": "during the pregnancy", "confirm": True})
+    chart(order("m1", "2025-02-05", name="Warfarin 5 mg"))
+    chart.ctx.config["hidden_categories"] = ["reproductive"]
+    reply = chart.trend(op="compare", metric="weight", drug="warfarin")
+    assert (reply["pivot"], reply["withheld"]) == ("2025-02-05", 1) and "2025-01-05" not in json.dumps(reply)

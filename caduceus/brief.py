@@ -69,8 +69,8 @@ _SOURCE = {"fhir": "Health records", "apple_health": "Apple Health", "user": "Yo
 _UNIT = {"count/min": "bpm", "count": "steps"}
 
 
-def _value(value, converted=False) -> str:
-    """A result as it was recorded: 0.004, 8.1 or 168, never 0, 8.10 or 168.00. A *converted* one has two decimals."""
+def _value(value) -> str:
+    """A result as it was recorded: 0.004, 8.1 or 168, never 0, 8.10 or 168.00."""
     if value is None:
         return "–"
     try:
@@ -79,8 +79,7 @@ def _value(value, converted=False) -> str:
         return _e(value)
     if not math.isfinite(number):
         return "–"
-    text = f"{number:,.2f}" if converted else f"{Decimal(repr(number)):,f}"
-    return text.rstrip("0").rstrip(".") if "." in text else text
+    return f"{Decimal(repr(number)):,f}".removesuffix(".0")
 
 
 def _medications(vault) -> list[dict]:
@@ -142,7 +141,11 @@ def _meds_section(meds, hidden) -> tuple[str, int]:
     brand, dose = any(m["brand"] for m in meds), any(m["dose"] for m in meds)  # no empty columns
 
     def row(m):
-        event = _EVENT.get(m["event"], m["event"]) + (" (no longer taken; stop date unknown)" if _not_current(m) else "")
+        event, again = _EVENT.get(m["event"], m["event"]), m["renewed"]
+        if again:
+            event += f"; prescribed again {len(again)} time{'s'[:len(again) - 1]}, last on {again[-1]['occurred_on']}"
+            event += f" as {display_drug(again[-1]['drug'])}" if again[-1]["drug"] != m["drug"] else ""
+        event += " (no longer taken; stop date unknown)" if _not_current(m) else ""
         cells = [display_drug(m["drug"])] + ([m["brand"] or ""] if brand else []) + [event]
         cells += ([m["dose"] or ""] if dose else []) + [(m["occurred_on"] or "")[:10] or "date unknown",
                                                         _SOURCE.get(m["source"], m["source"])]
@@ -369,6 +372,10 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
                    if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
         points.sort(key=lambda p: fhir._instant(p["date"]))
+        for p in points:
+            if p.get("converted_from"):  # only a converted number is rounded, never a recorded one
+                p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
+                p["reference_range"] = dict(zip(p["reference_range"], limits))
         others = "; ".join(test["name"] for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         converted = Counter(p["converted_from"] for p in points[-12:] if p.get("converted_from"))
@@ -385,7 +392,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
         rows = "".join(
             f"<tr><td>{_e(_result_day(p['date'], fhir))}</td><td>"
-            f"{_value(p['value'], p.get('converted_from')) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
+            f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
@@ -408,17 +415,17 @@ def _result_day(when, fhir) -> str:
 def _point_range(point) -> str:
     if point.get("reference_range_mismatch"):
         return "not comparable: different units"
-    return _range(point.get("reference_range"), point.get("converted_from"))
+    return _range(point.get("reference_range"))
 
 
-def _range(ref, converted=False) -> str:
+def _range(ref) -> str:
     if not isinstance(ref, dict) or (ref.get("low") is None and ref.get("high") is None):
         return ""
     if ref.get("low") is None:
-        return f"below {_value(ref['high'], converted)}"
+        return f"below {_value(ref['high'])}"
     if ref.get("high") is None:
-        return f"above {_value(ref['low'], converted)}"
-    return f"{_value(ref['low'], converted)} to {_value(ref['high'], converted)}"
+        return f"above {_value(ref['low'])}"
+    return f"{_value(ref['low'])} to {_value(ref['high'])}"
 
 
 def _genes_section(vault, meds, policy, genes=None) -> tuple[str, int]:
@@ -488,7 +495,7 @@ def _lane(fn):
 
 
 def write_brief(vault, samples, out_dir, *, policy, today=None, specialty="general", questions=None) -> Path:
-    from .ops import medication_visible
+    from .ops import courses, medication_visible
     from .tools import ToolError
 
     specialties = json.loads((Path(__file__).parent / "knowledge" / "data" / "specialties.json").read_text(encoding="utf-8"))
@@ -504,7 +511,7 @@ def write_brief(vault, samples, out_dir, *, policy, today=None, specialty="gener
     # Each medication passes the policy on its own category (a contraceptive is reproductive), once, here: every
     # section below sees only the medications the policy shows.
     meds = [m for m in recorded if medication_visible(policy, m["category"], text=medication_text(vault, m))]
-    hidden_meds = len(recorded) - len(meds)
+    hidden_meds, meds = len(recorded) - len(meds), courses(vault, meds)
     sections, withheld = [], 0
     for build in (lambda: _allergies_section(vault, policy, meds), lambda: _meds_section(meds, hidden_meds),
                   lambda: _procedures_section(vault, policy), lambda: _trend_section(samples, meds, policy, today),

@@ -709,15 +709,40 @@ def same_drug(asked: str, recorded: str) -> bool:
     return asked_l == recorded_l or (len(asked_l) >= 4 and (asked_l in words or (canonical or "") in words))
 
 
-def _drug_start(vault, drug: str, policy) -> tuple[date | None, int]:
-    """The latest recorded start of *drug* (the current course when it was stopped and restarted), and how many
-    matching starts the policy hid. A start the records give only to the month or year is no pivot."""
+def courses(vault, events) -> list[dict]:
+    """The events in order, without the prescriptions that renew a drug already started and not stopped: those are under
+    ``renewed`` of the start that began the course, which takes their status. A record's ``authoredOn`` is the day a
+    prescription was written, not the day the drug was first taken."""
+    written = {row[0] for row in vault.execute(
+        "SELECT ref FROM search_doc WHERE kind='medication' AND ref NOT LIKE 'user:%' AND json_extract(body,'$.authoredOn') "
+        "NOT NULL AND coalesce(json_extract(body,'$.effectivePeriod.start'),json_extract(body,'$.effectiveDateTime')) IS NULL")}
+    begun, found = {}, []
+    for event in ({**event, "renewed": []} for event in events):
+        drug = canonical_drug(event["drug"]) or re.split(r"\s+\d", event["drug"])[0]
+        if event["event"] == "start" and begun.get(drug) and event["source"] == "fhir" and str(event["id"]) in written:
+            begun[drug]["renewed"].append(event)
+            if begun[drug]["source"] == "fhir":  # what the user said about their own start stays
+                begun[drug]["note"] = event["note"]
+            continue
+        if event["event"] in ("start", "stop"):
+            begun[drug] = event if event["event"] == "start" else None
+        found.append(event)
+    return found
+
+
+def _drug_start(vault, drug: str, policy, others=None) -> tuple[date | None, int]:
+    """The day the latest recorded course of *drug* began, and how many matching starts the policy hid. The other
+    visible starts are added to *others*. A start the records give only to the month or year is no pivot."""
     rows = [r for r in vault.execute(
-        "SELECT * FROM medication_event WHERE event='start' ORDER BY occurred_on")
+        "SELECT * FROM medication_event WHERE event IN ('start','stop') ORDER BY occurred_on,id")
         if same_drug(drug, r["drug"]) or same_drug(drug, r["brand"] or "")]
-    shown = [r for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
+    seen = [r for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
+    shown = [r for r in courses(vault, seen) if r["event"] == "start"]
     starts = [r["occurred_on"] for r in shown if r["occurred_on"] and _ISO_DAY.match(r["occurred_on"])]
-    hidden = len(rows) - len(shown)
+    hidden = sum(r["event"] == "start" for r in rows) - sum(r["event"] == "start" for r in seen)
+    if starts and others is not None:
+        others += [{"date": e["occurred_on"], "renewal": e is not r} for r in shown for e in (r, *r["renewed"])
+                   if e["occurred_on"] != starts[-1]]
     if starts:
         return date.fromisoformat(starts[-1][:10]), hidden
     if hidden:
@@ -849,7 +874,7 @@ def trend_tool(ctx, args: dict) -> dict:
             if drug_pivot:
                 if not args.get("drug"):
                     raise ToolError("give a pivot date or a drug whose start date is recorded")
-                pivot, hidden = _drug_start(store.vault, drug, policy)
+                pivot, hidden = _drug_start(store.vault, drug, policy, other_starts := [])
                 if pivot is None:  # the drug's start is hidden: nothing about it, not even its date
                     result = {"metric": metric, **_withheld(hidden)}
                     if note:
@@ -869,6 +894,8 @@ def trend_tool(ctx, args: dict) -> dict:
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
+                if other_starts:
+                    result["other_starts"] = other_starts
             end = pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
