@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        surface: [records]
+        surface: [oura]
         shard: [0, 1, 2, 3]
     env:
       PEOPLE: ${{ inputs.people || '2500' }}

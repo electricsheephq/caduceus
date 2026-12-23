@@ -71,10 +71,10 @@ class Home:
         """Make Caduceus believe it is noon UTC on ``today`` (call again to move to a later day)."""
         self._thaw()
         import caduceus.health
-        import caduceus.ops  # noqa: F401
 
-        for info in pkgutil.iter_modules(caduceus.health.__path__):
-            importlib.import_module("caduceus.health." + info.name)
+        for package in (caduceus, caduceus.health):  # the brief and other lazy modules read the date too
+            for info in pkgutil.iter_modules(package.__path__):
+                importlib.import_module(package.__name__ + "." + info.name)
 
         class _Meta(type):
             def __instancecheck__(cls, other):
