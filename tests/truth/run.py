@@ -3,7 +3,7 @@
     python tests/truth/run.py SURFACE --start 0 --count 1000 --workers 2 --out found.jsonl
 
 A surface is ``tests/truth/<SURFACE>.py`` with ``check(seed) -> list[Violation]``. Same seed, same person, always.
-Exit 1 when anything that can happen in real use (common or plausible) was found."""
+Exit 1 when anything that can happen in real use (common or plausible) was found, unless ``known.txt`` lists its rule."""
 from __future__ import annotations
 
 import argparse
@@ -30,6 +30,15 @@ def one(job):
         return seed, [Violation(surface, seed, "CRASH", "checker-or-tool-raised", traceback.format_exc()[-1500:])]
 
 
+def known_rules(surface):
+    """Rules of *surface* that known.txt accepts. Every line is "surface rule  reason"."""
+    lines = (Path(__file__).parent / "known.txt").read_text(encoding="utf-8").splitlines()
+    rows = [line.split(None, 2) for line in lines if line.strip() and not line.startswith("#")]
+    if short := [row for row in rows if len(row) < 3]:
+        raise SystemExit(f"known.txt: give a reason for {short}")
+    return {rule for name, rule, _ in rows if name == surface}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("surface")
@@ -52,9 +61,13 @@ def main(argv=None):
         out.close()
     print(f"{args.surface}: {args.count} people from seed {args.start}, {found} with a violation, "
           f"{time.monotonic() - began:.0f} s")
+    known = known_rules(args.surface)
     for (kind, rule, realism), n in tally.most_common():
-        print(f"  {n:6d}  {kind:14s} {realism:9s} {rule}")
-    return int(any(realism != "ghost" for _, _, realism in tally))
+        print(f"  {n:6d}  {kind:14s} {'known' if rule in known else realism:9s} {rule}")
+    new = sorted({rule for kind, rule, realism in tally if realism != "ghost" and (rule not in known or kind == "CRASH")})
+    if new:
+        print(f"{args.surface}: wrong numbers that are not a known limit: {', '.join(new)}")
+    return int(bool(new))
 
 
 if __name__ == "__main__":

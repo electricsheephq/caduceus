@@ -1,16 +1,16 @@
 name: Number truth
-# Invented people with messy exports; every answer is compared with an independent one. Big runs, on demand.
+# Invented people with messy exports; every answer is compared with one worked out separately.
+# On a pull request: a few hundred people per source. By hand: as many as you ask for.
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       people:
-        description: "People per surface and shard"
+        description: "People per source and shard"
         default: "2500"
       start:
         description: "First seed"
         default: "0"
-  push:
-    branches: ["push/**"]
 permissions:
   contents: read
 concurrency:
@@ -18,17 +18,18 @@ concurrency:
   cancel-in-progress: true
 jobs:
   truth:
-    name: ${{ matrix.surface }} ${{ matrix.shard }}
+    name: Number truth (${{ matrix.surface }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        surface: [oura]
-        shard: [0, 1, 2, 3]
+        surface: [apple, phone, oura, records]
+        shard: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[1, 2, 3, 4]' || '[0]') }}
     env:
-      PEOPLE: ${{ inputs.people || '2500' }}
+      PEOPLE: ${{ inputs.people || '250' }}
       START: ${{ inputs.start || '0' }}
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,7 +41,7 @@ jobs:
       - name: Check the people
         run: >
           python tests/truth/run.py "${{ matrix.surface }}" --workers 4
-          --start "$((START + PEOPLE * ${{ matrix.shard }}))" --count "$PEOPLE"
+          --start "$((START + PEOPLE * (SHARD > 0 ? SHARD - 1 : 0)))" --count "$PEOPLE"
           --out "found-${{ matrix.surface }}-${{ matrix.shard }}.jsonl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

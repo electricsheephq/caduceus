@@ -1,0 +1,2 @@
+# Known limits: wrong numbers the checkers may find without failing. One per line: surface, rule, reason.
+# Fixing one? Remove its line in the same pull request. A crash always fails.
