@@ -1,2 +1,15 @@
 # Known limits: wrong numbers the checkers may find without failing. One per line: surface, rule, reason.
 # Fixing one? Remove its line in the same pull request. A crash always fails.
+apple hae-daily-and-hourly-added-up  One Health Auto Export zip with daily totals, hourly totals and readings of the same day counts them twice.
+phone unfinished-day-of-a-higher-ranked-source-hides-a-full-day  A synced source that stopped during a past day still answers for it; only an Apple export's last day is handled.
+phone eva01-vanished-metric-keeps-old-value  EVA01 doesn't say that a value was deleted, so the old one stays.
+oura first-day-partial  The first day of heart rate and battery readings starts at UTC midnight, so it covers part of the local day.
+oura text-only-tag  Tags with only free text are not listed by op=tags; op=oura shows them.
+oura night-gone  A night that disappears without Oura's "deleted" mark keeps its readings.
+oura night-replaced  As night-gone: the old night's readings stay beside the new ones.
+oura gone-record-still-listed  op=oura lists stored records that Oura no longer returns.
+oura session-deleted  Deleted sessions still count.
+oura tag-deleted  Deleted tags still count.
+oura no-personal-scope  Without the "personal info" permission the account can't be checked, so later edits of a session are not taken.
+oura machine-day-behind  Records for tomorrow, by the computer's date, wait for the next sync.
+oura late-revision  A baseline moves when night-gone or machine-day-behind changes the nights it is taken from.
