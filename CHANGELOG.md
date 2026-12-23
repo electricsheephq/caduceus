@@ -23,7 +23,7 @@ could leave out last night because nobody had synced, without a warning.
 
 **Fixed: the daily check took today's steps for a full day.** After two quiet days, the first steps of the morning could
 be reported as an unusually low average. Steps now compare the last three full days. And if something could not be
-checked, for example because today's resting heart rate isn't there yet, the check says why. We found this by letting a
+checked, for example because today's resting heart rate isn't there yet, `op=check` says why. We found this by letting a
 real model answer questions about invented people.
 
 **Known limits**

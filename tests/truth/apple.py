@@ -701,7 +701,8 @@ def _read_metrics(home, check, series):
 
 
 def _read_check(home, check, series, today):
-    """op=check against its stated windows: the last three days, all present, compared with the days before them."""
+    """op=check against its stated windows: the last three days, all present, compared with the days before them;
+    for steps the last three full days, if today has steps too."""
     answer = home.trend(op="check")
     limits = {"resting_heart_rate": 10, "sleep_hours": 5, "weight": 2, "steps": 0.4}
     rows = {row["metric"]: row for row in answer.get("checked", ())}
@@ -711,8 +712,11 @@ def _read_check(home, check, series, today):
         return
     for metric, limit in limits.items():
         days = {(today - date.fromisoformat(d)).days: p["value"] for d, p in series.get(metric, {}).items()}
-        recent = [v for back, v in days.items() if 0 <= back <= 2]
-        before = [v for back, v in days.items() if 3 <= back <= 30]
+        skip = int(metric == "steps")
+        recent = [v for back, v in days.items() if skip <= back <= 2 + skip]
+        before = [v for back, v in days.items() if 3 + skip <= back <= 30]
+        if metric == "steps" and 0 not in days:
+            recent = []
         if metric == "weight":
             before = [v for back, v in days.items() if 7 <= back <= 9]
             value = sum(recent) / len(recent) if len(recent) >= 2 else None
