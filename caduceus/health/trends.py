@@ -553,6 +553,7 @@ def trend_svg(points, *, unit, title, markers=()) -> str:
     parts.append('<path d="' + path + '" fill="none" stroke="#226699" stroke-width="2"/>')
     if len(values) <= 24:  # sparse series (lab results): show each measurement
         parts += [f'<circle cx="{x(d):.2f}" cy="{y(v):.2f}" r="3.5" fill="#226699"/>' for d, v in values]
+    taken = {222: [], 236: []}  # the two rows of labels under the chart
     for marker in markers:
         parsed = _day(marker.get("day") or marker.get("date"))
         if parsed is None:
@@ -560,10 +561,15 @@ def trend_svg(points, *, unit, title, markers=()) -> str:
         day = parsed.toordinal()
         if values and first <= day <= last:
             xpos = x(day)
-            anchor = ' text-anchor="end"' if xpos > right - 120 else ""
+            anchor = ' text-anchor="end"' if xpos + 7.5 * len(str(marker.get("label", ""))) > right + 15 else ""
             parts.append(f'<path d="M{xpos:.2f},40 L{xpos:.2f},{bottom + 5:.0f}" stroke="#777" stroke-dasharray="4 3"/>')
-            parts.append(f'<text x="{xpos + (-4 if anchor else 4):.2f}" y="222"{anchor} font-size="13" fill="#333">'
-                         + _xml_text(marker.get("label", "")) + '</text>')
+            text, at = _xml_text(marker.get("label", "")), xpos + (-4 if anchor else 4)
+            start, end = (at - 7.5 * len(text), at) if anchor else (at, at + 7.5 * len(text))
+            row = next((y for y, spans in taken.items() if all(end < a or start > b for a, b in spans)), None)
+            if row is None:
+                continue  # no room: the line stays, and the table above has the date
+            taken[row].append((start, end))
+            parts.append(f'<text x="{at:.2f}" y="{row}"{anchor} font-size="13" fill="#333">' + text + '</text>')
     parts.append('</svg>')
     return "".join(parts)
 

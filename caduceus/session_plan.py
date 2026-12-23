@@ -78,7 +78,8 @@ def session_plan(ctx, args):
             points = values.get("points", []) + values.get("unplotted_points", [])
             if points:
                 latest = max(points, key=lambda p: (ops._need("health.fhir", "_instant")(p["date"]), p["observation_id"]))
-                clinical.append({**series, **_point(latest)})
+                specimen = {key: values[key] for key in ("specimen_note", "other_specimen") if key in values}
+                clinical.append({**series, **specimen, **_point(latest)})
         metrics = ops._need("health.trends", "metrics")(samples) if samples is not None else []
         if allowed(policy, Category.WELLNESS):
             signals = ops._need("health.trends", "daily_check")(samples)["signals"] if samples is not None else []

@@ -1453,6 +1453,19 @@ def _reference_ranges(document):
     return result
 
 
+_NOT_BLOOD = re.compile(r"\b(?:urin|stool|fa?ec|csf|cerebrospinal|spinal|saliva|semen|sweat|\w*\s?fluid)", re.I)
+_BLOOD = re.compile(r"\b(?:blood|serum|plasma)\b", re.I)
+
+
+def _specimen(document) -> str:
+    """"blood" or "other" if the record itself says, in words, what the sample was."""
+    kinds = [_report_object(s.get("type")) for s in _read_objects(document.get("specimen"))]
+    words = " ".join(str(text) for text in (
+        *(s.get("display") for s in _read_objects(document.get("specimen"))), *(k.get("text") for k in kinds),
+        *(c.get("display") for k in kinds for c in _read_objects(k.get("coding")))) if text)
+    return "blood" if _BLOOD.search(words) else "other" if _NOT_BLOOD.search(words) else ""
+
+
 def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
                        policy=None) -> dict:
     """Return one compatible unit per series, with explicit conversions/exclusions.
@@ -1492,6 +1505,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
+               "_specimen": _specimen(document),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):
@@ -1504,6 +1518,14 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
+    # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
+    # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
+    said = [p.pop("_specimen") for p in points]
+    other, blood_codes = [s == "other" for s in said], {code for codes in ALIASES.values() for code in codes}
+    leave = [away and (not p["code"] or p["code"] in blood_codes or "blood" in said) and not all(other) for away, p in zip(other, points)]
+    apart, points = sum(leave), [p for p, out in zip(points, leave) if not out]
+    specimen_note = ("" if apart == sum(other) else "These results are not from blood, but from another specimen such as urine." if all(other)
+                     else "At least one of these results is from another specimen, such as urine.")
     for point in points:
         scale, offset = None, 0
         quantity = point.pop("_quantity")
@@ -1562,4 +1584,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     return {"name": name, "points": points, "unplotted_points": unplotted, "unit": unit, "other_units": other_units,
             "source_policy": "individual clinical observations; most common unit after known conversions",
             "coverage": covered, "calc_version": "trend/1",
+            **({"other_specimen": {"count": apart, "note": "Results from another specimen, such as urine, are left out."}}
+               if apart else {}),
+            **({"specimen_note": specimen_note} if specimen_note else {}),
             **({"withheld": withheld} if filtered else {})}
