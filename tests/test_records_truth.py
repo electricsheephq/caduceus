@@ -36,9 +36,9 @@ def chart(fake_ctx, tmp_path):
         assert reply["status"] == status, reply
         return reply
 
-    def page(**args):
+    def page(raw=False, **args):
         text = Path(ops.capture_tool(fake_ctx, {"op": "brief", **args})["path"]).read_text(encoding="utf-8")
-        return " ".join(html.unescape(re.sub("<[^>]+>", " ", re.sub("(?s)<(style|svg).*?</\\1>", " ", text))).split())
+        return text if raw else " ".join(html.unescape(re.sub("<[^>]+>", " ", re.sub("(?s)<(style|svg).*?</\\1>", " ", text))).split())
 
     load.ask = lambda name, **window: ops.trend_tool(fake_ctx, {"op": "labs", "lab": name, **window})
     load.values = lambda name: [p["value"] for p in load.ask(name)["points"]]
@@ -61,6 +61,13 @@ def test_a_converted_result_is_rounded_and_says_so(chart):
     chart(lab(53, A1C, unit="mmol/mol", name="Hemoglobin A1c"))
     page = chart.page()
     assert "2025-01-02 7 % " in page and "1 result was converted from mmol/mol" in page
+
+
+def test_no_chart_axis_says_zero_for_a_small_result(chart):
+    chart(lab(0.004, TSH, "2025-01-02", "mIU/L", "TSH"), lab(0.006, TSH, "2025-02-02", "mIU/L", "TSH"))
+    assert "<svg" not in chart.page(raw=True, specialty="endocrinology")
+    chart(lab(2.1, TSH, "2025-03-02", "mIU/L", "TSH"))
+    assert "<svg" in chart.page(raw=True, specialty="endocrinology")
 
 
 @pytest.mark.parametrize("specialty", ["general", "endocrinology"])

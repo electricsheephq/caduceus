@@ -380,7 +380,8 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             continue
         unit = series.get("unit") if isinstance(series.get("unit"), str) else ""
         chart = ""
-        if trends_mod is not None and unit and len(points) > 1:
+        numbers = [abs(p["value"]) for p in points if p.get("value") is not None]
+        if trends_mod is not None and unit and len(numbers) > 1 and max(numbers) >= 0.1:  # its axis has two decimals
             chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
         rows = "".join(
             f"<tr><td>{_e(str(p.get('date'))[:10])}</td><td>"
