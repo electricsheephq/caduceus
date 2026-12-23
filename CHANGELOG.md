@@ -5,8 +5,9 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 ## 0.11.0 — 2026-12-24
 
 **Wrong numbers fixed, and answers that say what is missing.** We tested Caduceus with one million invented people whose
-exports are doubled, half-finished, late or wrongly dated, and fixed the cases that can happen in real use. Answers and
-the brief now carry notes: a day that isn't over, readings left out, or a last sync that failed.
+exports are doubled, half-finished, late or wrongly dated, and fixed most of the wrong numbers this found. The rest are
+under Known limits, and real exports can still differ. Answers and the brief now carry notes: a day that isn't over,
+readings left out, or a last sync that failed.
 
 - **Lab results print as recorded:** `0.004` no longer becomes `0`, and `<9.1` is no longer left out of the general
   brief. The newest version of a result is the one shown. The brief says how many results it leaves out and why, and
@@ -53,7 +54,8 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
   as heart rate, breathing and deep sleep.
 - A workout deleted in Oura still counts if that sync returned no other workout, or if it is older than 14 days.
 - Without Oura's "personal info" permission, or if Oura rejects a login before it expires, the account can't be checked.
-  Without the permission, a stored session, tag or rest mode also keeps its first version, so a rest mode can stay on.
+  Without the permission, a stored session, tag or rest mode also keeps its first version, so a rest mode can stay on,
+  even if you approve the permission later.
 - Data that arrives very late isn't read. For Oura the limit is 14 days, or 7 for daytime heart rate, sessions and its
   older tags without an end, or 62 for rest mode and other tags. It is 62 days for Conduit, EVA01 Connect and phone apps
   (less if you set a shorter first sync), and about 2 days for the Health Auto Export sync. Importing a Health Auto
