@@ -60,11 +60,12 @@ cannot establish cause. Battery readings are available on request.
 
 Each sync reads the last 14 days again for scores, nights and workouts, so late or corrected records and
 permissions approved within that time are filled in. Older gaps stay. A night stops counting when Oura marks it as
-deleted; a night that only stops coming back stays. A workout stops counting when a later sync read its day and Oura
+deleted; a night that only stops coming back loses its hours but keeps its other readings. A workout stops counting when a later sync read its day and Oura
 no longer returned it, and answers say how many were left out. A deleted workout keeps counting if it was the only
 one returned. Sessions and tags deleted in Oura stay.
 
 Run `/caduceus oura connect` again to approve new permissions. The extension reconciles the last seven days, rest
-mode and tags the last 62, and heart rate from two days earlier when it resumes after a longer gap. A rest mode or tag
-that began earlier than that keeps the end it had. It retries up to 16 held windows per collection on each sync. Its status includes held counts and the last pass outcome. A verified conflict is shown beside the stored row with `conflict_version: true`, while trends
+mode and `enhanced_tag` the last 62, and heart rate from two days earlier when it resumes after a longer gap. A rest mode
+or tag that began earlier than that keeps the end it had. It retries up to 16 held windows per collection on each sync.
+Its status includes held counts and the last pass outcome. A verified conflict is shown beside the stored row with `conflict_version: true`, while trends
 use the stored row. Disconnect keeps local data. Erase removes it along with the rest of the vault.

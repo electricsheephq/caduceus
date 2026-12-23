@@ -2,6 +2,80 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.11.0 — 2026-12-24
+
+**Wrong numbers fixed, and answers that say what is missing.** We tested Caduceus with one million invented people whose
+exports are doubled, half-finished, late or wrongly dated, and fixed most of the wrong numbers this found. The rest are
+under Known limits, and real exports can still differ. Answers and the brief now carry notes: a day that isn't over,
+readings left out, or a last sync that failed.
+
+- **Lab results print as recorded:** `0.004` no longer becomes `0`, and `<9.1` is no longer left out of the general
+  brief. The newest version of a result is the one shown. The brief says how many results it leaves out and why, and
+  names the same test filed under another name. If a laboratory gives several ranges, for example by sex, the brief says
+  so and doesn't pick one.
+- **A lab asked for by name answers only with that test.** "AST" could return "Fasting glucose". Now a value comes from
+  a code, a known short name or the same test name ("total cholesterol", "platelets" and "hemoglobin A1c" find the usual
+  spellings). A test whose name says ratio or % is not taken for the plain test. Anything else returns names without
+  values, and your agent asks. Results that say they are from urine or another specimen are kept out of a blood series
+  or carry a note.
+- **Repeat prescriptions of one medicine share a row** in the brief, with a count. A new strength or a combination keeps
+  its own row. "Before and after" starts on the first day of the course, whatever the strength, and lists the other
+  starts. A recorded stop, or more than 400 days after a completed prescription, begins a new course.
+- **Medicine labels** under the brief's charts no longer overlap.
+- **A brief for one specialty** now names the tests that are on file without a standard code. Before, an endocrinology
+  brief could leave out the only HbA1c without saying so.
+- **Allergies and operations** are read from FHIR records and Apple Health clinical records, and your agent can record
+  what you tell it. The brief shows both near the top, and shows when an allergy has the same name as a current
+  medication. If a journal note mentions an allergy, the brief names its date. Files you imported earlier need one
+  `caduceus_capture op=replay`; your agent offers it.
+- **A second Apple Health export:** each day answers with the newest export that has data for it. Before, corrected or
+  deleted readings were added to the old ones.
+- **The last day of an Apple Health export** is usually half a day. For daily totals and sleep, the source with the
+  fullest day now answers for it, unless another source ranks above Apple Health (for sleep, Oura does by default).
+- **Body fat** is answered in percent. Before, 22 % came back as `0.22 %`.
+- **Units:** calories written `Cal` and weights in stone are read. Readings in a unit Caduceus can't convert are left
+  out, and the answer says how many.
+- **Oura:** another account can no longer overwrite your data. Each sync reads the last 14 days of scores, nights and
+  workouts again (7 days for daytime heart rate and sessions, 62 for rest mode and tags), so late and corrected records
+  arrive. Nights marked as deleted stop counting, and workouts Oura no longer returns are left out, with a note. A rest
+  mode or tag that lasted more than a week now gets its end. Before, rest mode could stay on in your daily scores for
+  good, and a long "sick" tag could count as one day.
+- **Health Auto Export:** a file replaces only the part of a day it covers, an older file no longer overwrites newer
+  data, and the summary of a night that crosses noon stays whole. A sync asks again for days it could not read.
+- **Conduit:** each sync reads the last 62 days again, so a day that arrived late is picked up.
+- **One malformed health record** no longer stops a file: it is skipped and counted.
+
+**Known limits**
+- An empty day in a new export or sync can also mean missing history, so the older value stays. Deleting the only
+  reading of a day therefore doesn't remove it. Deleted Oura sessions and tags still count.
+- A reading you delete on the phone keeps its last daily value if it came through EVA01 Connect. That app can't yet say
+  "deleted", and it looks the same as a sync during which the phone was locked.
+- A night that disappears from Oura without being marked as deleted loses its hours but keeps its other readings, such
+  as heart rate, breathing and deep sleep.
+- A workout deleted in Oura still counts if that sync returned no other workout, or if it is older than 14 days.
+- Without Oura's "personal info" permission, or if Oura rejects a login before it expires, the account can't be checked.
+  Without the permission, a stored session, tag or rest mode also keeps its first version, so a rest mode can stay on,
+  even if you approve the permission later.
+- Data that arrives very late isn't read. For Oura the limit is 14 days, or 7 for daytime heart rate, sessions and its
+  older tags without an end, or 62 for rest mode and other tags. It is 62 days for Conduit, EVA01 Connect and phone apps
+  (less if you set a shorter first sync), and about 2 days for the Health Auto Export sync. Importing a Health Auto
+  Export file fills a gap left by that sync.
+- A night that Health Auto Export sends as single sleep stages is still split at noon.
+- Two short cures of the same medicine less than 400 days apart count as one course; the other start is listed.
+- A lab result that was withdrawn returns if you import an older file afterwards. Two final versions with the same id
+  and no version or issue date are both shown.
+- Lab names have no list of synonyms: "TSH" doesn't find "Thyrotropin", but the answer says how to list the names on
+  file.
+- The allergy and medication match is by name only, not by drug family.
+- The notes and the Oura sync go by this computer's date. Someone far west of it isn't told in the evening that the day
+  isn't over. Someone far east of it gets last night's Oura sleep only from a sync after the date has changed here; the
+  sync says so. Until then, heart rate from that new day can count for the day before.
+
+**Upgrading:** daily summaries are rebuilt once, the first time you ask for a trend or a brief. Stored readings don't
+change. If you have imported two Apple Health exports, the days they share are corrected by your next export. Going back
+to 0.10.1 brings the old numbers back; allergies and operations stay stored and can turn up in a search, but the brief
+doesn't show them.
+
 ## 0.10.1 — 2026-12-23
 
 **A lab answer always carries the name of the test it came from.** Asking for "hemoglobin" could return HbA1c, and "LDL" could return

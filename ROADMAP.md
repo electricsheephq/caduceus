@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 2026-12-23, after 0.10.1.
+Updated 2026-12-24, after 0.11.0.
 
 **Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
@@ -10,18 +10,17 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 
 - [ ] **Remove events deleted in Oura, safely (#78, stage 2):** only after a live check shows how Oura reports a deleted event. Until then, sync never deletes, and `/caduceus erase` removes stored records.
 - [ ] **0.7.0 review follow-ups (#79):** each one has a revisit trigger.
-- [ ] **Oura permission approved later (#70):** read the skipped days once when a permission is approved later.
+- [ ] **Oura permission approved later (#70):** since 0.11.0 the next sync fills in the last 14 days. Older skipped days are still not read.
+- [ ] **Small leftovers in lab names and the brief's chart (#102).**
 - [ ] **Acute check-in, silent pilot (candidate):** hourly Apple Watch heart rate and steps through Conduit. It records would-have-fired events and messages no one until a separate approval. It needs an hourly Conduit sync, which gets its own design note first.
 
 ## Next (paused): reports from PDFs and photos
 
 - [ ] **PDF and photo reports (#19):** read medical reports from PDFs, including image-only pages, on the user's machine. It uses macOS PDFKit and Vision OCR, with Python extras as a fallback. The user reviews what was read before anything is saved.
-- [ ] **Procedures and allergies (#29):** read FHIR Procedure and AllergyIntolerance, and add a way to record them in chat.
 
 ## Later (no release date)
 
 - **Encrypted (`private`) and local-model (`local`) privacy levels.** They are not built yet, and no release is scheduled for them.
-- **Health Auto Export re-read gaps (#37):** a ledger of windows a re-read could not fill. It is parked until a real sync shows a gap inside the data range.
 - **More record formats:** C-CDA, and more portal exports.
 - **More live sources:** wearable sources beyond Health Auto Export, Conduit, EVA01 Connect, phone apps and Oura.
 - **Daily-check baselines:** compare against the user's own baseline before raising an alert.
@@ -46,3 +45,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.8:** computed signals from stored Oura and Apple Health data: sleep timing, recovery trends per source, a strain panel, a breathing-review file for a clinician, and an opt-in check-in flag. Each compares against the user's own baseline, is coverage-gated, and never diagnoses.
 - **0.9:** EVA01 Connect as a phone health source, ranked after Apple Health and Conduit.
 - **0.10:** connect your own phone app through the `caduceus-phone/1` contract.
+- **0.11:** allergies and past operations (#29), days a Health Auto Export sync could not read are asked for again (#37), and wrong numbers fixed after a test with invented people. Every pull request now repeats that test on a small scale.

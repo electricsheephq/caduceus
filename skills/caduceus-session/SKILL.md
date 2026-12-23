@@ -48,7 +48,7 @@ Keep this preparation to yourself. Show the user only the order you propose, as 
 - Point out when one finding touches two systems: one plan, two wins.
 
 ## Finish with a brief
-- Offer `caduceus_capture op=brief specialty=<specialty> questions=[<the user's questions>]` (default specialty `general`). It holds allergies, medications and supplements, past operations, Apple Health trends, labs with their ranges, and gene–drug results with evidence tiers. A named specialty filters labs and genes for that clinician.
+- Offer `caduceus_capture op=brief specialty=<specialty> questions=[<the user's questions>]` (default specialty `general`). It holds allergies, medications and supplements, past operations, health trends, labs with their ranges, and gene–drug results with evidence tiers. A named specialty filters labs and genes for that clinician.
 - Before the brief, list `caduceus_search kinds=["allergy"] limit=25`, then `kinds=["procedure"] limit=25`, and ask whether anything is missing or wrong. Record it with `op=allergy` or `op=procedure` after they confirm.
 - **The brief shows whatever the current privacy settings allow.** You cannot change those settings. Before making the brief, ask whether any sensitive area should stay out of it. If one should, the user hides it first with `/caduceus hide <category>`, and can show it again with `/caduceus show <category>`.
 - Confirm the user's questions and pass them in `questions` so they appear in the brief; questions hidden by the privacy settings are omitted and counted.
