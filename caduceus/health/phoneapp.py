@@ -583,8 +583,8 @@ def sync(spec: PhoneAppSpec, call, samples, vault, *, backfill_days, today, pref
                 names = list(_METRICS)
                 status = _read_windows(spec, call, samples, vault, run, device_id, label, names, zone, since, today,
                                        counts, warnings, cancel)
-                if spec.legacy and status == "succeeded" and not synced_before and not counts["entries_read"]:
-                    status = "failed"  # nothing on the bridge yet: keep these days for the next sync
+                if status == "succeeded" and not synced_before and not counts["entries_read"]:
+                    status = "failed"  # nothing in the app yet: keep these days for the next sync
                     warnings.append(f"{spec.name} has no health data for these days yet. The next sync reads them "
                                     "again.")
             except _Cancelled:
