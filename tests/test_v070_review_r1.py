@@ -231,11 +231,12 @@ def test_series_correction_preserves_tied_pages(samples, fake_ctx, provider):
 
 
 def test_tags_refresh_after_source_preference_switch(samples, fake_ctx):
-    for source, value in (("apple", 1000), ("oura", 1200)):
+    later = FIRST + DAY  # the ranking decides every day but Apple's last one
+    for source, value, day in (("apple", 1000, FIRST), ("oura", 1200, FIRST), ("apple", 1, later)):
         samples.execute(
             "INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
             "local_day,value,dedupe_key) VALUES (1,?,?,?,'count',?,?,0,?,?,?)",
-            (source, trends.type_id("steps"), source, str(FIRST), str(FIRST), str(FIRST), value, source),
+            (source, trends.type_id("steps"), source, str(day), str(day), str(day), value, f"{source}/{day}"),
         )
     trends.recompute_rollups(samples)
     _extra(samples, "tag", "tag", FIRST, 1, tags=["synthetic"])

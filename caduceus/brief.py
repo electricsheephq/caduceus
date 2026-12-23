@@ -1,6 +1,6 @@
 """The health brief: one self-contained local HTML page to read, or to show a clinician (orchestrator-owned).
 
-It puts the user's allergies, medications, past operations, Apple Health trends (charted against medication dates), lab results and the
+It puts the user's allergies, medications, past operations, health trends (charted against medication dates), lab results and the
 gene–drug evidence for their current medications on one page. Everything passes through the privacy policy;
 hidden sections say only how many items were left out. No external resources; all text is escaped.
 """
@@ -24,7 +24,7 @@ BRIEF_VERSION = "brief/1"
 TREND_METRICS = (
     ("weight", "Weight"), ("lean_mass", "Lean mass"), ("protein", "Protein per day"),
     ("resting_heart_rate", "Resting heart rate"), ("steps", "Steps per day"),
-    ("sleep_hours", "Sleep per night"), ("blood_glucose", "Blood glucose (Apple Health)"),
+    ("sleep_hours", "Sleep per night"), ("blood_glucose", "Blood glucose (device readings)"),
 )
 LABS = (("HbA1c", "HbA1c"), ("glucose", "Glucose"), ("LDL", "LDL cholesterol"))
 _EVENT = {"start": "start", "dose_change": "dose change", "stop": "stop"}
@@ -291,7 +291,7 @@ def _pivot_start(starts):
     return (chosen or starts)[-1]
 
 
-def _trend_section(samples, meds, policy, today) -> tuple[str, int]:
+def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
     trends_mod = _module("health.trends")
     if trends_mod is None:
         return "", 0
@@ -301,6 +301,7 @@ def _trend_section(samples, meds, policy, today) -> tuple[str, int]:
     starts = [m for m in meds if m["event"] == "start" and _is_day(m["occurred_on"])]
     latest = _pivot_start(starts)
     markers = _markers(starts)
+    daily = {metric: trends_mod._points(samples, metric, start, today) for metric, _label in TREND_METRICS}
     for metric, label in TREND_METRICS:
         series, _err = _try(_lane(trends_mod.trend), samples, metric, start=start, end=today, bucket="week")
         if not series or not series.get("points"):
@@ -325,11 +326,17 @@ def _trend_section(samples, meds, policy, today) -> tuple[str, int]:
         blocks.append(
             f"<div class='panel'><h3>{_e(label)}</h3><div class='chart'>{svg}</div>{text}"
             f"<p class='note'>{_e(cov.get('days_with_data'))} days with data from {_e(cov.get('first_day'))} to "
-            f"{_e(cov.get('last_day'))}; {gaps} gap{'s' if gaps != 1 else ''} of a week or more. Source: Apple "
-            f"Health ({_e(series.get('source_policy'))}); calculation {_e(series.get('calc_version'))}.</p></div>")
+            f"{_e(cov.get('last_day'))}; {gaps} gap{'s' if gaps != 1 else ''} of a week or more. Source: "
+            f"{_e(', '.join(sorted({s for p in series['points'] for s in p['sources']})))} "
+            f"({_e(series.get('source_policy'))}); calculation {_e(series.get('calc_version'))}.</p></div>")
+    from .ops import answer_notes
+
+    notes = answer_notes(vault, samples, daily, start, today, today)
+    if notes:
+        blocks.append("".join(f"<p class='note'>{_e(note)}</p>" for note in notes))
     if not blocks:
         return "", 0
-    return "<h2>Trends from Apple Health</h2>" + "".join(blocks), 0
+    return "<h2>Health trends</h2>" + "".join(blocks), 0
 
 
 def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
@@ -523,7 +530,7 @@ def write_brief(vault, samples, out_dir, *, policy, today=None, specialty="gener
     hidden_meds, meds = len(recorded) - len(meds), courses(vault, meds)
     sections, withheld = [], 0
     for build in (lambda: _allergies_section(vault, policy, meds), lambda: _meds_section(meds, hidden_meds),
-                  lambda: _procedures_section(vault, policy), lambda: _trend_section(samples, meds, policy, today),
+                  lambda: _procedures_section(vault, policy), lambda: _trend_section(vault, samples, meds, policy, today),
                   lambda: _labs_section(vault, policy, selected["labs"]),
                   lambda: _genes_section(vault, meds, policy, selected["genes"])):
         body, hidden = build()

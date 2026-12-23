@@ -21,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .core import jobs, search as search_index, sources
-from .core.contracts import SourceKind
+from .core.contracts import ImportResult, SourceKind
 from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir, samples_path, vault_path
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
@@ -791,6 +791,76 @@ def _refresh_rollups(store, ctx=None) -> str | None:
     return _REBUILDING if outcome["state"] in ("running", "busy") else None
 
 
+def answer_notes(vault, samples, points, start, end, today) -> list[str]:
+    """What a reader must know about the days and sources behind trend answers (shared with the brief). *points* maps
+    each metric to its daily points from *start* to *end*."""
+    from .health import trends
+
+    unfinished, future, recent = set(), set(), {}
+    tomorrow = (today + timedelta(days=1)).isoformat()  # may already be today where the user is
+    for metric, rows in points.items():
+        days = {row["day"] for row in rows if row["day"] >= today.isoformat()}
+        if "sleep" in metric and datetime.now().hour >= 12:
+            days.discard(today.isoformat())  # that night ended this morning
+        future |= {day for day in days if day > tomorrow}
+        unfinished |= days - future
+        # A source is in use if it answered in the window or the 30 days before it; without a start, in the last 30 days.
+        low = start or _date(max((row["day"] for row in rows if row["day"] <= tomorrow), default=str(today)), "day")
+        low -= timedelta(days=min(30, low.toordinal() - 1))
+        recent[metric] = str(low), trends._points(samples, metric, low, end)
+    notes = [f"{day} is not over: its values are unfinished and can still change." for day in sorted(unfinished)]
+    if future:
+        notes.append(f"{len(future)} day{'s are' if len(future) > 1 else ' is'} dated after today, from {min(future)}: "
+                     "the date in the source is probably wrong.")
+    left_out, source_ids, apple = {}, set(), {}
+    if any(metric in oura_metrics.NEW_METRICS and recent[metric][1] for metric in points):  # their documents are not in the sample table
+        source_ids.update(row[0] for row in vault.execute("SELECT source_id FROM import_run WHERE parser='oura_sync'"))
+    for metric, source_id, name, unit, last, apple_last, count in trends.stored_readings(
+            samples, [metric for metric in points if metric in trends.METRICS], start, end):
+        apple.setdefault(metric, {})[name] = apple_last or ""
+        low, rows = recent[metric]
+        if last >= low and any(name in row["sources"] and row["day"] > (apple_last or "") for row in rows):
+            source_ids.add(source_id)  # up to apple_last, Apple Health may have answered under the same name
+        if count:
+            left_out[metric, unit] = left_out.get((metric, unit), 0) + count
+    notes += [f"{count} {metric} reading{'s' if count > 1 else ''} left out: Caduceus cannot convert the unit "
+              f"{(unit or '(none)')[:20]}." for (metric, unit), count in left_out.items()]
+    for metric, names in apple.items():
+        last = max(names.values())
+        if last <= tomorrow and trends.METRICS[metric][2] != "mean" and any(
+                row["day"] == last and any(names.get(name) == last for name in row["sources"]) for row in points[metric]):
+            notes.append(f"Apple Health data for {metric} ends on {last}: the export may stop during that day.")
+    kinds = {"sleep" if metric == "sleep_hours" else "metrics" for metric in points}
+    return notes + _sync_notes(vault, source_ids, kinds, end)
+
+
+def _sync_notes(vault, source_ids, kinds, end) -> list[str]:
+    """One line per source whose latest sync failed or could not read everything. A sync that failed before it knew
+    its device is stored under another source, so the newest sync of the same kind counts too."""
+    marks = ",".join("?" * len(source_ids))
+    rows = vault.execute(
+        "WITH run AS (SELECT * FROM import_run WHERE parser GLOB '*_sync' AND status<>'running') "
+        "SELECT r.parser,r.status,r.finished_at,r.counts_json,s.original_name FROM run r JOIN source_artifact s ON s.id=r.source_id "
+        f"WHERE r.id IN (SELECT max(id) FROM run WHERE source_id IN ({marks}) GROUP BY source_id UNION "
+        f"SELECT max(id) FROM run WHERE parser IN (SELECT parser FROM run WHERE source_id IN ({marks})) GROUP BY parser) "
+        "ORDER BY r.id", (*source_ids, *source_ids))
+    notes = []
+    for parser, status, finished, counts, label in rows:
+        counts = json.loads(counts or "{}")
+        since = counts.get("since")
+        unread = sum(counts.get(key, 0) for key in ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped"))
+        unreadable = set(counts.get("unreadable_kinds", ()))
+        if unreadable and not unreadable & kinds and not (parser == "hae_sync" and unread):  # HAE windows name no kind
+            status, unread = "succeeded", 0
+        unread += sum(sum(counts.get("skip_reasons", {}).get(kind, {}).values()) for kind in kinds)
+        if (status == "succeeded" and not unread) or (since and end and str(end) < since):
+            continue
+        outcome = {"succeeded": "could not read everything", "failed": "failed"}.get(status, "did not finish")
+        notes.append(f"The last sync of {label} ({str(finished)[:10]}) {outcome}: days "
+                     + (f"from {since} " if since else "") + "may be missing or out of date.")
+    return notes
+
+
 def trend_tool(ctx, args: dict) -> dict:
     op = args.get("op")
     if op not in _TREND_OPS:
@@ -817,6 +887,8 @@ def trend_tool(ctx, args: dict) -> dict:
                 result["metrics"] = [row for row in result["metrics"] if row["metric"] not in oura_metrics.NEW_METRICS]
                 with oura_ext.read_samples() as extension:
                     result["metrics"].extend(_lane(oura_metrics.metrics, extension))
+                    if notes := oura_metrics.answer_notes(extension, "workout"):
+                        result["notes"] = notes
             else:
                 result["metrics"] = []
                 withheld += 1
@@ -842,7 +914,13 @@ def trend_tool(ctx, args: dict) -> dict:
         extended = metric in oura_metrics.NEW_METRICS
         note = None if extended else _refresh_rollups(store, ctx)
         if op == "check":
-            return _lane(_need("health.trends", "daily_check"), store.samples)
+            result = _lane(_need("health.trends", "daily_check"), store.samples)
+            today = date.today()
+            first = today - timedelta(days=30)
+            points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
+                      for row in result["checked"]}
+            notes = answer_notes(store.vault, store.samples, points, first, today, today)
+            return {**result, "notes": notes} if notes else result
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")
         if extended:
@@ -896,17 +974,23 @@ def trend_tool(ctx, args: dict) -> dict:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
                 if other_starts:
                     result["other_starts"] = other_starts
-            end = pivot + timedelta(days=after_days - 1)
+            start, end = pivot - timedelta(days=before_days), pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
                                        f"call caduceus_genome op=pgx drug={drug}.")
+        points = _need("health.trends", "_points")(extension if extended else store.samples, metric, start, end)
+        notes = answer_notes(store.vault, extension if extended else store.samples, {metric: points}, start, end, date.today())
+        if notes:
+            result["notes"] = notes
         if op == "compare" or drug:
             result["guidance"] = GUIDANCE
         if extended:
             first, last = oura_metrics.data_range(extension, metric)
+            if notes := oura_metrics.answer_notes(extension, oura_metrics.collection_of(metric), start, end):
+                result.setdefault("notes", []).extend(notes)
         else:
-            first, last = store.samples.execute(
-                "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
+            days = [point["day"] for point in _need("health.trends", "_points")(store.samples, metric)]
+            first, last = (days[0], days[-1]) if days else (None, None)
         if first is not None:
             result["data_range"] = {"first_day": first, "last_day": last}
             if end is not None and end.isoformat() < last:
@@ -1294,6 +1378,15 @@ def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     return results
 
 
+_OURA_ACCOUNT_PROBLEMS = {
+    "mismatch": "This is a different Oura account from the one stored here. Nothing was changed. Run /caduceus oura "
+                "connect and approve the first account again. To switch accounts for good, /caduceus erase removes the "
+                "stored Oura data, together with everything else Caduceus stored on this machine.",
+    "unverified": "Oura did not answer, so the connected account could not be checked against the one stored here. "
+                  "Nothing was changed. Try again later.",
+}
+
+
 def _sync_oura(ctx, preference, _session_id):
     from .health import oura
 
@@ -1305,9 +1398,28 @@ def _sync_oura(ctx, preference, _session_id):
     backfill = _backfill_days(ctx, "oura")
 
     def run(samples, vault):
+        problem = oura_ext.check_account(oura_ext.stored_account(samples), lambda **kw: oura_auth.access_token(ctx, **kw))
+        if problem:
+            problem = _OURA_ACCOUNT_PROBLEMS.get(problem, problem)
+            failed = sources.begin_run(vault, oura.source_for(vault), oura.PARSER, oura.PARSER_VERSION)
+            sources.finish_import(vault, failed.id, counts={}, status="failed", errors=[problem])
+            return ImportResult("failed", failed.id, failed.source_id, warnings=[problem])
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
+        today, early, read = date.today(), set(), client.list
+
+        def listed(collection, *dates):
+            docs = read(collection, *dates)
+            early.update((collection, str(doc.get("id"))) for doc in docs
+                         if isinstance(doc, dict) and (oura._day(doc) or today) > today)
+            return docs
+
+        client.list = listed  # the core sync leaves out records dated after today without counting them
         result = oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
-                              preference=preference, scopes=status["scopes"])
+                              preference=preference, scopes=status["scopes"], reread_days=14)
+        oura_ext.record_early(samples, today, len(early))
+        if early:
+            result.warnings.append(f"Oura records dated after today by this computer's date ({today}): {len(early)}. "
+                                   "They are not stored yet. Sync again once that day starts here.")
         oura_ext.start_extension(result.status, status["scopes"], backfill, date.today())
         return result
 

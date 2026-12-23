@@ -9,7 +9,7 @@ import json
 import re
 
 from ..core import search, sources
-from ..core.policy import (Category, SENSITIVE, categorize, hidden_sensitive, medication_category, medication_topics,
+from ..core.policy import (Category, SENSITIVE, _readings, categorize, hidden_sensitive, medication_category, medication_topics,
                            sensitive_categories, visible)
 from . import fhir
 
@@ -167,15 +167,37 @@ def _procedure_topics(text, concepts):
 
 def _topics(entry, resource, *, among=SENSITIVE):
     """Every sensitive topic in the entry or its record, including fields never displayed. One category is stored, but
-    an operation can touch several topics, and hiding any of them hides it."""
-    text, concepts = f"{title(entry)}\n{body(entry)}", _concepts(resource)
+    an entry can touch several topics (an operation or a drug named in a note, too), and hiding any of them hides it."""
+    texts, concepts = [title(entry), body(entry), *search._strings(resource)], _concepts(resource)
     found = {fhir._code_category(c.get("system"), str(c.get("code") or "").strip().upper())
              for concept in concepts for c in concept["coding"]}
     found.update((resource.get("_caduceus") or {}).get("topics", ()))  # from merged or replaced copies of the record
-    found.update(medication_topics(text) if entry["kind"] == "allergy" else _procedure_topics(text, concepts))
-    for words in (title(entry), body(entry), *search._strings(resource)):
+    found.update(_procedure_topics("", concepts))
+    for words in texts:
         found |= sensitive_categories(words, among=among)
+        for reading in _readings(words):  # line breaks and look-alike characters don't hide a name
+            found.update(medication_topics(reading), _procedure_topics(reading, ()))
     return among & {Category(topic) for topic in found if topic is not None}
+
+
+def merge_stored(vault, other):
+    """Keep what a replay leaves out because the entry is already stored: the record's topics and, when both say the
+    same, its id. Without the id, taking back one record would delete an entry the other still states."""
+    entry, document = entry_of(other), json.loads(other["raw_json"])
+    topics, ids, key = _topics(entry, document), fhir._resource_ids(document), other["dedupe_key"]
+    rows = vault.execute("SELECT * FROM health_history WHERE source='fhir' AND kind=?" + ("" if topics else " AND dedupe_key=?"),
+                         (other["kind"], *(() if topics else (key,)))).fetchall()
+    for row in rows:
+        kept = json.loads(row["raw_json"])
+        own, mine = kept["_caduceus"], fhir._resource_ids(kept)
+        if row["dedupe_key"] == key:
+            own["resource_ids"] = sorted(mine | ids)
+        elif not (mine & ids and _same(row, entry)):
+            continue
+        if topics:
+            own["topics"] = sorted(topics | set(own.get("topics", ())))
+        vault.execute("UPDATE health_history SET raw_json=? WHERE id=?",
+                      (json.dumps(kept, sort_keys=True, separators=(",", ":")), row["id"]))
 
 
 def _category(entry, concepts=()):
@@ -276,14 +298,17 @@ def _insert(vault, entry, category, *, source, key, source_id=None, raw=None, re
 
 
 def _same(row, entry):
-    return (entry["code"] is not None and row["code"] == entry["code"]
+    """Same name, or same code in the same named code system: clinics reuse local codes, and a missed match keeps both."""
+    return (None not in (entry["code"], entry["code_system"])
+            and (row["code_system"], row["code"]) == (entry["code_system"], entry["code"])
             or fhir._normalized_name(row["name"]) == fhir._normalized_name(entry["name"]))
 
 
-def _withdraw(vault, kind, identity, entry, *, unique, keep=None):
+def _withdraw(vault, kind, identity, entry, *, unique, keep=None, shared=None):
     """Take one resource's assertion off the stored rows; a row nothing else asserts is deleted and returned.
 
-    A bare id can repeat across providers, so it must also match by code or name when the resource gives one."""
+    A bare id can repeat across providers, so it must also match by code or name when the resource gives one.
+    Rows that stay for another resource are added to *shared*."""
     removed = []
     if identity is None:
         return removed
@@ -295,6 +320,8 @@ def _withdraw(vault, kind, identity, entry, *, unique, keep=None):
         document = json.loads(row["raw_json"])
         others = fhir._resource_ids(document) - {identity}
         if others:
+            if shared is not None:
+                shared.append(row)
             document["_caduceus"]["resource_ids"] = sorted(others)
             vault.execute("UPDATE health_history SET raw_json=? WHERE id=?",
                           (json.dumps(document, sort_keys=True, separators=(",", ":")), row["id"]))
@@ -309,6 +336,7 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
     def count(name):
         counts[name] = counts.get(name, 0) + 1
 
+    resource = {name: value for name, value in resource.items() if name != "_caduceus"}  # our own notes, never a file's
     kind = KINDS[resource["resourceType"]]
     identity, entry = fhir._report_identity(resource, full_url), _parse(kind, resource)
     unique = identity is not None and identity != resource.get("id")
@@ -325,10 +353,11 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
     key = fhir._key([entry[k] for k in ("kind", "code_system", "code", "occurred", "recorded", "details")]
                     + [fhir._normalized_name(entry["name"])])
     category = _category(entry, _concepts(resource))
-    replaced = _withdraw(vault, kind, identity, entry, unique=unique, keep=key)
+    shared = []
+    replaced = _withdraw(vault, kind, identity, entry, unique=unique, keep=key, shared=shared)
     if category not in SENSITIVE:  # an earlier copy filed as sensitive stays so
         category = Category(next((r["category"] for r in replaced if r["category"] in SENSITIVE), category))
-    topics = {topic for old in replaced for topic in _topics(entry_of(old), json.loads(old["raw_json"]))}
+    topics = {topic for old in (*replaced, *shared) for topic in _topics(entry_of(old), json.loads(old["raw_json"]))}
     row = vault.execute("SELECT * FROM health_history WHERE dedupe_key=?", (key,)).fetchone()
     if row is not None:
         document = json.loads(row["raw_json"])
@@ -372,9 +401,12 @@ def save_user(vault, entry, row=None):
             category = Category(row["category"])
         if vault.execute("SELECT 1 FROM health_history WHERE dedupe_key=? AND id<>?", (key, ref)).fetchone():
             raise ValueError("another entry already has this name and date")
-        vault.execute("UPDATE health_history SET name=?,occurred=?,recorded=?,details_json=?,category=?,dedupe_key=? "
-                      "WHERE id=?", (entry["name"], entry["occurred"], entry["recorded"],
-                                     json.dumps(details, sort_keys=True), category.value, key, ref))
+        # The entry keeps what the change doesn't mention, so it keeps its topics too.
+        topics = sorted(_topics(old, json.loads(row["raw_json"] or "{}")))
+        vault.execute("UPDATE health_history SET name=?,occurred=?,recorded=?,details_json=?,category=?,dedupe_key=?,"
+                      "raw_json=? WHERE id=?", (entry["name"], entry["occurred"], entry["recorded"],
+                                                json.dumps(details, sort_keys=True), category.value, key,
+                                                json.dumps({"_caduceus": {"topics": topics}}) if topics else None, ref))
         _index(vault, ref, entry, category)
     return vault.execute("SELECT * FROM health_history WHERE id=?", (ref,)).fetchone(), outcome
 

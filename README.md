@@ -239,7 +239,7 @@ If Hermes runs on another machine and the callback page doesn't load, copy the f
 `/caduceus oura finish <address>`.
 
 Ask for `caduceus_capture op=sync source=oura` to sync Oura on its own. The first sync reads 365 days by default
-(`oura_backfill_days`). The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
+(`oura_backfill_days`). Later syncs start 14 days before the last synced day. The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
 of scores and contributors, and `op=series` for a metric over time. [Oura fields](docs/oura-fields.md) lists the
 collections and metrics.
 
@@ -247,8 +247,9 @@ The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit w
 Health Auto Export otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three.
 Sync EVA01 Connect with `source=eva01` and phone apps with `source=phone`, in the conversation they're linked to. For
 each trend metric and day, the default order is Apple Health export, Conduit, EVA01 Connect, phone apps, Health Auto
-Export, then Oura. Sleep hours prefer Oura first. To change a metric's order, add a `source_preference` entry such as
-`steps:conduit,apple,hae,oura`.
+Export, then Oura. Sleep hours prefer Oura first. An Apple Health export stops part-way through its last day. Where it
+ranks best on that day, steps, energy, protein and sleep take the largest total of any source. To change a metric's order, add a
+`source_preference` entry such as `steps:conduit,apple,hae,oura`.
 
 ## Tools
 

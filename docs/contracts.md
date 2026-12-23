@@ -301,9 +301,22 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   offset: the date plus one day when the hour is at least 12. Used by both HAE partitions and sleep rollups.
 
 **Oura API v2.** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
-scopes=())` retains the 0.5.1 collections, rollup rules and import history. A separate `oura-ext` job fetches the
+scopes=(), reread_days=2)` retains the 0.5.1 collections, rollup rules and import history. `op=sync` passes
+`reread_days=14`. A separate `oura-ext` job fetches the
 additional collections using a stored credential with more than 300 seconds remaining. It does not refresh
-credentials. The extension records its own result in `oura_ext_state`.
+credentials. The extension records its own result in `oura_ext_state`. It retries a 429 or 5xx reply twice within its
+180-second limit. When its last pass could not read a collection or never reached it, `op=series`, `compare`, `tags`
+and `oura` answers from that collection say so under `notes`.
+
+Before a sync writes anything, it reads `personal_info` and compares the account with the stored one. A different
+account ends the sync with `status: failed` and changes no health data, and so does a 429, a 5xx or no answer. The
+failed run is recorded, so answers say that the last sync failed. The sync continues when no account is stored, the personal permission is missing or Oura rejects the token.
+
+Sync deletes no Oura documents. Reads leave out a day's night readings when a stored night of that day has the type
+`deleted` and none has the type `long_sleep` or `sleep`. They leave out a workout last fetched more than five minutes before a successful core sync that read
+its day. That sync must have returned a workout, skipped no record and covered at most 90 days, and the first and last
+day of its window do not count. So a deleted workout keeps counting if it was the only one returned. Answers that
+leave out workouts give their number and days under `notes`.
 
 The extension checks account identity before publishing a window. An unverified response can add new keys.
 Both versions of a verified conflict with an unowned row are retained, and the window stays retryable.
@@ -350,7 +363,8 @@ is between its two sidecar files. A damaged database file gives the tool's error
   **Your notes**. Hidden notes are counted. A journal that cannot be opened is identified in the report; a damaged
   journal database gives the tool's error and no report (#86).
 - `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
-  ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
+  ended within 24 hours. If there is none and the last sync left out records dated after the computer's day, `reason`
+  says so. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
 
 The winning sleep period qualifies as a night when it is marked `long_sleep` or contains at least three hours
 of sleep. Robust z uses the median and 1.4826 times the median absolute deviation (MAD) of the preceding 28
@@ -362,6 +376,13 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
 
 **Trend results:**
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
+- **`notes`** (`series`, `compare` and `check`, only when there is something to say; also printed in the brief) is a list of
+  sentences for the reader: a day that is not over, days dated after today, readings left out because their unit has no
+  conversion, the day Apple Health data ends, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
+- **Source per day.** The highest-ranked provider with data answers a day. On the last day provider `apple` has data for a
+  daily-total metric or `sleep_hours`, and only if it ranks best that day, the largest total of any provider answers
+  instead, because the export stops during it.
+- **`body_fat`** is stored as a fraction and answered in percent.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.
 - **`observation_series` points** carry `date`, `value`, `unit`, `reference_range`, `reference_ranges`, `interpretation`, `source` and `category`. HbA1c is converted to % (NGSP); other mixed units are never pooled in `points`.
   - `reference_ranges` preserves every range on the stored row's own part (its component for panel rows), without conversion. Present keys only: `low`/`high` quantities (`value`, `unit`, `code`, `system`) and `age` with `low`/`high` quantities. Range `text`, `type`, and `appliesTo` labels are excluded from word checks, search indexing, browse snippets, fetch JSON, trends, the brief and the session plan. The `migration:observation_search_ranges_v1` migration updates old search documents without changing stored observation rows.

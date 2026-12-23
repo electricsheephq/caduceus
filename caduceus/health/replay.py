@@ -217,6 +217,8 @@ def _publish(vault, scratch, cancel):
             key = (row['resource_type'], row['dedupe_key']) if kind == 'report' else row['dedupe_key']
             aliases = {(_group(kind, row), rid) for rid in _ids(row)} if kind != 'observation' else set()
             if key in keys or aliases & identities:
+                if table == 'health_history':
+                    history.merge_stored(vault, row)
                 continue
             document = json.loads(row['raw_json'])
             document.setdefault('_caduceus', {})['recovered_by'] = 'clinical_replay'
