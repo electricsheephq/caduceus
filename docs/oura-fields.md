@@ -63,6 +63,6 @@ permissions approved within that time are filled in. Older gaps stay. A workout 
 counting once a sync has read its day again. Sessions and tags deleted in Oura stay.
 
 Run `/caduceus oura connect` again to approve new permissions. The extension reconciles the last seven days, and
-heart rate from two days earlier when it resumes after a longer gap. It retries up to 16 held windows per collection on each sync. Its status includes held counts and the last
-pass outcome. A verified conflict is shown beside the stored row with `conflict_version: true`, while trends
+heart rate from two days earlier when it resumes after a longer gap. It retries up to 16 held windows per
+collection on each sync. Its status includes held counts and the last pass outcome. A verified conflict is shown beside the stored row with `conflict_version: true`, while trends
 use the stored row. Disconnect keeps local data. Erase removes it along with the rest of the vault.
