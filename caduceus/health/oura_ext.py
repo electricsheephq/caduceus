@@ -440,6 +440,9 @@ def _run_windows(path, client, today, scopes, backfill, result):
                 _guard_account(db, observed)
                 prior = _state(db, name)
             first = max(floor, min(date.fromisoformat(prior or initial), today - 6 * DAY))
+        # After a longer gap, the ring can have uploaded readings from before the frontier. Only the request starts
+        # earlier, so failed passes do not move the frontier back.
+        resumed = prior if collection == "heartrate" else None
         result["collections"][collection] = "ok"
         for first, last, replay in _windows(path, collection, first, today):
             try:
@@ -459,7 +462,8 @@ def _run_windows(path, client, today, scopes, backfill, result):
                         if collection == "personal_info":
                             records, failed = ([person], False) if person is not None else ([], True)
                         else:
-                            client.list(collection, first, last, access, records)
+                            client.list(collection, first - 2 * DAY if str(first) == resumed else first, last, access,
+                                        records)
                     except _TRANSPORT_ERRORS:
                         failed = True
                     if client.credential() == access:

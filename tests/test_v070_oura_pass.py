@@ -218,7 +218,7 @@ def test_transport_rewinds_and_keeps_range_across_nine_failures(samples, provide
     provider.requests.clear()
     provider.routes["heartrate"] = [_reading(date(2026, 3, 5), 60)]
     _pass(samples, provider, today + 10 * ext.DAY)
-    assert provider.windows("heartrate")[0][0] == "2026-03-04"
+    assert provider.windows("heartrate")[0][0] == "2026-03-02"  # frontier, one padding day and two for late uploads
     assert len(_series(samples)) == 1
 
 

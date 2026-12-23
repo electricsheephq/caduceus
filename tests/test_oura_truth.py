@@ -220,3 +220,14 @@ def test_a_clock_set_back_hides_nothing(ring):
     ring.failing = {"daily_spo2": 404}
     ring.sync(MARCH + DAY)
     assert ring.values("workout_minutes") == {str(MARCH): 30}
+
+
+def test_heart_rate_uploaded_late_for_an_earlier_hour(ring):
+    def reading(day, hour, bpm):
+        return {"timestamp": f"{day}T{hour:02d}:00:00+00:00", "bpm": bpm}
+
+    ring.records = {"heartrate": [reading(MARCH, 8, 60)]}
+    ring.sync()
+    ring.records["heartrate"] += [reading(MARCH - DAY, 20, 100), reading(MARCH + 10 * DAY, 8, 70)]
+    ring.sync(MARCH + 10 * DAY)
+    assert ring.values("heart_rate_oura") == {str(MARCH - DAY): 100, str(MARCH): 60, str(MARCH + 10 * DAY): 70}
