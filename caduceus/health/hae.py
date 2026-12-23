@@ -750,24 +750,25 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
             sizes = {"quantity": 14, "sleep": 7, "workouts": 31}
             starts = {kind: since - timedelta(days=kind == "sleep") for kind in sizes}
             gaps, unread, read = _gaps(vault, src.id), [], []
-            for kind, start, stop in [(kind, start, through) for kind, start in starts.items()] + [
-                    (kind, max(first, through - timedelta(days=3650)), min(last, since - timedelta(days=1)))
+            for kind, start, stop, old in [(kind, start, through, False) for kind, start in starts.items()] + [
+                    (kind, max(first, through - timedelta(days=3650)), min(last, since - timedelta(days=1)), True)
                     for kind, first, last, tries in gaps if tries < GAP_TRIES]:
                 while start <= stop:
                     end = min(stop, start + timedelta(days=sizes[kind] - 1))
-                    windows.append((start, end, kind))
+                    windows.append((start, end, kind, old))
                     start = end + timedelta(days=1)
             windows.sort(key=lambda w: (w[0], w[1], w[2]))
             done, total = 0, len(windows)
             while windows:
                 _check_cancel(cancel)
-                start, end, kind = windows.pop(0)
-                # A night starts the evening before. So a sleep gap is asked from one day earlier, replaces the nights
-                # dated inside it, and only adds to the night after it, whose morning was read separately.
-                again = kind == "sleep" and end < since
-                before, after = (start - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
+                start, end, kind, old = windows.pop(0)
+                # A night starts the evening before. So sleep is asked from one day earlier, and the half night dated on
+                # that day is left out. A gap replaces the nights dated inside it, and only adds to the night after it,
+                # whose morning was read separately.
+                again = kind == "sleep" and old
+                before, after = ((start if again else since) - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
                 state.update(sleep_clear_from=start if again else since, sleep_keep={after} if again else set(),
-                             stops={(_SLEEP, before): ""} if again else {})
+                             stops={(_SLEEP, before): ""})
                 args = {"start": before if again else start.isoformat(), "end": after}
                 if kind == "workouts":
                     tool = "get_workouts"
@@ -785,7 +786,7 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
                 truncated = isinstance(envelope, dict) and envelope.get("truncated")
                 if truncated and start < end:
                     middle = start + timedelta(days=(end - start).days // 2)
-                    windows.extend(((start, middle, kind), (middle + timedelta(days=1), end, kind)))
+                    windows.extend(((start, middle, kind, old), (middle + timedelta(days=1), end, kind, old)))
                     windows.sort(key=lambda w: (w[0], w[1], w[2]))
                     total += 2
                 elif truncated:

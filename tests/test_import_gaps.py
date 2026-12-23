@@ -349,7 +349,7 @@ STEP_DAYS = {_day(back): 5000 + back for back in range(40)}
 
 
 def _hae_sync(samples, vault, *, today=TODAY, backfill=30, unreadable=lambda kind, start: False, steps=STEP_DAYS,
-              night=None, asked=None, sleep=()):
+              night=None, asked=None, sleep=(), most=None):
     def call(tool, args):
         kind = "workouts" if tool == "get_workouts" else "sleep" if args["metrics"] == "sleep_analysis" else "quantity"
         if asked is not None:
@@ -362,6 +362,8 @@ def _hae_sync(samples, vault, *, today=TODAY, backfill=30, unreadable=lambda kin
             metrics = _file(*({"start": f"{d} 12:00:00 AM +0100", "end": f"{d} 11:59:59 PM +0100", "qty": steps[d]}
                               for d in days))["data"]["metrics"]
         elif kind == "sleep" and sleep:
+            if most and (date.fromisoformat(args["end"]) - date.fromisoformat(args["start"])).days > most:
+                return {"ok": True, "truncated": True, "result": "{"}
             metrics = _file(*(entry for entry in sleep if args["start"] <= entry["start"][:10] < args["end"]),
                             name="sleep_analysis")["data"]["metrics"]
         elif kind == "sleep" and night:
@@ -452,11 +454,30 @@ def test_nights_at_both_ends_of_a_gap_keep_their_other_half(samples, vault):
     stages = [stage for back in range(31) for stage in (
         _stage(f"{_day(back + 1)} 23:00", f"{_day(back + 1)} 23:59"), _stage(f"{_day(back)} 00:01", f"{_day(back)} 07:00"))]
     _hae_sync(samples, vault, sleep=stages, unreadable=lambda kind, start: (kind, start) == ("sleep", _day(23)))
-    assert len({day for day, hours in _series(samples, "sleep_hours").items() if hours < 7.9}) == 3  # both ends and night 1
+    assert len({day for day, hours in _series(samples, "sleep_hours").items() if hours < 7.9}) == 2  # both ends
     before = _stored(samples)
     _hae_sync(samples, vault, sleep=stages, today=TODAY + timedelta(days=1))
     short = [day for day, hours in _series(samples, "sleep_hours").items() if hours < 7.9]
-    assert short == [_day(30)] and not _gone(before, samples)
+    assert short == [] and not _gone(before, samples)
+
+
+STAGES = [stage for back in range(31) for stage in (
+    _stage(f"{_day(back + 1)} 23:00", f"{_day(back + 1)} 23:59"), _stage(f"{_day(back)} 00:01", f"{_day(back)} 07:00"))]
+
+
+def test_the_night_before_a_sync_keeps_its_imported_hours(samples, vault, tmp_path):
+    """A sync asks for sleep from one day earlier; what it gets for that day is not added to the stored night."""
+    buckets = [_bucket(_day(back), 8) for back in range(31)]
+    _hae_sync(samples, vault, today=TODAY - timedelta(days=1), sleep=buckets)
+    _import(samples, vault, tmp_path, _file(*(_night("07:00", 8, _day(back)) for back in range(8, 0, -1)), name="sleep_analysis"))
+    _hae_sync(samples, vault, sleep=buckets)
+    assert set(_series(samples, "sleep_hours").values()) == {8}
+
+
+def test_a_sync_whose_sleep_only_fits_day_by_day_succeeds(samples, vault):
+    for number in range(2):
+        assert _hae_sync(samples, vault, today=TODAY + timedelta(days=number), sleep=STAGES, most=1).status == "succeeded"
+    assert {round(hours, 1) for hours in _series(samples, "sleep_hours").values()} == {8.0}
 
 
 def test_nights_corrected_after_an_empty_sync_are_all_taken_over(samples, vault):
@@ -464,7 +485,7 @@ def test_nights_corrected_after_an_empty_sync_are_all_taken_over(samples, vault)
     _hae_sync(samples, vault, sleep=buckets)
     _hae_sync(samples, vault, steps={}, today=TODAY + timedelta(days=1))
     _hae_sync(samples, vault, sleep=[_bucket(entry["start"][:10], 6) for entry in buckets], today=TODAY + timedelta(days=2))
-    assert {day for day, hours in _series(samples, "sleep_hours").items() if hours != 6} == {_day(back) for back in range(4, 31)}
+    assert {day for day, hours in _series(samples, "sleep_hours").items() if hours != 6} == {_day(back) for back in range(4, 30)}
 
 
 HOURLY = [_entry("08:00", 900), _entry("12:00", 500), _entry("18:00", 600)]
