@@ -8,8 +8,9 @@ from caduceus.health import oura, oura_metrics, trends
 ROOT = Path(__file__).resolve().parents[1]
 
 W = {
-    'caduceus/health/oura.py': '3fecabd070ab2a26090460e933555c4c35f77e6c517f2b34a4ad8f6eb0e3ffcd',
-    'caduceus/health/hae.py': '5d289cdf55858da358f93f9ddaf057b6cb057832918a37557f4a0da542018913',
+    'caduceus/health/oura.py': 'd0f67699e5ac91d09dfc2c210421bb977e79436a911d28bbe8ad99b76bc982a9',  # sync_oura passes reread_days (default 2) on
+    # Changed after 0.10.0: late, unreadable and part-day data are kept (tests/test_import_gaps.py); _sync_start takes reread_days.
+    'caduceus/health/hae.py': '96cdae5c5191e3d2c4da2b262fbd4bb778bfc24c0f9588851b4f3f81cb6978f7',
     'caduceus/core/sources.py': '3aeb088bc9a477821d7a0b695c47677b8241b237ac1ab2b89cc7aa4017805062',
     'caduceus/core/jobs.py': '63f52e0e327ad05ff97b5d9214adcfebc5254e7d66b8f755dbabadf602f96ef4',
     'caduceus/core/contracts.py': '8a578e498908e06540f9e003acfe039e6b0b4debeb8284d4b009f3bf1218414c',
@@ -32,7 +33,8 @@ F = {
         'write_txn': '3276f5837b748bb49ec1289600e159b81976933e1f925bcc11e1952a10d2e14d',
     },
     'caduceus/health/trends.py': {
-        'CALC_VERSION': 'b7eb3bc0be963d6e560cd258610fc254cd8884826097753b0ac13543b77d320e',
+        # trend/4: stored rollups are rebuilt once with the units and last-day rule below.
+        'CALC_VERSION': '95240736a9155b2197e534ad3c2ba5bab7ef03d05a8fc141f958a2714dcbb1b1',
         'ROLLUP_MARK': '31c10126171172d208ba320c5d3a65de65c4fd940843b92e9ca55352f2130b63',
         'METRICS': '57819d56f8f80eb12eb0510f6f88930a828b2690f172563fcbda03764391fc0f',
         'DEFAULT_PREFERENCE': '3c9f39ec9a80bfac9d885079abb8857f94b442f27d8c989f02fc40120dec20cb',
@@ -46,7 +48,9 @@ F = {
         '_version_mismatch': '507a81f349151d428516a3b412fb0b39460f65084b50e71484433666a9927e06',
         'rollups_stale': '7d29ff9dd569700f50c91db01bb3b4132e293a579e034e6ee2a49d5817ef1369',
         'sleep_morning': '2eca00423a2c55998568b3e4d1e9853c2edeee9b4bca6dbaafa26293ec9545c1',
-        '_rollup_rows': 'c23e49aabd4718d125fb115e57528e73992b6eee6a25bfae24cc1466e352ed1c',
+        # trend/4: reads Cal and st, body fat in percent, largest total on Apple's last day where Apple ranks best.
+        # Of the Apple rows of one type and day (or night), only the newest whole export's count.
+        '_rollup_rows': '3fe8170305b09edef6be98a9f72411ad4f9b3eb8fcb6e549a6ab8ce306d1686b',
         '_replace_rollups': 'a7974bd9900408899dc400e7225fc6503353c846132af9990d3dcf3f8628ba57',
         'recompute_rollups': '53f7ec41fcfbdc1e79ed9bb1ba46f76e6161bf3aecf12af0fe5a8366963854d1',
         'rebuild_rollups': 'fc14f35e23a078c64724b5d03fb689f1e4783b4d22e58aa3e8e8c843c191f079',
@@ -70,7 +74,7 @@ F = {
         '_refresh_rollups': 'feedc3c8d21809d50c204a7ae232c9ce5bc7f033b5e7feccb55cd483ca98f28c',
         '_erase': '0d6fa63b3a26af8ad6fb7708464397639d1ca9d4cd2c410b69838128ef3d5530',
         '_ERASE_FILES': '41a85c9d80bdfdbf35466e99d52d26086a7d93f25452e7e7df64470717ff4226',
-        '_sync_oura.run:oura.sync_oura': '45f3f7cb4781b7f6d78fb4e24a4bf2c65dd23da681966745cd54911b08478a04',
+        '_sync_oura.run:oura.sync_oura': '052c922ca11aad31c06276be0dc6e40b7318e14e44110b82755477e0d3ff0be0',  # passes reread_days=14
     },
 }
 

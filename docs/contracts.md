@@ -17,9 +17,9 @@ duplicates.
 | `sources.update_progress(conn, run_id, dict)` | Call about every 10k–50k rows. |
 | `sources.finish_import(conn, run_id, *, counts, status, errors=())` | `status` is one of `succeeded`, `failed`, `cancelled`. Stores at most 50 errors: when over the cap, keeps the first 49 and the last error. |
 | `search.index_doc(conn, *, kind, ref, title, body, category, ts=None)` | Upsert into the search index. `kind` is in `search.KINDS`; `category` is a `policy.Category`. |
-| `search.browse(conn, *, policy, kinds, limit=8, allow=None) -> dict` | Same hit shape as search, newest first, limited to visible records of the given kinds; `withheld` counts hidden records. Search, browse and fetch accept an optional `allow(row)` predicate in addition to policy filtering, applied before returning or limiting visible hits; the tools use it to recheck phenotype markers and stored medication notes. |
+| `search.browse(conn, *, policy, kinds, limit=8, allow=None) -> dict` | Same hit shape as search, newest first, limited to visible records of the given kinds; `withheld` counts hidden records, and `not_listed` (search and browse, when nonzero) the matches the limit left out; a search over many matches may count hidden ones it did not read. Search, browse and fetch accept an optional `allow(row)` predicate in addition to policy filtering, applied before returning or limiting visible hits; the tools use it to recheck phenotype markers and stored medication notes. |
 | `policy.Category`, `policy.Policy`, `policy.allowed(policy, category)`, `policy.categorize(genes=…, text=…, markers=…, default=…)` | Categorize every record you index or store. `markers` applies the fixed categories in `policy.MARKER_CATEGORY` (APOE and the BRCA founder variants), whatever the text says. |
-| `policy.visible(policy, category, *, kind=None)` | What the tools show: the item's own category **and** the base category of its kind (`observation` and `condition` → records, `medication` → medication, `research` → research). Hiding `medication` hides a contraceptive too. |
+| `policy.visible(policy, category, *, kind=None)` | What the tools show: the item's own category **and** the base category of its kind (`observation`, `condition`, `allergy` and `procedure` → records, `medication` → medication, `research` → research). Hiding `medication` hides a contraceptive too. |
 | `policy.sensitive_categories(text, *, among=SENSITIVE) -> frozenset[Category]` | Every sensitive category matched by `categorize`'s gene-word and text patterns within `among`. Only those categories' patterns are evaluated. Does not change `categorize`'s first-match result or stored categories. |
 | `policy.text_visible(policy, *texts) -> bool` | Checks each field for sensitive categories hidden by explicit hides or standard-level locks. With none hidden it returns true without scanning text. |
 | `search.medication_text(conn, row) -> str` | Medication drug/brand/note plus its indexed body, keyed by `user:<id>` for user rows and `<id>` for imports. The body preserves FHIR `note`/`reasonCode` words absent from the medication row's metadata-only note. Read-only; no index changes. |
@@ -143,12 +143,14 @@ def trend_svg(points, *, unit, title, markers=()) -> str
   precedence; otherwise exactly one non-`export_cda.xml` XML must contain `<!DOCTYPE HealthData` or `<HealthData`
   in its first 4096 bytes. Localized names are supported; size limits and entity guards apply to both paths.
 - **Lone XML:** warns that clinical records require the export zip.
-- **Clinical records:** `clinical-records/*.json` inside the zip go through the same FHIR code into `observation`, `condition`, `medication_event` and `clinical_report`.
+- **Newer export:** per type and local day (sleep: night) only rows of the newest completely read export count, by its `ExportDate`, else its latest reading.
+  A shared row's `source_id` moves to the newest export; dates are `apple_export:<source_id>` in `oura_ext_state`. No row is deleted. Exports from before this rule share one date.
+- **Clinical records:** `clinical-records/*.json` inside the zip go through the same FHIR code into `observation`, `condition`, `medication_event`, `clinical_report` and `health_history`.
 
 **Clinical history recovery (`health/replay.py`, #31):**
 
 ```python
-REPLAY_VERSION = "1"
+REPLAY_VERSION = "2"
 def inventory(vault) -> list  # every source with any fhir/apple_health run, before opening files
 def settings(vault) -> dict  # needed and, when blocked, reason keys only
 def replay(vault, *, cancel=None, progress=None) -> dict
@@ -173,7 +175,10 @@ def replay(vault, *, cancel=None, progress=None) -> dict
 - Replay copies original subject/source ids into a full-schema in-memory vault, then uses current `fhir.ingest`
   on whole stored files. `fhir.read_document(path)` shares the FHIR JSON limit; Apple import and replay share
   `apple.clinical_documents(archive, members, *, cancel=None)` after `_safe_members`. Replay never reads samples.
-- Publication adds only missing Conditions, uncoded Observations and reports, preserving every existing row.
+- Publication adds only missing Conditions, uncoded Observations, reports, allergies and procedures, preserving every
+  existing row. Allergies and procedures match by dedupe key, or by identity plus kind and normalized name. `added`
+  always has `condition`, `observation` and `report`; `allergy`, `procedure`, `no_known_allergies` and `no_known_procedures` appear when nonzero.
+  Version 2 (#29) recovers the AllergyIntolerance and Procedure resources earlier versions ignored.
   Conditions match by dedupe key or identity plus normalized name and code/system; uncoded Observations use
   only their key; reports match by key or identity within the same resource type. Columns, provenance and search
   documents come from scratch ingest; added raw JSON gains `_caduceus.recovered_by="clinical_replay"`.
@@ -221,7 +226,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   must be finite, nonnegative numbers, and the chosen sleep total must not exceed 24 hours. A valid zero-sleep
   summary counts as parsed but returns no rows, stores nothing and does not clear stored nights; both ingestion
   and the file pre-scan accept that empty row list. Export summaries keep `sleepEnd`/`inBedEnd` as the end and
-  subtract the hours. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
+  subtract the hours; one that would cross a noon ends at noon of the local day its end falls on instead, so the total
+  stays whole under that day. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
   bucket's `end`: the interval ends at noon of the bucket start's day in its offset and starts `hours` earlier,
   so even a night over 12 hours stays in that day's noon-to-noon night.
 - **`import_hae`:** imports a stored JSON file or safe JSON zip members. Before ingesting, scans valid sleep entries
@@ -232,9 +238,16 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   `counts.sleep_segments_omitted` counts the omitted valid segment entries (absent when zero), and a warning
   lists only the affected night dates, never source names. `run_state["sleep_summaries"]` maps nights to summary
   source sets for this file-only selection. Does not set `sleep_clear_from`.
-  Non-JSON members are skipped unopened.
+  Non-JSON members are skipped unopened. `_plan_part_days` decides before any write what a file's first and last day may
+  replace: stored HAE rows of that type inside the span of its reading-by-reading entries (`run_state["part_days"]`). Days in
+  between, and days given as one total before the file's last day, are replaced whole. Stored data that goes later, or has the larger total
+  when either side is one total for the day (for an average: when its source also has the next day), counts as newer: it stays,
+  the file's overlapping entries are left out (`run_state["stops"]`) and a warning names the type and days. The same goes
+  for a stored night that is longer and ends later than the file's last summary. If two zip members give the
+  same entry, the one whose data of that type goes later that day wins, then the later one in the zip.
 - **`sync_hae`:** `call(tool, arguments)` supplies Hermes MCP envelopes. Sleep requests start one day before
-  `since`, in seven-day windows, with `sleep_clear_from=since` and no `sleep_keep`. Quantity windows span 14 days,
+  `since`, in seven-day windows, with `sleep_clear_from=since`. For the day before `since`, a night's summary replaces
+  that source's night, and stages, which can be half a night, only add to it. Quantity windows span 14 days,
   workout windows 31 days. A logical window S–E sends plain-date `start=S`, `end=E+1 day`, including after
   truncation splits, so the boundary day is requested on both sides when end dates are inclusive and no day is
   lost when they are exclusive. Duplicate buckets upsert the same natural key without doubling rollups.
@@ -246,6 +259,11 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   usable empty data objects count as readable and give no warning. A run with some readable replies may succeed
   despite unreadable windows. A run with unreadable windows and no readable replies fails, appending last:
   "None of Health Auto Export's replies could be read, so nothing was imported. The next sync reads these days again."
+  A succeeded run keeps its unreadable windows (all windows, when no reply held an entry) in `counts.gaps` as
+  `[kind, first, last, tries]`. The next sync asks for them besides its own range, without moving `since` (sleep from one
+  day earlier: it replaces the nights dated in the window and only adds to the night after); after
+  `GAP_TRIES` (3) more unreadable replies one warning names the days and they are dropped, or, if that
+  kind gave no readable reply at all, kept unasked (tries = 3) until a sync can read it again. Syncs without entries use no try.
   Succeeded runs store `through=today`; failed runs never advance the successful-sync watermark.
   A first sync starts at `today - (backfill_days - 1)`. Until a run of this source succeeds, the most recent
   earlier `hae_sync` run with a stored `since` preserves that start: takes the earlier of its `since` and the
@@ -298,9 +316,22 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   offset: the date plus one day when the hour is at least 12. Used by both HAE partitions and sleep rollups.
 
 **Oura API v2.** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
-scopes=())` retains the 0.5.1 collections, rollup rules and import history. A separate `oura-ext` job fetches the
+scopes=(), reread_days=2)` retains the 0.5.1 collections, rollup rules and import history. `op=sync` passes
+`reread_days=14`. A separate `oura-ext` job fetches the
 additional collections using a stored credential with more than 300 seconds remaining. It does not refresh
-credentials. The extension records its own result in `oura_ext_state`.
+credentials. The extension records its own result in `oura_ext_state`. It retries a 429 or 5xx reply twice within its
+180-second limit. When its last pass could not read a collection or never reached it, `op=series`, `compare`, `tags`
+and `oura` answers from that collection say so under `notes`.
+
+Before a sync writes anything, it reads `personal_info` and compares the account with the stored one. A different
+account ends the sync with `status: failed` and changes no health data, and so does a 429, a 5xx or no answer. The
+failed run is recorded, so answers say that the last sync failed. The sync continues when no account is stored, the personal permission is missing or Oura rejects the token.
+
+Sync deletes no Oura documents. Reads leave out a day's night readings when a stored night of that day has the type
+`deleted` and none has the type `long_sleep` or `sleep`. They leave out a workout last fetched more than five minutes before a successful core sync that read
+its day. That sync must have returned a workout, skipped no record and covered at most 90 days, and the first and last
+day of its window do not count. So a deleted workout keeps counting if it was the only one returned. Answers that
+leave out workouts give their number and days under `notes`.
 
 The extension checks account identity before publishing a window. An unverified response can add new keys.
 Both versions of a verified conflict with an unowned row are retained, and the window stays retryable.
@@ -347,7 +378,8 @@ is between its two sidecar files. A damaged database file gives the tool's error
   **Your notes**. Hidden notes are counted. A journal that cannot be opened is identified in the report; a damaged
   journal database gives the tool's error and no report (#86).
 - `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
-  ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
+  ended within 24 hours. If there is none and the last sync left out records dated after the computer's day, `reason`
+  says so. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
 
 The winning sleep period qualifies as a night when it is marked `long_sleep` or contains at least three hours
 of sleep. Robust z uses the median and 1.4826 times the median absolute deviation (MAD) of the preceding 28
@@ -359,6 +391,13 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
 
 **Trend results:**
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
+- **`notes`** (`series`, `compare` and `check`, only when there is something to say; also printed in the brief) is a list of
+  sentences for the reader: a day that is not over, days dated after today, readings left out because their unit has no
+  conversion, the day Apple Health data ends, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
+- **Source per day.** The highest-ranked provider with data answers a day. On the last day provider `apple` has data for a
+  daily-total metric or `sleep_hours`, and only if it ranks best that day, the largest total of any provider answers
+  instead, because the export stops during it.
+- **`body_fat`** is stored as a fraction and answered in percent.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.
 - **`observation_series` points** carry `date`, `value`, `unit`, `reference_range`, `reference_ranges`, `interpretation`, `source` and `category`. HbA1c is converted to % (NGSP); other mixed units are never pooled in `points`.
   - `reference_ranges` preserves every range on the stored row's own part (its component for panel rows), without conversion. Present keys only: `low`/`high` quantities (`value`, `unit`, `code`, `system`) and `age` with `low`/`high` quantities. Range `text`, `type`, and `appliesTo` labels are excluded from word checks, search indexing, browse snippets, fetch JSON, trends, the brief and the session plan. The `migration:observation_search_ranges_v1` migration updates old search documents without changing stored observation rows.
@@ -472,6 +511,29 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
   using the shared `observation_categories` helper, including component rows. Standard observation-category
   codes alone are literal, other codes become `other`, and missing readable categories become `unspecified`.
   These aggregate receipts are independent of visibility. Re-reading a deduplicated row adds no count.
+- **Allergies and procedures (#29, `health/history.py`, `core/schema/vault/50_history.sql`).** AllergyIntolerance and
+  Procedure go to one table, `health_history` (`kind` `allergy` or `procedure`), with search kinds of the same names. The
+  displayed fields besides name and dates are in `details_json`: `type`, `allergens`, `reaction`, `criticality`,
+  `clinical`, `verification`, `body_site`, `status`, `note`, `until`, `when` (an age or wording instead of a date),
+  `approximate`, `none_known`.
+  - `occurred` is the onset or operation date as precise as given (a timestamp keeps its own calendar day). A resource
+    with no date is kept, undated; one with no readable name or code is skipped as `unnamed`. String statuses,
+    `substance`, `notPerformed` and `notDone` from older FHIR exports are read; an unreadable field never fails the import.
+  - The key covers every displayed field, so providers that disagree keep separate rows and identical copies share one,
+    listing each identity (`_report_identity`). A changed resource replaces its earlier copy and keeps its ref when it was the
+    only one asserting it (`allergy_updated`, `procedure_updated`).
+  - `entered-in-error` and `refuted` allergies, and `entered-in-error`, `not-done` and `cancelled` procedures, are skipped
+    and withdraw the identity's earlier copy (`allergy_retracted`, `procedure_retracted`). A bare id must also match by
+    code or name when the resource gives one. Any other status than `completed` is shown as "not recorded as done".
+  - A statement such as "No known allergies" or "Not on File" is `none_known`: by code, or when every word is in the closed
+    list `_NONE_WORDS` with a negation, one allergy or surgery noun per negation unless joined by "or". "Unknown" counts alone
+    or next to such a noun. Any other text is an ordinary entry with its full words. A statement is kept word for word, counted
+    as `no_known_allergies` (or `no_known_procedures`) on import, and never as an entry in `op=settings` or the brief.
+  - Category: codes and words of the resource, `medication_category` for an allergy, and a short list of operations and
+    code ranges for a procedure (`_SENSITIVE_PROCEDURES`); a replaced sensitive row passes its category on. `shown(policy,
+    row)` checks the stored category, the records base category and every stored word, including fields not displayed.
+  - `save_user(vault, entry, row=None) -> (row, outcome)`: the user's own allergy is keyed by name; an operation by name,
+    date and body site.
 - **Repeated corrections.** A file that re-sends an already stored corrected/amended observation with the same
   content key upserts it without deleting it or counting another insertion or supersession; its superseded-copy
   references remain intact. Its reference-range low/high bounds and interpretation refresh from its incoming
@@ -636,6 +698,8 @@ markers supplied by the pack or derived definitions that have no report row. APO
 - `caduceus_capture op=consent category=<sensitive category> answer=yes|no|ask_later|clear` records only an answer the user gave in the conversation, never an inferred answer. The five `SENSITIVE` categories are accepted. `settings['consent:<category>']` holds JSON `{answer, at}`; clear deletes it. Without answer, return every recorded answer under `consent`. Every response explains that **consent never changes visibility**; only the user's privacy settings do.
 - `op=phenotype marker=<rs/i/gs id, known pack gene or derived-call name> trait=<up to 200 characters> stance=confirms|refutes|unsure text=<the user's words, up to 2,000 characters>` needs marker or trait. `phenotype_note(id, subject_id DEFAULT 1, marker, trait, stance, text, category, created_at)` is added on open, including existing vaults. Markers are lowercased. Check the marker and its lookup-resolved alias at write time: a sensitive category from either takes precedence and is never replaced by the trait/text category. Otherwise sensitive trait/text wins, then PGX for markers with pack or derived genes, then the marker category (TRAIT for a trait-only note). The row and search document (`kind=phenotype`) share that category; the search document's title is `<Stance>: <trait or marker>` (for example `Refutes: lactose intolerance`), so search and fetch keep the stance. Hidden capture replies return only `saved` and a fixed note, without stored details. An identical normalized marker, trait, stance and exact text on the same UTC day reuses the existing row and search document and replies that it was already saved; a later day or changed content records a new note.
 - Lookup and gene results attach visible `phenotype_notes: [{id, stance, trait, text, date}]` to matching markers, newest first (id breaks timestamp ties); hidden notes add to `withheld`. Search query/browse/fetch and lookup/gene check the stored category, every sensitive category named in the note's own trait and text (a marker's sensitive category is stored, so the words are re-checked on every read), AND current `_marker_visible` for the note marker and its resolved alias. A lookup of a marker also attaches notes recorded against any alias of it. Without a complete callset, known alias targets are still checked; ambiguous aliases require every candidate to be visible. Hidden notes contribute only to `withheld`, never text, marker or date, even when the marker category changed after capture. Trait-only notes use their stored category and every sensitive category in their words. Gene-name or derived-name notes attach to the gene reply under top-level `phenotype_notes`, using the same checks. Browse stays newest first.
+- `caduceus_capture op=allergy|procedure name=…` (#29) previews, and writes only with `confirm=true`: `date` (year, month or day, never in the future), `approximate`, `text` (note), and `allergy_type`, `allergen`, `reaction` or `body_site`. Adding an allergy the user already recorded (or an operation with the same name, date and body site) previews `action: correct` with the `stored` entry, unless it is hidden. `ref` corrects an entry the user added, keeping the fields not given; `ref` with `remove=true` deletes the entry and its search document. Imported entries are refused. A hidden entry gives the usual withheld reply, and a hidden capture returns only `saved` and a note. Audit events hold the ref, no text. Search hits and records of both kinds add `source` (`fhir` or `user`) and `source_id`.
+- The brief has "Allergies and intolerances", then Medications, then "Operations and procedures", in every specialty. With no rows a section says none are recorded in Caduceus and that this doesn't mean there are none; hidden rows are counted in the section and in the page's total. While `replay.pending(vault)`, both sections, and searches for these kinds or without results, add `replay.UNREAD`. `none_known` statements are quoted with their source, date, status and note. An allergy (medication, biologic or uncategorized) whose name matches a visible current medication's name or brand is listed beside it under "On both lists": names only, no drug families, no advice.
 - `brief.write_brief(vault, samples, out_dir, *, policy, today=None, specialty="general", questions=None) -> Path`: specialty definitions and display titles live in `knowledge/data/specialties.json`. General and primary care retain the default sections; other specialties use the stored clinical codes and the lab-series readers and reference ranges (#21, #24) and filter gene–drug entries by specialty genes. Specialty lab tables also include visible text-valued `unplotted_points`, once each; points with a different known unit remain excluded. Medications, supplements and Apple Health trends retain their policy. Non-general briefs show `Prepared for: <title>` and use `health-brief-<date>-<specialty>.html`; general keeps its original filename. Unknown specialties raise `ToolError` listing valid names. Up to ten questions of at most 500 characters each appear HTML-escaped at the end; hidden-category questions are omitted and counted. All output remains local.
 
 The tools call the functions above and run imports through `core.jobs.submit`. They filter every result through the policy.
@@ -650,7 +714,7 @@ pivot uses the latest visible start; matching starts the policy hides add to `wi
 **Clinical discovery and counts:**
 - `caduceus_trend op=metrics` returns the existing wellness `metrics` plus `clinical_series`, even when wellness is hidden (`metrics: []`, counted in `withheld`). A rollup `rebuilding` note is preserved. Clinical rows pass the category and word checks before grouping; hidden rows add only their count to the top-level `withheld`/`withheld_note`.
 - Clinical entries group coded rows by `(code_system, code)`, merging LOINC and systemless (null/empty system) rows with the same code into one bare-code series, and uncoded rows by lowercased, whitespace-collapsed name. A merged entry reports LOINC as `code_system` when any visible row explicitly uses it; its name still comes from the newest visible row. Fields: newest `name`, `code`, `code_system`, sorted distinct non-null `units`, row `count`, numeric row `numeric`, stored dates `first`/`last`, distinct `sources`, `fhir_categories`, and `query`. Entries sort by name, capped at 300 with `clinical_series_truncated` counting omitted series.
-- Use `query` with `op=labs lab=<query>`: a LOINC or systemless code, the uncoded name, or `system|code` for another code system. `observation_series` accepts `system|code` as an exact system/code match. If there are no such stored rows, it tries the whole string as an uncoded name (including names containing `|`); a hidden or out-of-window coded match does not trigger this fallback. It normalizes whitespace when matching uncoded names and includes the literal query alongside any alias codes. Lab-name fallback uses the same bare-code versus system-qualified query rule as discovery. Clinical vital signs never enter sample rollups.
+- Use `query` with `op=labs lab=<query>`: a LOINC or systemless code, the uncoded name, or `system|code` for another code system. `observation_series` accepts `system|code` as an exact system/code match. If there are no such stored rows, it tries the whole string as an uncoded name (including names containing `|`); a hidden or out-of-window coded match does not trigger this fallback. It normalizes whitespace when matching uncoded names and includes the literal query alongside any alias codes. Lab-name fallback uses the same bare-code versus system-qualified query rule as discovery. A name that isn't a code, a known short name or an uncoded test's name is looked up among the visible recorded names: the same name first, then names with words that start with the typed ones, then parts of words. One closest match answers with `name` set to its recorded name and `asked` to the typed one. Several return `matches` (`name`, `query`) and no points; the brief gives each of these its own panel under its recorded name. `other_tests` lists further tests (when the lab answers directly, only those in the first two groups); the brief names them under the panel. Clinical vital signs never enter sample rollups.
 - `op=settings counts` includes `observations` (all rows), `lab_results` (FHIR `laboratory`), `vital_signs` (FHIR `vital-signs`), `observations_by_category`, and `other_observations` (neither laboratory nor vital signs). Each row counts once overall and once per distinct FHIR category. Categories come from stored `category[].coding[].code`, preferring the standard observation-category system per concept. Only `social-history`, `vital-signs`, `imaging`, `laboratory`, `procedure`, `survey`, `exam`, `therapy` and `activity` are returned literally; every other code becomes `other`, and absent readable codes count as `unspecified`. This applies both to settings counts and clinical-series category lists, so aggregate counts never expose a hidden row's local category code. These are totals, independent of visibility. Status and erase preview say "N observations (L lab results, V vital signs, O other)"; overlapping categories do not double-subtract from other.
 
 

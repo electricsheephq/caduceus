@@ -109,7 +109,7 @@ Other health plugins in the Hermes catalog read Apple Health, records or medicat
 | Promethease report, `.zip` or `.html` | The report file you downloaded from Promethease |
 | Apple Health export: the `.zip` from an iPhone in any language, or the export XML inside it | iPhone Health app → your picture → Export All Health Data. With Health Records connected, the zip includes your clinical records |
 | Health Auto Export JSON (or a zip of JSON exports) | In Health Auto Export, use Manual Export or an automation that saves metrics as JSON |
-| FHIR R4 JSON (labs, conditions, medications, reports and documents) | A patient portal's FHIR or "download my record" export |
+| FHIR R4 JSON (labs, conditions, medications, allergies, procedures, reports and documents) | A patient portal's FHIR or "download my record" export |
 
 Give your agent the file's path, and Caduceus copies the file into its vault and imports it.
 - The agent is told never to open these files itself.
@@ -119,9 +119,14 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   are told apart by name.
 - Diagnostic reports, documents and notes are stored and searchable; imaging studies are kept as metadata. Text
   attachments sent inline are read locally; PDFs and images are only listed, and attachment links are never followed.
+- Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
+  "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can correct or remove what
+  you added. "No known allergies" in a record is kept as that statement and its date, never as an allergy. The health
+  brief lists both near the top and says plainly when none are recorded.
 - After an update, `caduceus_capture op=settings` says when stored clinical files hold records an earlier version skipped, merged
   or ignored. `caduceus_capture op=replay` re-reads them locally and adds only what is missing, never changing a stored
-  record; it refuses, writing nothing, when the history can't be rebuilt exactly.
+  record; it refuses, writing nothing, when the history can't be rebuilt exactly. Importing the same file again does nothing; if
+  replay refuses, download a fresh export and import that.
 - A vault holds one person. A second DNA file is compared with the first on shared markers, and if it looks like a
   different person, you are told, and answers carry a warning. Keep each person in their own Hermes profile.
 
@@ -151,18 +156,25 @@ defaults to `health-auto-export`. If your server has another name, put that name
 `hae_mcp_server` to it too: the allowlist grants access, and the setting picks the server. `hae_backfill_days`
 defaults to 90 for the first sync, and a first sync that fails or is interrupted keeps that start for the next try.
 Later syncs start two days before the last day read in full. A day whose reply was too large is read again by the
-next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. When
+next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. If only some
+replies could not be read, later syncs ask for those days up to three more times, then say once that they are missing.
+If one kind of data was never readable, those days are asked for again as soon as it is. A
+sync whose replies were all empty does not count its days as read. When
 the server answers with an error, Caduceus reports a fixed message and never passes on the server's own text.
 The sync asks for whole days in the phone's own time zone. If no entry of one kind (health metrics, sleep or
 workouts) can be read, the sync fails, says which kind, and the next one reads those days again.
 If a file holds a night's sleep summary and that night's stages from the same source, the summary is used, so the
-night counts once.
+night counts once. On its first and last day a file replaces only the time it covers, so a morning and an evening export
+add up. An older file never replaces data that goes later in the day; the import then says which days it kept.
 
 ### Conduit
 
 Install the `conduit_push` plugin in the same Hermes profile. Turn on Health sharing in the Conduit app on your
 iPhone and let it sync. In the main conversation, ask for `caduceus_capture op=sync source=conduit`. The first sync
-reads 365 days by default (`conduit_backfill_days`). Later syncs start two days before the last synced day.
+reads 365 days by default (`conduit_backfill_days`). Later syncs read again from 62 days before the last successful sync
+(or `conduit_backfill_days`, if shorter), so a day that reached Conduit late is still picked up. A first sync that finds
+no values fails, and the next one reads those days again. If you delete a value on the phone, such as a weight, the next
+sync removes it here too, unless Conduit sends nothing else for that day or says its reply is incomplete.
 Caduceus reads the data already in Hermes, so the phone can be offline during this step.
 
 Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
@@ -234,7 +246,7 @@ If Hermes runs on another machine and the callback page doesn't load, copy the f
 `/caduceus oura finish <address>`.
 
 Ask for `caduceus_capture op=sync source=oura` to sync Oura on its own. The first sync reads 365 days by default
-(`oura_backfill_days`). The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
+(`oura_backfill_days`). Later syncs start 14 days before the last synced day. The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
 of scores and contributors, and `op=series` for a metric over time. [Oura fields](docs/oura-fields.md) lists the
 collections and metrics.
 
@@ -242,17 +254,19 @@ The Health sync blueprint keeps its `caduceus:hae-sync` key. Auto uses Conduit w
 Health Auto Export otherwise, and adds Oura when connected. Set `sync_sources: [conduit, hae, oura]` to use all three.
 Sync EVA01 Connect with `source=eva01` and phone apps with `source=phone`, in the conversation they're linked to. For
 each trend metric and day, the default order is Apple Health export, Conduit, EVA01 Connect, phone apps, Health Auto
-Export, then Oura. Sleep hours prefer Oura first. To change a metric's order, add a `source_preference` entry such as
-`steps:conduit,apple,hae,oura`.
+Export, then Oura. Sleep hours prefer Oura first. An Apple Health export stops part-way through its last day. Where it
+ranks best on that day, steps, energy, protein and sleep take the largest total of any source. To change a metric's order, add a
+`source_preference` entry such as `steps:conduit,apple,hae,oura`.
+After a newer Apple Health export, each day and metric answers with that export; days it has nothing for keep the older one's.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `caduceus_search` | Full-text search across your annotations, research, labs, conditions, medications, clinical reports and notes, with cited snippets; lists everything of one kind, such as your medications; fetches a report with its linked results |
+| `caduceus_search` | Full-text search across your annotations, research, labs, conditions, medications, allergies, past operations, clinical reports and notes, with cited snippets; lists everything of one kind, such as your medications; fetches a report with its linked results |
 | `caduceus_genome` | Your genotype at any marker, gene views (every marker Caduceus knows for the gene, its derived call first), gene–drug checks (CPIC guidance plus GLP-1 research), derived calls (APOE, CYP2C19, CYP2C9 and others), a gene–drug profile, top findings, and the rebuilt variant report |
 | `caduceus_trend` | Health trends with units, coverage gaps and a calculation version. Oura daily scores and contributors, comparisons around a medication start, lab reference ranges, clinical series and a daily signal check. |
-| `caduceus_capture` | Imports and their progress, medications (recorded only after you confirm), notes, phenotype notes that confirm or correct a finding, consent answers for a guided session, a one-call plan for a first session, the research watch, settings, the health brief (also for a specialty, with your questions), and recovery of records earlier versions missed |
+| `caduceus_capture` | Imports and their progress, medications, allergies and past operations (recorded only after you confirm), notes, phenotype notes that confirm or correct a finding, consent answers for a guided session, a one-call plan for a first session, the research watch, settings, the health brief (also for a specialty, with your questions), and recovery of records earlier versions missed |
 
 A gene–drug result keeps three outcomes apart:
 - **flag:** you carry the effect allele;

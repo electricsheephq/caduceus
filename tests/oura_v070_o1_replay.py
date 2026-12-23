@@ -143,6 +143,8 @@ class ReplayAuth:
         self.unauthorized = 0
         self.personal_status = []
         self.verified = []
+        self.core_started = False
+        self.account_checks = 0
 
     def load_token(self, **_):
         return {"access_token": self.bearer, "expires_at": 4_000_000_000, "scope": self.scopes}
@@ -154,7 +156,18 @@ class ReplayAuth:
             self.bearer = "fixture-refreshed"
         return self.bearer
 
+    def start_core(self):
+        """Tolerate one account request before the core sync, and nothing else."""
+        assert self.account_checks <= 1 and self.provider_calls == []
+        self.verified.clear()
+        self.core_started = True
+
     def response(self, request, collection):
+        if collection == "personal_info" and not self.core_started:
+            self.account_checks += 1
+            if self.mode in ("403", "refresh"):
+                raise HTTPError(request.full_url, 403 if self.mode == "403" else 401, "synthetic", {}, None)
+            return io.BytesIO(b'{"id":"fixture-owner"}')
         if collection == "personal_info":
             if self.mode == "403":
                 self.personal_status.append(403)
@@ -277,6 +290,8 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
 
     def invoke(*args, **kwargs):
         nonlocal frozen_result
+        kwargs.pop("reread_days", None)  # O1 proves the default core
+        auth.start_core()
         result = sync(*args, **kwargs, cancel=cancel)
         frozen_result = result.as_dict()
         auth.frozen_calls = auth.provider_calls[:]
@@ -371,10 +386,15 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                     tup = tuple(row)
                     if table == "daily_rollup":
                         return tuple("trend/3+<default>" if v in _defaults else v for v in tup)
+                    if table == "settings" and tup[0] == "clinical_replay":
+                        return tup[0], tup[1].replace('"version": "2"', '"version": "1"'), *tup[2:]
                     return tup
                 objects = [_norm_obj(row) for row in conn.execute(
                     "SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master ORDER BY name")
-                    if not row["tbl_name"].startswith("oura_ext_")]
+                    if not row["tbl_name"].startswith("oura_ext_") and row["tbl_name"] != "health_history"]
+                # The one table newer than the reference; an Oura sync must never write to it.
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='health_history'").fetchone():
+                    assert conn.execute("SELECT count(*) FROM health_history").fetchone()[0] == 0
                 state[name] = {
                     "sqlite_master": objects, "user_version": conn.execute("PRAGMA user_version").fetchone()[0],
                     **{table: sorted((_norm_row(table, row) for row in conn.execute('SELECT * FROM "' + table + '"')),
@@ -383,7 +403,10 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                 }
         state["files"] = {"before_reads": initial_files, "after_settings": status_files, "after_status": command_files,
                           "after_finishing": sorted(p.name for p in root.iterdir())}
-        return state, outputs
+        # The rollup version may move; a stored mark or an answer's version other than the tree's own still differs.
+        if state["samples"]["user_version"] == trends.ROLLUP_MARK:
+            state["samples"]["user_version"] = "current"
+        return state, _comparable(outputs, trends.CALC_VERSION)
 
     sequence = seeded_sequence(seed, offsets)
     reads = [{"records": sequence["initial"]}]
@@ -411,6 +434,14 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                        "requests": [request for request in requests if request[0] in oura.COLLECTIONS],
                        "provider_calls": auth.provider_calls[:], "snapshot": snapshot(), "index": index})
     return frames
+
+
+def _comparable(value, version):
+    if isinstance(value, dict):
+        # source_policy and notes are text about the answer, not the answer: every number, day and unit is compared.
+        return {key: "current" if key == "calc_version" and item == version else _comparable(item, version)
+                for key, item in value.items() if key not in ("source_policy", "notes")}
+    return [_comparable(item, version) for item in value] if isinstance(value, list) else value
 
 
 def differences(left, right, path=()):

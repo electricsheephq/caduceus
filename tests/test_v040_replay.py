@@ -239,7 +239,7 @@ def test_marker_settings_and_second_tool_call(vault, tmp_path, monkeypatch, fake
     assert ops.capture_tool(fake_ctx, {'op': 'replay'})['status'] == 'nothing_to_replay'
     assert _bytes(vault) == before
     marker = json.loads(vault.execute("SELECT value_json FROM settings WHERE key='clinical_replay'").fetchone()[0])
-    assert marker['version'] == '1' and marker['sources'] == [1] and marker['at']
+    assert marker['version'] == '2' and marker['sources'] == [1] and marker['at']
 
 
 def test_import_during_replay_retries_without_publication(vault, tmp_path, monkeypatch):
@@ -399,13 +399,13 @@ def test_version_advance_only_changes_replay_setting(vault, tmp_path, monkeypatc
     _import(vault, tmp_path, monkeypatch, _condition())
     assert _replay(vault)['status'] == 'done'
     replay = importlib.import_module('caduceus.health.replay')
-    monkeypatch.setattr(replay, 'REPLAY_VERSION', '2')
+    monkeypatch.setattr(replay, 'REPLAY_VERSION', '3')
     assert replay.settings(vault) == {'needed': True}
     before = _rows(vault)
     assert _replay(vault)['added'] == {'condition': 0, 'observation': 0, 'report': 0}
     after = _rows(vault)
     assert {k: v for k, v in before.items() if k != 'settings'} == {k: v for k, v in after.items() if k != 'settings'}
-    assert json.loads(vault.execute("SELECT value_json FROM settings WHERE key='clinical_replay'").fetchone()[0])['version'] == '2'
+    assert json.loads(vault.execute("SELECT value_json FROM settings WHERE key='clinical_replay'").fetchone()[0])['version'] == '3'
 
 
 def test_single_publication_transaction(vault, tmp_path, monkeypatch):

@@ -29,14 +29,18 @@ TOOLS = (
         "name": "caduceus_search",
         "description": (
             "Search the user's private Caduceus health vault on this machine: DNA annotations, research items, lab "
-            "results, conditions, medications, journal and phenotype notes. Returns cited snippets; fetch one record in full "
-            'with ref. List recorded kinds with kinds=["medication"] and no query. ' + NEVER_READ
+            "results, conditions, medications, allergies and intolerances, past operations and procedures, journal and "
+            "phenotype notes. Returns cited snippets; fetch one record in full "
+            'with ref. List recorded kinds with kinds=["medication"] and no query. '
+            'For "what am I allergic to?" or past operations, list kinds=["allergy"], then ["procedure"], '
+            "each with limit=25; an empty list means none are recorded, not that there are none. not_listed counts the "
+            "matches the limit left out. " + NEVER_READ
         ),
         "parameters": _obj({
             "query": {"type": "string", "description": "Words to find, e.g. 'simvastatin' or 'GLP1R weight'; omit to list kinds."},
             "kinds": {"type": "array", "items": {"type": "string", "enum": [
                 "annotation", "assertion", "research", "observation", "condition", "medication", "journal",
-                "finding", "pgx", "report", "phenotype"]}, "description": "Only these record kinds; omit query to list them newest first."},
+                "finding", "pgx", "report", "phenotype", "allergy", "procedure"]}, "description": "Only these record kinds; omit query to list them newest first."},
             "ref": {"type": "string", "description": "Fetch one record in full by the ref a search returned."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 25},
         }),
@@ -83,7 +87,8 @@ TOOLS = (
             "op": {"type": "string", "enum": ["metrics", "series", "compare", "labs", "check", "scores", "tags", "oura",
                                                "sleep_timing", "recovery", "strain", "breathing_review", "checkin"]},
             "metric": {"type": "string", "description": "e.g. weight, lean_mass, protein, waist, steps, resting_heart_rate, sleep_hours."},
-            "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'."},
+            "lab": {"type": "string", "description": "Lab name or LOINC code, e.g. 'HbA1c' or '4548-4'. "
+                                                    "If the reply lists `matches`, ask again with one's `query`."},
             "start": {"type": "string", "description": "ISO date."},
             "end": {"type": "string", "description": "ISO date."},
             "from": {"type": "string", "description": "First ISO date for Oura scores, tags or records, inclusive."},
@@ -116,6 +121,9 @@ TOOLS = (
             "counts only. Use source to choose one or sync all configured sources. op=status shows import progress. "
             "op=medication records a medication start, dose change or stop: show "
             "the user the details and set confirm=true only after they agree. op=journal stores a note. "
+            "op=allergy (an allergy or intolerance) and op=procedure (a past operation or procedure) record what the user "
+            "says about themselves, with name, date if known, and the same preview and confirm=true step; use these, not "
+            "op=journal. ref corrects an entry the user added, and ref with remove=true removes it. "
             "op=consent records only an answer the user gave in this conversation; never infer one. "
             "It never changes visibility; omit answer to read remembered answers. op=phenotype records the user's "
             "confirmation or correction about a marker or trait, in their own words. "
@@ -126,7 +134,7 @@ TOOLS = (
         "parameters": _obj({
             "op": {"type": "string", "enum": [
                 "import", "sync", "status", "medication", "journal", "watch_run", "settings", "brief", "sources",
-                "consent", "phenotype", "session_plan", "replay"]},
+                "consent", "phenotype", "session_plan", "replay", "allergy", "procedure"]},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 25, "default": 8},
             "path": {"type": "string", "description": "Absolute path of the file to import."},
             "source": {"type": "string", "enum": ["hae", "conduit", "eva01", "phone", "oura", "all"],
@@ -136,7 +144,17 @@ TOOLS = (
             "brand": STR,
             "event": {"type": "string", "enum": ["start", "dose_change", "stop"]},
             "dose": STR,
-            "date": {"type": "string", "description": "ISO date."},
+            "date": {"type": "string", "description": "ISO date. For op=allergy and op=procedure a year or a month is "
+                     "enough (2019 or 2019-05); leave it out when unknown."},
+            "approximate": {"type": "boolean", "description": "The date is the user's rough estimate."},
+            "name": {"type": "string", "maxLength": 200, "description": "The substance (op=allergy) or the operation "
+                     "(op=procedure), as the user says it."},
+            "allergy_type": {"type": "string", "enum": ["allergy", "intolerance"]},
+            "allergen": {"type": "string", "enum": ["food", "medication", "environment"]},
+            "reaction": {"type": "string", "maxLength": 200},
+            "body_site": {"type": "string", "maxLength": 200},
+            "ref": {"type": "string", "description": "An allergy or procedure entry the user added, from caduceus_search."},
+            "remove": {"type": "boolean"},
             "text": STR,
             "topics": STRS,
             "confirm": {"type": "boolean"},

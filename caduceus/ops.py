@@ -21,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .core import jobs, search as search_index, sources
-from .core.contracts import SourceKind
+from .core.contracts import ImportResult, SourceKind
 from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir, samples_path, vault_path
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
@@ -238,6 +238,14 @@ def _bound_sync(ctx, args, session_id=None):
 
 # ---------------------------------------------------------------- caduceus_search
 
+def _history_source(vault, kind, ref) -> dict:
+    """Where an allergy or operation came from: ``fhir`` (imported records) or ``user``."""
+    if kind not in ("allergy", "procedure"):
+        return {}
+    row = vault.execute("SELECT source, source_id FROM health_history WHERE id=?", (ref.partition(":")[2],)).fetchone()
+    return dict(row) if row is not None else {}
+
+
 def search_tool(ctx, args: dict) -> dict:
     policy = policy_for(ctx)
     limit = _int(args, "limit", 8, 1, 25)
@@ -261,6 +269,7 @@ def search_tool(ctx, args: dict) -> dict:
                 raise ToolError("no record with that ref")
             if record.get("kind") == "medication":
                 record["guidance"] = GUIDANCE
+            record.update(_history_source(store.vault, record.get("kind"), record["ref"]))
             return record
         query = str(args.get("query") or "").strip()
         listed = [k for k in kinds if k in search_index.KINDS]
@@ -272,6 +281,10 @@ def search_tool(ctx, args: dict) -> dict:
             raise ToolError("unknown kinds; use one of: " + ", ".join(search_index.KINDS))
         else:
             raise ToolError("give a query, or a ref to fetch")
+        for item in found["results"]:
+            item.update(_history_source(store.vault, item["kind"], item["ref"]))
+        unread = ((not listed and not found["results"] or {"allergy", "procedure"} & set(listed))
+                  and _need("health.replay", "pending")(store.vault))
     out = {"query": query, "results": found["results"], "match": found.get("match")}
     out.update(_withheld(found["withheld"]))
     if not query:
@@ -281,8 +294,13 @@ def search_tool(ctx, args: dict) -> dict:
                              'call caduceus_search with kinds=["medication"] and no query.')
     if any(item["kind"] == "medication" for item in found["results"]):
         out["guidance"] = GUIDANCE
+    if found.get("not_listed"):
+        out["not_listed"] = found["not_listed"]
     if not found["results"]:
         out["note"] = "Nothing matched. Try fewer or different words, or import more data."
+    if unread:
+        out["note"] = " ".join(filter(None, (out.get("note"), _need("health.replay", "UNREAD"),
+                                            "Offer caduceus_capture op=replay to read them.")))
     return out
 
 
@@ -748,6 +766,76 @@ def _refresh_rollups(store, ctx=None) -> str | None:
     return _REBUILDING if outcome["state"] in ("running", "busy") else None
 
 
+def answer_notes(vault, samples, points, start, end, today) -> list[str]:
+    """What a reader must know about the days and sources behind trend answers (shared with the brief). *points* maps
+    each metric to its daily points from *start* to *end*."""
+    from .health import trends
+
+    unfinished, future, recent = set(), set(), {}
+    tomorrow = (today + timedelta(days=1)).isoformat()  # may already be today where the user is
+    for metric, rows in points.items():
+        days = {row["day"] for row in rows if row["day"] >= today.isoformat()}
+        if "sleep" in metric and datetime.now().hour >= 12:
+            days.discard(today.isoformat())  # that night ended this morning
+        future |= {day for day in days if day > tomorrow}
+        unfinished |= days - future
+        # A source is in use if it answered in the window or the 30 days before it; without a start, in the last 30 days.
+        low = start or _date(max((row["day"] for row in rows if row["day"] <= tomorrow), default=str(today)), "day")
+        low -= timedelta(days=min(30, low.toordinal() - 1))
+        recent[metric] = str(low), trends._points(samples, metric, low, end)
+    notes = [f"{day} is not over: its values are unfinished and can still change." for day in sorted(unfinished)]
+    if future:
+        notes.append(f"{len(future)} day{'s are' if len(future) > 1 else ' is'} dated after today, from {min(future)}: "
+                     "the date in the source is probably wrong.")
+    left_out, source_ids, apple = {}, set(), {}
+    if any(metric in oura_metrics.NEW_METRICS and recent[metric][1] for metric in points):  # their documents are not in the sample table
+        source_ids.update(row[0] for row in vault.execute("SELECT source_id FROM import_run WHERE parser='oura_sync'"))
+    for metric, source_id, name, unit, last, apple_last, count in trends.stored_readings(
+            samples, [metric for metric in points if metric in trends.METRICS], start, end):
+        apple.setdefault(metric, {})[name] = apple_last or ""
+        low, rows = recent[metric]
+        if last >= low and any(name in row["sources"] and row["day"] > (apple_last or "") for row in rows):
+            source_ids.add(source_id)  # up to apple_last, Apple Health may have answered under the same name
+        if count:
+            left_out[metric, unit] = left_out.get((metric, unit), 0) + count
+    notes += [f"{count} {metric} reading{'s' if count > 1 else ''} left out: Caduceus cannot convert the unit "
+              f"{(unit or '(none)')[:20]}." for (metric, unit), count in left_out.items()]
+    for metric, names in apple.items():
+        last = max(names.values())
+        if last <= tomorrow and trends.METRICS[metric][2] != "mean" and any(
+                row["day"] == last and any(names.get(name) == last for name in row["sources"]) for row in points[metric]):
+            notes.append(f"Apple Health data for {metric} ends on {last}: the export may stop during that day.")
+    kinds = {"sleep" if metric == "sleep_hours" else "metrics" for metric in points}
+    return notes + _sync_notes(vault, source_ids, kinds, end)
+
+
+def _sync_notes(vault, source_ids, kinds, end) -> list[str]:
+    """One line per source whose latest sync failed or could not read everything. A sync that failed before it knew
+    its device is stored under another source, so the newest sync of the same kind counts too."""
+    marks = ",".join("?" * len(source_ids))
+    rows = vault.execute(
+        "WITH run AS (SELECT * FROM import_run WHERE parser GLOB '*_sync' AND status<>'running') "
+        "SELECT r.parser,r.status,r.finished_at,r.counts_json,s.original_name FROM run r JOIN source_artifact s ON s.id=r.source_id "
+        f"WHERE r.id IN (SELECT max(id) FROM run WHERE source_id IN ({marks}) GROUP BY source_id UNION "
+        f"SELECT max(id) FROM run WHERE parser IN (SELECT parser FROM run WHERE source_id IN ({marks})) GROUP BY parser) "
+        "ORDER BY r.id", (*source_ids, *source_ids))
+    notes = []
+    for parser, status, finished, counts, label in rows:
+        counts = json.loads(counts or "{}")
+        since = counts.get("since")
+        unread = sum(counts.get(key, 0) for key in ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped"))
+        unreadable = set(counts.get("unreadable_kinds", ()))
+        if unreadable and not unreadable & kinds and not (parser == "hae_sync" and unread):  # HAE windows name no kind
+            status, unread = "succeeded", 0
+        unread += sum(sum(counts.get("skip_reasons", {}).get(kind, {}).values()) for kind in kinds)
+        if (status == "succeeded" and not unread) or (since and end and str(end) < since):
+            continue
+        outcome = {"succeeded": "could not read everything", "failed": "failed"}.get(status, "did not finish")
+        notes.append(f"The last sync of {label} ({str(finished)[:10]}) {outcome}: days "
+                     + (f"from {since} " if since else "") + "may be missing or out of date.")
+    return notes
+
+
 def trend_tool(ctx, args: dict) -> dict:
     op = args.get("op")
     if op not in _TREND_OPS:
@@ -774,6 +862,8 @@ def trend_tool(ctx, args: dict) -> dict:
                 result["metrics"] = [row for row in result["metrics"] if row["metric"] not in oura_metrics.NEW_METRICS]
                 with oura_ext.read_samples() as extension:
                     result["metrics"].extend(_lane(oura_metrics.metrics, extension))
+                    if notes := oura_metrics.answer_notes(extension, "workout"):
+                        result["notes"] = notes
             else:
                 result["metrics"] = []
                 withheld += 1
@@ -799,7 +889,13 @@ def trend_tool(ctx, args: dict) -> dict:
         extended = metric in oura_metrics.NEW_METRICS
         note = None if extended else _refresh_rollups(store, ctx)
         if op == "check":
-            return _lane(_need("health.trends", "daily_check"), store.samples)
+            result = _lane(_need("health.trends", "daily_check"), store.samples)
+            today = date.today()
+            first = today - timedelta(days=30)
+            points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
+                      for row in result["checked"]}
+            notes = answer_notes(store.vault, store.samples, points, first, today, today)
+            return {**result, "notes": notes} if notes else result
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")
         if extended:
@@ -851,17 +947,23 @@ def trend_tool(ctx, args: dict) -> dict:
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
-            end = pivot + timedelta(days=after_days - 1)
+            start, end = pivot - timedelta(days=before_days), pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
                                        f"call caduceus_genome op=pgx drug={drug}.")
+        points = _need("health.trends", "_points")(extension if extended else store.samples, metric, start, end)
+        notes = answer_notes(store.vault, extension if extended else store.samples, {metric: points}, start, end, date.today())
+        if notes:
+            result["notes"] = notes
         if op == "compare" or drug:
             result["guidance"] = GUIDANCE
         if extended:
             first, last = oura_metrics.data_range(extension, metric)
+            if notes := oura_metrics.answer_notes(extension, oura_metrics.collection_of(metric), start, end):
+                result.setdefault("notes", []).extend(notes)
         else:
-            first, last = store.samples.execute(
-                "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
+            days = [point["day"] for point in _need("health.trends", "_points")(store.samples, metric)]
+            first, last = (days[0], days[-1]) if days else (None, None)
         if first is not None:
             result["data_range"] = {"first_day": first, "last_day": last}
             if end is not None and end.isoformat() < last:
@@ -960,28 +1062,81 @@ def default_after_days(samples, metric: str, pivot: date, today: date | None = N
     return min(365, max(28, (last - pivot).days + 1))
 
 
-def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_units=False) -> dict:
-    """A lab result over time, with points the policy hides removed and counted (shared with the brief)."""
-    series = _need("health.fhir", "observation_series")
+def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
+    """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
+    Closest: the same name, then names with words that start with the typed ones ("platelet" in "Platelets"), then parts
+    of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
+    visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
+    words, asked = re.findall(r"\w+", lab.casefold()), " ".join(lab.casefold().split())
+    if not words:
+        return [], 0
+    # LIKE ignores case for ASCII only, so any other letter is a wildcard here and compared below.
+    like = ["%" + "".join(c if c.isascii() else "_" for c in word) + "%" for word in re.findall(r"\w+", lab)]
+    found, withheld = {}, 0
+    for row in vault.execute("SELECT * FROM observation WHERE " + " AND ".join(["name LIKE ?"] * len(like)) +
+                             " ORDER BY effective_at,id", like):
+        name = " ".join(row["name"].casefold().split())
+        name_words = set(re.findall(r"\w+", name))
+        letters = {n.rstrip("0123456789") for n in name_words}  # "d" in "D3"
+        if not all(word in name if len(word) > 1 else word in name_words | letters for word in words):
+            continue
+        if not visible(policy, row):
+            day = str(row["effective_at"])[:10]
+            withheld += (not start or day >= str(start)) and (not end or day <= str(end))
+            continue
+        rank = 0 if name == asked else 1 if all(any(n.startswith(w) for n in name_words) for w in words) else 2
+        query = address(row["code_system"], row["code"], row["name"])
+        test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
+        test.update(name=row["name"], query=query, rank=min(rank, test["rank"]))
+    return sorted(found.values(), key=lambda t: (t["rank"], t["name"], t["query"])), withheld
+
+
+def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_units=False, by_word=True) -> dict:
+    """A lab result over time, with points the policy hides removed and counted (shared with the brief).
+
+    A code, a known short name or the recorded name of an uncoded test answers directly. Any other name is looked up
+    among the recorded names (*by_word*): one match answers under its own name, several are listed without numbers."""
     extra = {"include_other_units": True} if include_other_units else {}
-    result = _lane(series, vault, lab, start=start, end=end, policy=policy, **extra)
-    if not result.get("points") and not result.get("withheld") and not _LOINC.match(lab) and "|" not in lab:
-        # A word from the lab's own name ("A1c", "creatinine") finds its code; the most common match wins.
-        like = "%" + lab.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        row = vault.execute("SELECT code_system,code FROM observation WHERE code IS NOT NULL AND name LIKE ? ESCAPE '\\' "
-                            "GROUP BY code_system,code ORDER BY count(*) DESC LIMIT 1", (like,)).fetchone()
-        if row:
-            query = _need("health.fhir", "observation_query")(row["code_system"], row["code"], lab)
-            result = {**_lane(series, vault, query, start=start, end=end, policy=policy, **extra), "name": lab}
+
+    def read(query, **window):
+        return _lane(_need("health.fhir", "observation_series"), vault, query, policy=policy, **window, **extra)
+
+    def listed(tests):
+        return [{key: test[key] for key in ("name", "query")} for test in tests]
+
+    result = read(lab, start=start, end=end)
+    if by_word and not _LOINC.match(lab) and "|" not in lab:
+        tests, hidden = _lab_matches(vault, lab, policy, start, end)
+        known = read(lab) if start or end else result  # an empty date range must not turn into another test
+        own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
+        if own or known.get("withheld"):
+            others = [t for t in tests if t["query"] not in {p["code"] for p in own} and t["rank"] < 2
+                      and t["query"].casefold() != lab.casefold()]
+        else:
+            closest = [t for t in tests if t["rank"] == tests[0]["rank"]]
+            if len(closest) > 1:
+                return {"name": lab, "points": [], "matches": listed(closest), **_withheld(hidden),
+                        "note": "Several tests match this name. Ask again with the query of the one you mean."}
+            others = [t for t in tests if t not in closest]
+            if closest:
+                result = read(closest[0]["query"], start=start, end=end)
+                result["name"] = closest[0]["name"]
+                if closest[0]["rank"]:
+                    result["asked"] = lab
+            result["withheld"] = max(hidden, int(result.get("withheld") or 0))
+        if others:
+            result["other_tests"] = listed(others)
     withheld = int(result.pop("withheld", 0) or 0)
     points = list(result.get("points") or [])
     if withheld and not points and not result.get("unplotted_points"):
-        return {"name": lab, "points": [], **_withheld(withheld)}  # nothing visible: no dates, units or coverage
+        kept = {key: result[key] for key in ("asked", "other_tests") if key in result}
+        return {"name": result.get("name", lab), "points": [], **kept, **_withheld(withheld)}  # no dates, units or coverage
     units = sorted({p["unit"] for p in points if p.get("unit")})
     out = {**result, "points": points, "unit": units[0] if len(units) == 1 else units}
     if not points and not withheld:
-        out["note"] = "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records)."
+        out["note"] = ("No results for this lab in these dates." if start or end else
+                       "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
     return {**out, **_withheld(withheld)}
 
 
@@ -1194,6 +1349,15 @@ def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     return results
 
 
+_OURA_ACCOUNT_PROBLEMS = {
+    "mismatch": "This is a different Oura account from the one stored here. Nothing was changed. Run /caduceus oura "
+                "connect and approve the first account again. To switch accounts for good, /caduceus erase removes the "
+                "stored Oura data, together with everything else Caduceus stored on this machine.",
+    "unverified": "Oura did not answer, so the connected account could not be checked against the one stored here. "
+                  "Nothing was changed. Try again later.",
+}
+
+
 def _sync_oura(ctx, preference, _session_id):
     from .health import oura
 
@@ -1205,9 +1369,28 @@ def _sync_oura(ctx, preference, _session_id):
     backfill = _backfill_days(ctx, "oura")
 
     def run(samples, vault):
+        problem = oura_ext.check_account(oura_ext.stored_account(samples), lambda **kw: oura_auth.access_token(ctx, **kw))
+        if problem:
+            problem = _OURA_ACCOUNT_PROBLEMS.get(problem, problem)
+            failed = sources.begin_run(vault, oura.source_for(vault), oura.PARSER, oura.PARSER_VERSION)
+            sources.finish_import(vault, failed.id, counts={}, status="failed", errors=[problem])
+            return ImportResult("failed", failed.id, failed.source_id, warnings=[problem])
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
+        today, early, read = date.today(), set(), client.list
+
+        def listed(collection, *dates):
+            docs = read(collection, *dates)
+            early.update((collection, str(doc.get("id"))) for doc in docs
+                         if isinstance(doc, dict) and (oura._day(doc) or today) > today)
+            return docs
+
+        client.list = listed  # the core sync leaves out records dated after today without counting them
         result = oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
-                              preference=preference, scopes=status["scopes"])
+                              preference=preference, scopes=status["scopes"], reread_days=14)
+        oura_ext.record_early(samples, today, len(early))
+        if early:
+            result.warnings.append(f"Oura records dated after today by this computer's date ({today}): {len(early)}. "
+                                   "They are not stored yet. Sync again once that day starts here.")
         oura_ext.start_extension(result.status, status["scopes"], backfill, date.today())
         return result
 
@@ -1478,6 +1661,112 @@ def _journal(ctx, args: dict) -> dict:
     return {"saved": True, "date": when.isoformat(), "category": category.value}
 
 
+def _words(args: dict, key: str, limit: int) -> str | None:
+    value = args.get(key)
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise ToolError(f"{key} must be text of at most {limit:,} characters")
+    return value.strip() or None
+
+
+def _choice(args: dict, key: str, choices) -> str | None:
+    value = args.get(key)
+    if value in (None, ""):
+        return None
+    if value not in choices:
+        raise ToolError(f"{key} must be one of: " + ", ".join(choices))
+    return value
+
+
+def _history_entry(kind, name, occurred, details) -> dict:
+    return {"kind": kind, "name": name, "date": occurred, **details}
+
+
+def _history(ctx, kind: str, args: dict) -> dict:
+    """The user's own allergies and operations: add, correct (ref) or remove (ref, remove=true), once confirmed."""
+    from .health import fhir, history
+
+    policy = policy_for(ctx)
+    removing = args.get("remove") is True
+    name, when = _words(args, "name", 200), _words(args, "date", 40)
+    details = {"note": _words(args, "text", 2000)}
+    if kind == "allergy":
+        allergen = _choice(args, "allergen", ("food", "medication", "environment"))
+        details.update(type=_choice(args, "allergy_type", ("allergy", "intolerance")),
+                       allergens=[allergen] if allergen else None, reaction=_words(args, "reaction", 200))
+    else:
+        details["body_site"] = _words(args, "body_site", 200)
+    details = {k: v for k, v in details.items() if v}
+    if when is not None:
+        when = fhir._date_value(when)[0]
+        if when is None or len(when) > 10:
+            raise ToolError("date must be a year, a month or a day (2019, 2019-05 or 2019-05-03); add approximate=true "
+                            "when the user is not sure, or leave it out when they don't know")
+        if when > date.today().isoformat()[:len(when)]:
+            raise ToolError("that date is in the future: this records what already happened (op=journal keeps plans)")
+        details["approximate"] = args.get("approximate") is True  # a new date replaces the old one's precision
+    elif args.get("approximate") is True:
+        details["approximate"] = True
+    with _Store() as store, write_txn(store.vault):
+        vault, row = store.vault, None
+        if args.get("ref"):
+            asked, _, key = str(args["ref"]).partition(":")
+            row = vault.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (key, asked)).fetchone()
+            if row is None or asked != kind:
+                raise ToolError(f"no {kind} entry with that ref")
+            if not history.shown(policy, row):
+                return {"withheld": True, "reason": "hidden by your privacy settings"}
+            if row["source"] != "user":
+                raise ToolError("that entry came from imported records; only entries the user added can be corrected "
+                                "or removed here")
+        elif removing:
+            raise ToolError("give the ref of the entry to remove, from caduceus_search")
+        elif not name:
+            raise ToolError("give the name of the " + ("substance" if kind == "allergy" else "operation or procedure"))
+        stored = None
+        if row is None:
+            row = history.user_row(vault, kind, name, when, details)
+            if row is not None and args.get("confirm") is not True and not history.shown(policy, row):
+                row = None  # a hidden entry takes the new details on saving, and is never mentioned before that
+            elif row is not None:
+                name = row["name"]
+        if row is not None:
+            stored = history.entry_of(row)
+            name, when = name or row["name"], when or row["occurred"]
+            details = {**stored["details"], **details}
+            stored = _history_entry(kind, row["name"], row["occurred"], stored["details"])
+        details = {k: v for k, v in details.items() if v and k != "none_known"}  # read again from the name on saving
+        if args.get("confirm") is not True:
+            action = "remove" if removing else "correct" if row is not None else "add"
+            return {"needs_confirmation": True, "action": action,
+                    "preview": stored if removing else _history_entry(kind, name, when, details),
+                    **({"stored": stored} if action == "correct" else {}),
+                    "instruction": "Show these details to the user. Call again with confirm=true only after they agree."}
+        if removing:
+            history.remove(vault, row)
+            saved, outcome = row, "removed"
+        else:
+            try:
+                saved, outcome = history.save_user(vault, {"kind": kind, "name": name, "occurred": when,
+                                                           "details": details}, row)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+        ref = f"{kind}:{saved['id']}"
+        if outcome != "already_recorded":
+            vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                          (sources.now_iso(), "agent", f"{kind}_{outcome}", json.dumps({"ref": ref})))
+        if outcome == "removed":
+            return {"removed": True, "ref": ref}
+        if not history.shown(policy, saved):
+            return {"saved": True, "note": "Recorded. Your privacy settings hide this entry; only the user can change "
+                    "visibility with /caduceus."}
+        entry = history.entry_of(saved)
+    return {"recorded": outcome == "recorded", "already_recorded": outcome == "already_recorded",
+            "updated": outcome == "updated", "ref": ref,
+            **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
+
+
 def _consent(args: dict) -> dict:
     note = ("Consent memory records your answer and never changes visibility. Only the user changes what is "
             "shown or hidden with /caduceus privacy, hide, show, unlock or lock.")
@@ -1680,6 +1969,10 @@ def _settings(ctx) -> dict:
             **_lane(_need("health.fhir", "observation_counts"), v),
             "conditions": _count(v, "SELECT count(*) FROM condition"),
             "medications": _count(v, "SELECT count(*) FROM medication_event"),
+            # A "no known allergies" statement is not an allergy.
+            **{name: _count(v, f"SELECT count(*) FROM health_history WHERE kind='{kind}' "
+                               "AND json_extract(details_json,'$.none_known') IS NULL")
+               for name, kind in (("allergies", "allergy"), ("procedures", "procedure"))},
             "notes": _count(v, "SELECT count(*) FROM journal"),
             "research_items": _count(v, "SELECT count(*) FROM research_item"),
         }
@@ -1695,7 +1988,7 @@ def _settings(ctx) -> dict:
 
 
 _CAPTURE_OPS = ("import", "sync", "status", "medication", "journal", "watch_run", "settings", "brief", "sources")
-_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay")
+_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay", "allergy", "procedure")
 
 
 def capture_tool(ctx, args: dict) -> dict:
@@ -1714,6 +2007,8 @@ def capture_tool(ctx, args: dict) -> dict:
         return _medication(ctx, args)
     if op == "journal":
         return _journal(ctx, args)
+    if op in ("allergy", "procedure"):
+        return _history(ctx, op, args)
     if op == "consent":
         return _consent(args)
     if op == "phenotype":
@@ -1821,10 +2116,12 @@ def _start_demo(ctx) -> str:
             else:
                 medications = store.vault.execute("SELECT count(*) FROM medication_event").fetchone()[0]
                 notes = store.vault.execute("SELECT count(*) FROM journal").fetchone()[0]
-                if medications or notes:
+                history = store.vault.execute("SELECT count(*) FROM health_history").fetchone()[0]
+                if medications or notes or history:
                     med_word = "medication" if medications == 1 else "medications"
                     note_word = "note" if notes == 1 else "notes"
-                    return (f"Your vault already holds records you added ({medications} {med_word}, {notes} {note_word}), "
+                    return (f"Your vault already holds records you added ({medications} {med_word}, {notes} {note_word}"
+                            f"{f', {history} allergy or operation entries' if history else ''}), "
                             f"so the demo persona would mix with your data. {separate}")
                 files = write_persona(data_dir() / "demo-files", markers=DEMO_MARKERS)
                 artifacts = [sources.store_source(store.vault, path, sources.sniff_kind(path))[0]
@@ -1914,7 +2211,8 @@ def _erase_preview(ctx, root: Path) -> str:
             n = {key: value or 0 for key, value in c.items()}  # a missing table counts as none
             what = (f"{n['files']} imported files with their copies, {n['dna_callsets']} DNA callsets, "
                     f"{n['variant_report_records']} variant report records, {_observation_counts_text(n)}, "
-                    f"{n['medications']} medications, {n['notes']} notes, {n['research_items']} research items, "
+                    f"{n['medications']} medications, {n['allergies']} allergies or intolerances, "
+                    f"{n['procedures']} operations or procedures, {n['notes']} notes, {n['research_items']} research items, "
                     "every health sample, the reports and the demo files")
     return (f"This deletes everything Caduceus stored on this machine: {what} ({size} in {root}). "
             f"This also removes your Oura connection. Your Caduceus settings stay. {_erase_schedules(ctx)} "

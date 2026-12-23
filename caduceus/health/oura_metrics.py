@@ -2,10 +2,12 @@
 from bisect import bisect_right
 from datetime import date
 import json
+import sqlite3
 from statistics import mean
 
+from ..core.paths import vault_path
 from . import oura, trends
-from .oura_ext import DAY, EPOCH, SERIES, read_rows
+from .oura_ext import DAY, EPOCH, SERIES, failed_notes, read_rows, read_samples
 
 
 # Collection: metric, unit, field path. Contributor values are scores, even when
@@ -101,15 +103,73 @@ _FIELDS = {name: (collection, field) for collection, entries in DAY_METRICS.item
            for name, _, field in entries}
 _COLLECTION = {name: collection for collection, entries in OTHER_METRICS.items()
                for name, _, _ in entries}
+CORE_NIGHT_METRICS = frozenset(oura._DAY_FIELDS["sleep"])
 _DAY_US = 86_400_000_000
 
 
+def workout_reads(db):
+    """{day: five minutes before the latest core sync that surely read that day's workouts}.
+
+    Such a sync skipped no record, returned a workout, covered at most 90 days and has its workouts visible to *db*. The
+    first and last day of its window prove nothing, because Oura may filter by UTC start. If the computer's clock was
+    set back later, the earliest later start stands in."""
+    newest = next(iter(read_rows(db, "SELECT max(fetched_at) FROM oura_document WHERE collection='workout'")), (None,))[0]
+    reads = {}
+    try:
+        with read_samples(vault_path()) as vault:
+            for cutoff, since, through in read_rows(vault,
+                    "SELECT strftime('%Y-%m-%dT%H:%M:%S',earliest,'-5 minutes'),json_extract(counts_json,'$.since'),"
+                    "json_extract(counts_json,'$.through') FROM (SELECT *,min(started_at) OVER "
+                    "(ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS earliest FROM import_run WHERE parser=?) "
+                    "WHERE status='succeeded' AND parser_version='1' AND substr(earliest,1,19)<=? "
+                    "AND json_extract(counts_json,'$.documents_skipped')=0 "
+                    "AND json_extract(counts_json,'$.documents.workout')>0 ORDER BY id", (oura.PARSER, (newest or "")[:19])):
+                first = date.fromisoformat(since)
+                last = (date.fromisoformat(through) - first).days
+                if last < 90:
+                    reads.update((str(first + index * DAY), cutoff) for index in range(1, last))
+    except sqlite3.Error:
+        return {}  # without the sync history every stored record counts
+    return reads
+
+
+def left_oura(reads, day, fetched_at):
+    """Every sync refreshes fetched_at, so an older workout did not come back when its day was last read."""
+    return day in reads and fetched_at[:19] < reads[day]
+
+
+def answer_notes(db, collection, start=None, end=None, *, shown=lambda record: True):
+    """What an answer from this collection must say about data that is missing from it. Workouts that are not *shown*
+    to the reader are not mentioned."""
+    if collection != "workout":
+        return failed_notes(db, collection)
+    reads = workout_reads(db)
+    rows = read_rows(db, "SELECT day,fetched_at,record_json FROM oura_document WHERE collection='workout' "
+                         "AND day BETWEEN ? AND ? ORDER BY day", (str(start or date.min), str(end or date.max)))
+    days = [day for day, fetched_at, raw in rows if left_oura(reads, day, fetched_at) and shown(json.loads(raw))]
+    if not days:
+        return []
+    when = f"on {days[0]}" if days[0] == days[-1] else f"between {days[0]} and {days[-1]}"
+    return [f"{len(days)} workout{'s' * (len(days) > 1)} {when} left out: Oura's latest sync no longer returned "
+            f"{'them' if len(days) > 1 else 'it'}."]
+
+
+def deleted_nights(db):
+    """Days with a night Oura marked as deleted and no other main night. The core sync keeps their HRV, heart rate and breathing."""
+    return {day for day, in read_rows(db, "SELECT day FROM oura_document WHERE collection='sleep' GROUP BY day "
+                                      "HAVING max(json_extract(record_json,'$.type') IS 'deleted') "
+                                      "AND NOT max(json_extract(record_json,'$.type') IN ('long_sleep','sleep'))")}
+
+
 def _documents(db, collection, first, last, projection="record_json"):
-    table = "oura_ext_document" if collection == "session" else "oura_document"
-    order = "seq DESC" if collection == "session" else "fetched_at DESC,id DESC"
-    for day, raw in read_rows(db, f"SELECT day,{projection} FROM {table} WHERE collection=? "
-                              f"AND day BETWEEN ? AND ? ORDER BY day,{order}", (collection, str(first), str(last))):
-        yield day, json.loads(raw)
+    table, fetched, order = (("oura_ext_document", "NULL", "seq DESC") if collection == "session" else
+                             ("oura_document", "fetched_at", "fetched_at DESC,id DESC"))
+    reads = workout_reads(db) if collection == "workout" else {}
+    for day, raw, fetched_at in read_rows(db, f"SELECT day,{projection},{fetched} FROM {table} WHERE collection=? "
+                                          f"AND day BETWEEN ? AND ? ORDER BY day,{order}",
+                                          (collection, str(first), str(last))):
+        if not left_oura(reads, day, fetched_at):
+            yield day, json.loads(raw)
 
 
 def _winners(rows, *, nights):
@@ -238,6 +298,10 @@ def points(db, metric, start=None, end=None):
             if value is not None:
                 totals[day] = value
     return [{"day": day, "value": value, "n": 1, "sources": ["Oura"]} for day, value in totals.items()]
+
+
+def collection_of(metric):
+    return _COLLECTION.get(metric) or _FIELDS[metric][0]
 
 
 def metadata(metric, points, start=None, end=None):

@@ -8,7 +8,7 @@ from statistics import mean, median
 
 from ..core.policy import text_visible, visible
 from . import oura, trends
-from .oura_ext import DAY, read_rows, timestamp_us
+from .oura_ext import DAY, early_records, read_rows, timestamp_us
 from .oura_metrics import DAY_METRICS, _documents, _winners, day_boundaries
 
 
@@ -197,10 +197,11 @@ def _apple_series(db, end, preference):
     # Read the raw samples: daily_rollup may have selected an Oura provider instead.
     metrics = {trends.type_id(metric): (metric, trends.METRICS[metric][1]) for _, metric, _ in _APPLE_RECOVERY}
     units = [field for kind, (_, unit) in metrics.items() for field in (kind, unit)]
-    rows = read_rows(db, "SELECT type,local_day,provider,avg(value) FROM sample WHERE local_day<=? "
+    rows = read_rows(db, "SELECT type,local_day,provider,avg(value) FROM sample "
+                     f"LEFT JOIN ({trends.APPLE_EXPORTS}) USING (source_id) WHERE local_day<=? "
                      "AND (type,unit) IN ((?,?),(?,?)) "
                      f"AND provider IN {_APPLE_PROVIDERS} AND value>0 AND value<1e999 "
-                     "GROUP BY type,local_day,provider ORDER BY local_day", (str(end), *units))
+                     "GROUP BY type,local_day,provider,exported ORDER BY local_day,exported", (str(end), *units))
     selected = {metric: {} for _, metric, _ in _APPLE_RECOVERY}
     for kind, label, provider, value in rows:
         day = trends._bound(label)
@@ -209,7 +210,7 @@ def _apple_series(db, end, preference):
         metric, _ = metrics[kind]
         priority = preference[metric].index(provider)
         current = selected[metric].get(day)
-        if current is None or priority < current[0]:
+        if current is None or priority <= current[0]:  # of one day's Apple exports the newest comes last
             selected[metric][day] = (priority, value)
     return {metric: {day: _numeric(value, unit=unit) for day, (_, value) in selected[metric].items()}
             for _, metric, unit in _APPLE_RECOVERY}
@@ -317,6 +318,9 @@ def checkin(db, now, enabled):
         return {"enabled": False}
     day, ends, nights = _finalized_night(db, now)
     if day is None or now - ends[day] > DAY:
+        if early := early_records(db, date.today()):
+            return {"flag": False, "reason": f"Oura records dated after today by this computer's date: {early}. "
+                                             "They are not stored yet. Sync again once that day starts here."}
         return {"flag": False, "reason": "no fresh night"}
     result = _strain(db, day, nights, ends)
     return {"flag": result["unusual"], "night": day.isoformat(), "observed_at": ends[day].isoformat(),
