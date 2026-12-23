@@ -329,6 +329,56 @@ def test_a_change_of_strength_on_one_day_keeps_the_course_and_the_drug(chart):
     assert "On both lists" in page and f"before Lisinopril started ({ago(200)})" in page
 
 
+def test_a_record_that_says_stopped_is_shown_beside_the_users_own_start(chart):
+    ops.capture_tool(chart.ctx, {"op": "medication", "drug": "warfarin", "event": "start", "date": ago(200), "confirm": True})
+    chart(order("m1", ago(50), "stopped", "Warfarin"))
+    page = chart.page()
+    assert f"Warfarin start {ago(200)} You" in page
+    assert f"Warfarin start (no longer taken; stop date unknown) {ago(50)} Health records" in page
+
+
+@pytest.mark.parametrize(("names", "first"), [
+    (("Метформин 500 mg", "Метформин 850 mg"), 0), (("Paracétamol 500 mg", "Paracétamol 1 g"), 0),
+    (("Warfarin sodium 5 mg", "Warfarin sodium 1 mg"), 0), (("Levothyroxine 50 mcg", "Levothyroxine sodium 75 mcg"), 0),
+    (("Lisinopril 10 mg tablet", "Lisinopril oral tablet 20 mg"), 0), (("24 HR Tolterodine 2 mg", "Tolterodine 4 mg"), 0), (("Vitamin D3 1000 unit", "Vitamin B 12 500 mcg"), 1),
+    (("Insulin glargine 100 unit/ml", "Insulin lispro 100 unit/ml"), 1), (("Vitamin B 6 50 mg", "Vitamin B 12 500 mcg"), 1)])
+def test_the_comparison_in_the_brief_starts_with_that_medicine(chart, names, first):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(200), name=names[0]), order("m2", ago(100), name=names[1]))
+    assert f" started ({ago((200, 100)[first])})" in chart.page()
+
+
+def test_a_prescription_written_the_day_the_last_one_ended_continues_the_course(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(statement("s1", "Lisinopril 10 mg", ago(200), ago(90), "completed"), order("m2", ago(90), name="Lisinopril 10 mg"),
+          order("m3", ago(30), name="Lisinopril 10 mg"))
+    assert chart.trend(op="compare", metric="weight", drug="lisinopril")["pivot"] == ago(200)
+
+
+def test_the_comparison_names_the_whole_medicine(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(200), name="Insulin glargine 100 unit/ml"), order("m2", ago(100), name="24 HR Insulin lispro 100 unit/ml"))
+    assert f"before Insulin lispro started ({ago(100)})" in chart.page()
+
+
+@pytest.mark.parametrize("same_day", [
+    (statement("s1", "Lisinopril 10 mg", ago(200), ago(150), "completed"), order("m1", ago(150), "stopped", "Lisinopril 10 mg")),
+    (statement("s1", "Lisinopril 10 mg", ago(150), ago(150), "completed"),)], ids=["next-one-stopped", "one-day"])
+def test_a_course_that_ended_does_not_run_on(chart, same_day):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(*same_day)
+    chart(order("m2", ago(50), name="Lisinopril 10 mg"))
+    assert chart.trend(op="compare", metric="weight", drug="lisinopril")["pivot"] == ago(50)
+
+
+def test_a_later_stopped_prescription_ends_a_drug_whose_dose_the_user_changed(chart):
+    chart(order("m1", ago(200), name="Warfarin"), allergy("Warfarin"))
+    ops.capture_tool(chart.ctx, {"op": "medication", "drug": "warfarin", "event": "dose_change", "date": ago(100), "dose": "2 mg", "confirm": True})
+    assert "On both lists" in chart.page()
+    chart(order("m2", ago(50), "stopped", "Warfarin"))
+    assert "On both lists" not in chart.page()
+
+
 def test_a_prescription_after_a_stopped_one_begins_a_new_course(chart):
     weigh(chart, *map(ago, range(1, 230)))
     chart(order("m1", ago(900), "stopped"), order("m2", ago(100)))
@@ -349,6 +399,13 @@ def test_a_copy_from_another_resource_never_decides_which_version_is_newer(chart
     assert chart.values("2823-3") == [4.1, 6.1]
 
 
+def test_one_number_for_two_patients_is_kept_twice(chart):
+    draw = lambda when, patient: lab(99, when=when, subject={"reference": f"Patient/{patient}"})
+    chart(draw("2025-01-02T05:00:00-05:00", "a"))
+    chart(draw("2025-01-02T10:00:00Z", "b"))
+    assert chart.values("glucose") == [99, 99]
+
+
 def test_an_empty_date_in_one_result_does_not_break_the_others(chart):
     chart(lab(90, rid="o1", issued="0001-01-01T00:00:00+01:00"), lab(5, TSH, "0001-01-01T00:00:00+01:00", name="TSH", rid="o2"))
     assert chart.values("glucose") == [90]
@@ -356,7 +413,7 @@ def test_an_empty_date_in_one_result_does_not_break_the_others(chart):
 
 
 def test_a_short_name_with_a_colon_is_not_an_address(chart):
-    card = lambda value, when, issued: lab(value, when=when, rid="resource:1", issued=issued)
+    card = lambda value, when, issued: lab(value, when=when, rid="resource:1", issued=issued, subject={"reference": "resource:0"})
     chart(card(90, "2024-01-02", "2024-01-03T00:00:00Z"))
     chart(card(99, "2025-01-02", "2025-01-03T00:00:00Z"))
     assert chart.values("glucose") == [90, 99]

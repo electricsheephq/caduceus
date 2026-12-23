@@ -717,9 +717,13 @@ def _written(vault) -> set[str]:
         "NOT NULL AND coalesce(json_extract(body,'$.effectivePeriod.start'),json_extract(body,'$.effectiveDateTime')) IS NULL")}
 
 
+def _stopped(event) -> bool:
+    return event["source"] == "fhir" and '"status": "stopped"' in (event.get("own_note", event["note"]) or "")
+
+
 def _ended(event, events) -> bool:
     """A prescription the record calls stopped, without saying when."""
-    return (event["source"] == "fhir" and '"status": "stopped"' in (event.get("own_note", event["note"]) or "") and
+    return (_stopped(event) and
             not any(e["event"] == "stop" and e["drug"] == event["drug"] and e["occurred_on"] >= event["occurred_on"] for e in events))
 
 
@@ -730,7 +734,9 @@ def courses(vault, events) -> list[dict]:
     for event in ({**event, "renewed": [], "own_note": event["note"]} for event in events):
         name = " ".join(event["drug"].casefold().split())
         first = begun.get(name)
-        if event["event"] == "start" and first and event["source"] == "fhir" and str(event["id"]) in written:
+        # A record that says "no longer taken" is not hidden under a start the user recorded.
+        joins = first and (first["source"] == "fhir" or '"current": false' not in (event["note"] or ""))
+        if event["event"] == "start" and joins and event["source"] == "fhir" and str(event["id"]) in written:
             first["renewed"].append(event)
             if first["source"] == "fhir":  # what the user said about their own start stays
                 first["note"] = event["note"]
@@ -749,17 +755,26 @@ def courses(vault, events) -> list[dict]:
 def course_starts(vault, events) -> list[dict]:
     """When the courses of one medicine began, from its start and stop events: {"date", "renewals"}. A prescription written
     while another of any strength still runs continues the course."""
-    written, taking, found = _written(vault), set(), []
+    written, taking, found = _written(vault), {}, []  # taking: name -> since when
     for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop", e["id"])):
         name = " ".join(event["drug"].casefold().split())
         if event["event"] == "stop":
-            taking = taking - {name} if event["source"] == "fhir" else set()
+            again = taking.get(name, event["occurred_on"]) < event["occurred_on"] and any(
+                e["event"] == "start" and e["drug"] == event["drug"] and e["occurred_on"] == event["occurred_on"] and
+                str(e["id"]) in written and not _stopped(e) for e in events)  # one ended the day the next was written
+            if event["source"] != "fhir":
+                taking = {}
+            elif not again:
+                taking.pop(name, None)
         elif event["event"] == "start":
             if taking and event["source"] == "fhir" and str(event["id"]) in written:
                 found[-1]["renewals"].append(event["occurred_on"])
             else:
                 found.append({"date": event["occurred_on"], "renewals": []})
-            taking = taking - {name} if _ended(event, events) else taking | {name}
+            if _ended(event, events):
+                taking.pop(name, None)
+            else:
+                taking.setdefault(name, event["occurred_on"])
     return found
 
 
