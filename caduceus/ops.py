@@ -1194,6 +1194,12 @@ def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     return results
 
 
+_OTHER_OURA_ACCOUNT = (
+    "This is a different Oura account from the one stored here. Nothing was changed. Run /caduceus oura connect and "
+    "approve the first account again. To switch accounts for good, /caduceus erase removes the stored Oura data, "
+    "together with everything else Caduceus stored on this machine.")
+
+
 def _sync_oura(ctx, preference, _session_id):
     from .health import oura
 
@@ -1203,6 +1209,10 @@ def _sync_oura(ctx, preference, _session_id):
     if status["needs_reconnect"]:
         raise ToolError(oura_auth.RECONNECT)
     backfill = _backfill_days(ctx, "oura")
+    with _Store(include_vault=False) as store:
+        recorded = oura_ext.stored_account(store.samples)
+    if oura_ext.other_account(recorded, lambda: oura_auth.access_token(ctx)):
+        return {"status": "failed", "error": _OTHER_OURA_ACCOUNT}
 
     def run(samples, vault):
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))

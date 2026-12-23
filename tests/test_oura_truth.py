@@ -114,3 +114,34 @@ def test_a_permission_approved_later_fills_two_weeks(ring):
     ring.connect()
     ring.sync(MARCH + 10 * DAY)
     assert ring.values("stress_high_minutes") == {str(MARCH): 10}
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_another_account_changes_nothing(ring, monkeypatch, expired):
+    monkeypatch.setenv("OURA_CLIENT_SECRET", "fixture-secret")
+    ring.records = {"daily_sleep": [score(MARCH, 80)], "workout": [workout("a", MARCH, 20)],
+                    "session": [workout("sa", MARCH, 5)]}
+    ring.sync()
+    ring.person = "person-b"
+    ring.records = {"daily_sleep": [{**score(MARCH, 11), "id": "b"}], "workout": [workout("b", MARCH, 50)],
+                    "session": [workout("sb", MARCH, 50)]}
+    ring.connect(**({"expires_at": 0} if expired else {}))
+    ring.ctx.config.update(oura_client_id="app")
+    ring.requests.clear()
+    reply = ring.sync(MARCH + DAY)
+    assert reply["status"] == "failed"
+    assert "different Oura account" in reply["error"] and "/caduceus erase" in reply["error"]
+    assert [name for name, _ in ring.requests] == (["token"] if expired else []) + ["personal_info"]
+    assert ring.values("sleep_score") == {str(MARCH): 80}
+    assert ring.values("workout_minutes") == {str(MARCH): 20}
+    assert ring.values("session_minutes") == {str(MARCH): 5}
+    ring.person = "person-a"
+    assert ring.sync()["status"] == "succeeded"
+
+
+def test_an_unknown_account_syncs_as_before(ring):
+    ring.sync()
+    ring.failing = {"personal_info": 403}
+    ring.records = {"daily_sleep": [score(MARCH, 80)]}
+    assert ring.sync()["status"] == "succeeded"
+    assert ring.values("sleep_score") == {str(MARCH): 80}

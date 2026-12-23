@@ -198,8 +198,12 @@ def account_state(recorded, observed):
     return "verified" if recorded in (None, observed) else "mismatch"
 
 
+def stored_account(db):
+    return _state(db, "account_id")
+
+
 def _guard_account(db, observed):
-    recorded = _state(db, "account_id")
+    recorded = stored_account(db)
     if account_state(recorded, observed) == "mismatch":
         raise _Mismatch
 
@@ -403,6 +407,22 @@ def _verify(client, access):
     record.pop("email", None)
     ident = record.get("id")
     return (ident if isinstance(ident, str) else None), record
+
+
+def other_account(recorded, token_provider):
+    """True when Oura names another account than the stored one. No answer is not a mismatch."""
+    if recorded is None:
+        return False
+    client = ExtensionClient(samples_path().parent)
+    try:
+        try:
+            access = client.credential()
+        except _Deferred:
+            access = token_provider()  # expired since the last sync: refresh it, as the core sync would
+        observed, _ = _verify(client, access)
+    except (_Deadline, oura_auth.OuraAuthError):
+        return False  # the core sync reports a lost connection
+    return account_state(recorded, observed) == "mismatch"
 
 
 def _run_windows(path, client, today, scopes, backfill, result):
