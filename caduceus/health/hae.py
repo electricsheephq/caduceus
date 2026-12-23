@@ -15,7 +15,7 @@ from ..core import sources
 from ..core.contracts import ImportResult
 from ..core.db import write_txn
 from .apple import _key
-from .trends import recompute_rollups, sleep_morning
+from .trends import METRICS, recompute_rollups, sleep_morning, type_id
 
 try:
     import fcntl
@@ -29,6 +29,7 @@ PARSER_VERSION = "3"
 BATCH = 10_000
 MAX_JSON = 512 << 20
 MAX_TOTAL = 16 << 30
+GAP_TRIES = 3
 MAPPING = {
     "body_mass": "BodyMass", "weight_body_mass": "BodyMass",
     "body_mass_index": "BodyMassIndex", "body_fat_percentage": "BodyFatPercentage",
@@ -48,6 +49,8 @@ UNITS.update({u: "mL/min·kg" for u in (
 SLEEP = {name: "HKCategoryValueSleepAnalysis" + suffix for name, suffix in {
     "Core": "AsleepCore", "Deep": "AsleepDeep", "REM": "AsleepREM", "Asleep": "AsleepUnspecified",
     "Unspecified": "AsleepUnspecified", "In Bed": "InBed", "Awake": "Awake"}.items()}
+_SLEEP = type_id("sleep_hours")
+_TOTALS = {type_id(name) for name, spec in METRICS.items() if spec[2] == "max_source_sum"} - {_SLEEP}
 IGNORED_ARRAYS = ("stateOfMind", "medications", "symptoms", "cycleTracking", "ecg", "heartRateNotifications")
 SKIP_REASONS = {
     "time": "times not recognised", "source": "source not recognised", "number": "values not numbers",
@@ -281,6 +284,8 @@ def ingest_payload(samples, data: dict, source_id, *, run_state, counts, warning
     sleep_sources_cleared = run_state.setdefault("sleep_sources_cleared", set())
     sleep_clear_from = run_state.get("sleep_clear_from")
     sleep_keep = run_state.get("sleep_keep", set())
+    # Files only: rows a part-day may replace, and where newer stored data starts (see _plan_part_days).
+    part_days, stops = run_state.get("part_days", {}), run_state.get("stops", {})
     pending, workouts = [], []
 
     def count_entry(kind, outcome):
@@ -306,6 +311,11 @@ def ingest_payload(samples, data: dict, source_id, *, run_state, counts, warning
         with write_txn(samples):
             samples.execute("CREATE INDEX IF NOT EXISTS sample_hae_type_day ON sample(provider,type,local_day)")
             for kind, day in sorted(pairs):
+                if (kind, day) in part_days:
+                    replaced += samples.executemany(
+                        "DELETE FROM sample WHERE provider='hae' AND type=? AND local_day=? AND id=?",
+                        [(kind, day, row_id) for row_id in part_days[kind, day]]).rowcount
+                    continue
                 replaced += samples.execute("DELETE FROM sample WHERE provider='hae' AND type=? AND local_day=?",
                                             (kind, day)).rowcount
             for day, source in sorted(sleep_sources):
@@ -357,6 +367,7 @@ def ingest_payload(samples, data: dict, source_id, *, run_state, counts, warning
                 count_skip(kind, exc)
                 continue
             count_entry(kind, "parsed")
+            rows = [row for row in rows if row[4] < stops.get((row[1], row[7]), "~")]
             if not rows:
                 continue
             if (name == "sleep_analysis" and "value" in entry
@@ -447,6 +458,110 @@ def _sleep_state(segments, summaries, warnings):
             "sleep_summaries": summaries}
 
 
+def _scan_days(data, *, cancel=None):
+    """Per type in one file: its days, the rows of its first and last day, and whether each entry is a day's total."""
+    found = {}
+    for metric in data.get("metrics", []):
+        if not isinstance(metric, dict) or not isinstance(metric.get("name"), str) or metric["name"] not in MAPPING:
+            continue
+        for entry in metric.get("data", []):
+            _check_cancel(cancel)
+            try:
+                rows = _metric_rows(metric["name"], metric, entry, None)
+            except (KeyError, ValueError, TypeError, OverflowError):
+                continue
+            for row in rows:
+                item = found.setdefault(row[1], {"days": set(), "edges": {}, "daily": True})
+                item["days"].add(row[7])
+                item["edges"].setdefault(row[7], []).append(row)
+                item["daily"] = item["daily"] and _at_midnight(row)
+                for middle in sorted(item["edges"])[1:-1]:
+                    del item["edges"][middle]
+    return found
+
+
+def _at_midnight(row):
+    local = datetime.fromisoformat(row[4]) + timedelta(minutes=row[6])
+    return local.hour == local.minute == local.second == 0
+
+
+def _total(rows):
+    """The largest source's total, as the daily rollup counts it (hours for sleep)."""
+    totals = {}
+    for row in rows:
+        amount = (row[8] or 0) * {"kJ": 1 / 4.184, "mg": 0.001}.get(row[3], 1)
+        if row[1] == _SLEEP:
+            amount = (datetime.fromisoformat(row[5]) - datetime.fromisoformat(row[4])).total_seconds() / 3600
+        totals[row[2]] = totals.get(row[2], 0) + amount
+    return round(max(totals.values(), default=0), 3)
+
+
+def _span(rows, day, days):
+    """From when to when these rows cover *day*: all of it on the sides where their source goes on."""
+    starts = [row[4] for row in rows]
+    return "" if min(days) < day else min(starts), "~" if max(days) > day else max(starts)
+
+
+def _plan_part_days(samples, files, state, warnings):
+    """Decide what the first and last day of each type in a file may replace, before anything is written.
+
+    A file can start or stop part-way through those two days, so it replaces only stored rows inside its own span. If
+    the stored data goes later than the file, or already has a larger total for the day, the file is the older of the
+    two and its overlapping entries are left out. The days in between are replaced whole, as before.
+    Returns, per file, the time from which its entries for a (type, day) are left out."""
+    whole = {(kind, day) for file in files for kind, item in file.items() for day in item["days"]
+             if day not in item["edges"] or item["daily"] and day != max(item["days"])}
+    part_days, stops, kept = state.setdefault("part_days", {}), [{} for _ in files], set()
+    edges = [(stop, kind, item, day, rows) for file, stop in zip(files, stops) for kind, item in file.items()
+             for day, rows in item["edges"].items() if (kind, day) not in whole]
+    for stop, kind, item, day, rows in edges:
+        around = date.fromisoformat(day)
+        # The fields of _sample in order, with the row id in place of the key.
+        near = [tuple(row) for row in samples.execute(
+            "SELECT source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,value,value_text,id "
+            "FROM sample WHERE provider='hae' AND type=? AND local_day BETWEEN ? AND ?",
+            (kind, str(around - timedelta(days=1)), str(around + timedelta(days=1))))]
+        today = [row for row in near if row[7] == day and row[9] not in (SLEEP["In Bed"], SLEEP["Awake"])]
+        if kind == _SLEEP:  # first and last nights of stages only ever add; a last night's summary would replace
+            if (today and day == max(item["days"]) and day not in state["sleep_keep"] and _total(today) > _total(rows)
+                    and max(row[5] for row in today) > max(row[5] for row in rows)):
+                stop[kind, day] = ""
+                kept.add((kind, day))
+            continue
+        gone = part_days.setdefault((kind, day), set())
+        first, last = _span(rows, day, item["days"])
+        for source_id in {row[0] for row in today}:
+            source = [row for row in near if row[0] == source_id]
+            theirs, days = [row for row in source if row[7] == day], {row[7] for row in source}
+            begin, end = _span(theirs, day, days)
+            if item["daily"] or all(map(_at_midnight, source)):  # one side is a total for the whole day
+                begin, inside = "", theirs
+                newer = _total(today) > _total(rows) if kind in _TOTALS else max(days) > day
+            elif end < first or begin > last:
+                continue  # separate pieces of the day add up
+            else:
+                inside = [row for row in theirs if first <= row[4] <= last]
+                newer = end > last or kind in _TOTALS and end == last and (
+                    _total([row for row in theirs if row[4] == last]) > _total([row for row in rows if row[4] == last]))
+            if newer:
+                stop[kind, day] = min(begin, stop.get((kind, day), begin))
+                kept.add((kind, day))
+            else:
+                gone.update(row[10] for row in inside)
+    for kind in sorted({kind for kind, _ in kept}):
+        days = sorted(day for name, day in kept if name == kind)
+        warnings.append(f"{kind.rsplit('Identifier', 1)[-1]}: kept newer stored data instead of this file's part of "
+                        f"{len(days)} day(s), {days[0]} to {days[-1]}")
+    return stops
+
+
+def _age(file):
+    """Sort key for the files in one zip: the one that goes later, or has counted further that day, is the newer."""
+    rows = [row for item in file.values() for edge in item["edges"].values() for row in edge]
+    return (max((row[4] for row in rows), default=""),
+            sum(_total(item["edges"][max(item["days"])]) for kind, item in file.items() if kind in _TOTALS))
+
+
 def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportResult:
     run = sources.begin_import(vault, src, "hae_json", PARSER_VERSION)
     if run is None:
@@ -459,20 +574,25 @@ def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportRe
             if zipfile.is_zipfile(stored):
                 with zipfile.ZipFile(stored) as archive:
                     members = _safe_members(archive)
-                    segments, summaries = {}, {}
+                    segments, summaries, files = {}, {}, []
                     # Scan every member before ingesting: zip order need not be date order.
                     for member in members:
                         _check_cancel(cancel)
                         with archive.open(member) as stream:
-                            member_segments, member_summaries = _sleep_nights(_read_json(stream), cancel=cancel)
+                            data = _read_json(stream)
+                        member_segments, member_summaries = _sleep_nights(data, cancel=cancel)
+                        files.append(_scan_days(data, cancel=cancel))
                         for target, member_nights in ((segments, member_segments), (summaries, member_summaries)):
                             for day, names in member_nights.items():
                                 target.setdefault(day, set()).update(names)
                     state.update(_sleep_state(segments, summaries, warnings))
-                    for member in members:
+                    stops = _plan_part_days(samples, files, state, warnings)
+                    # Oldest first, so the newest member's figure stays when two give the same entry.
+                    for number in sorted(range(len(members)), key=lambda n: _age(files[n])):
                         _check_cancel(cancel)
-                        with archive.open(member) as stream:
+                        with archive.open(members[number]) as stream:
                             data = _read_json(stream)
+                        state["stops"] = stops[number]
                         ingest_payload(samples, data, src.id, run_state=state, counts=counts, warnings=warnings, cancel=cancel)
                         sources.update_progress(vault, run.id, counts)
             else:
@@ -482,6 +602,7 @@ def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportRe
                     data = _read_json(stream)
                 segments, summaries = _sleep_nights(data, cancel=cancel)
                 state.update(_sleep_state(segments, summaries, warnings))
+                state["stops"], = _plan_part_days(samples, [_scan_days(data, cancel=cancel)], state, warnings)
                 ingest_payload(samples, data, src.id, run_state=state, counts=counts, warnings=warnings, cancel=cancel)
             _check_cancel(cancel)
             warnings.extend(recompute_rollups(samples, preference))
@@ -560,6 +681,30 @@ def _sync_start(vault, run, parser, version, backfill_days, through, counts, *, 
     return since
 
 
+def _gaps(vault, source_id):
+    """Request windows that earlier syncs could not read, as [kind, first day, last day, times asked again]."""
+    row = vault.execute("SELECT json_extract(counts_json,'$.gaps') FROM import_run WHERE source_id=? AND "
+                        "parser='hae_sync' AND status='succeeded' ORDER BY id DESC LIMIT 1", (source_id,)).fetchone()
+    return [(kind, date.fromisoformat(first), date.fromisoformat(last), tries)
+            for kind, first, last, tries in json.loads(row[0] or "[]")] if row else []
+
+
+def _remember_gaps(counts, warnings, gaps, unread, *, silent):
+    """Keep unread windows for the next sync; after GAP_TRIES more tries, say so once and let them go."""
+    found = []
+    for start, end, kind in sorted(unread, key=lambda window: (window[2], window[0])):
+        tries = max((tries + (not silent) for name, first, last, tries in gaps
+                     if name == kind and first <= start and end <= last), default=0)
+        if found and found[-1][::3] == [kind, tries] and start <= found[-1][2] + timedelta(days=1):
+            found[-1][2] = max(end, found[-1][2])
+        else:
+            found.append([kind, start, end, tries])
+    counts["gaps"] = [[kind, str(first), str(last), tries] for kind, first, last, tries in found if tries < GAP_TRIES]
+    if dropped := [f"{kind} {first} to {last}" for kind, first, last, tries in found if tries >= GAP_TRIES]:
+        warnings.append("Health Auto Export never gave a readable reply for these days, so later syncs no longer ask "
+                        "for them: " + "; ".join(dropped))
+
+
 def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=None, cancel=None,
              local_offset=None) -> ImportResult:
     """Sync phone-local day buckets; local_offset is retained but unused by requests."""
@@ -576,10 +721,14 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
             state = {"sleep_clear_from": since, "sync_entries": counts["entries_by_kind"]}
             quantities = ",".join(n for n in MAPPING if n not in ("body_mass", "sleep_analysis"))
             windows = []
-            for kind, size in (("quantity", 14), ("sleep", 7), ("workouts", 31)):
-                start = since - timedelta(days=1) if kind == "sleep" else since
-                while start <= through:
-                    end = min(through, start + timedelta(days=size - 1))
+            sizes = {"quantity": 14, "sleep": 7, "workouts": 31}
+            starts = {kind: since - timedelta(days=kind == "sleep") for kind in sizes}
+            gaps, unread, read = _gaps(vault, src.id), [], []
+            for kind, start, stop in [(kind, start, through) for kind, start in starts.items()] + [
+                    (kind, max(first, through - timedelta(days=3650)), min(last, starts[kind] - timedelta(days=1)))
+                    for kind, first, last, _ in gaps]:
+                while start <= stop:
+                    end = min(stop, start + timedelta(days=sizes[kind] - 1))
                     windows.append((start, end, kind))
                     start = end + timedelta(days=1)
             windows.sort(key=lambda w: (w[0], w[1], w[2]))
@@ -612,9 +761,11 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
                     warnings.append(f"{kind}: skipped request window {start}")
                 elif data is None:
                     counts["windows_empty"] += 1
+                    unread.append((start, end, kind))
                     warnings.append(f"{kind} {start} to {end}: no data in the reply")
                 else:
                     readable_replies += 1
+                    read.append((start, end, kind))
                     state["sync_kind"] = "metrics" if kind == "quantity" else kind
                     ingest_payload(samples, data, src.id, run_state=state, counts=counts, warnings=warnings, cancel=cancel)
                 done += 1
@@ -641,6 +792,11 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
                 status = "failed"
                 warnings.append("None of Health Auto Export's replies could be read, so nothing was imported. "
                                 "The next sync reads these days again.")
+            if status == "succeeded":
+                # Not one entry in any reply says nothing about these days: ask for all of them again, however often.
+                silent = not counts["metrics_ignored"] and not any(
+                    sum(tally.values()) for tally in counts["entries_by_kind"].values())
+                _remember_gaps(counts, warnings, gaps, unread + read if silent else unread, silent=silent)
     except _Cancelled:
         status = "cancelled"
     except PermissionError:

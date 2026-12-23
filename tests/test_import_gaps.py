@@ -183,3 +183,191 @@ def test_sleep_stages_keep_the_noon_rule(samples, vault, tmp_path):
         {"date": f"{D} 05:00:00 +0100", "start": f"{D} 05:00:00 +0100", "end": f"{D} 13:00:00 +0100", "value": "Core",
          "source": "Watch"}, name="sleep_analysis"))
     assert _series(samples, "sleep_hours") == {D: 7, _day(0): 1}
+
+
+FULL_DAY = [_entry(f"{hour:02}:00", 100) for hour in range(8, 21)]  # 1300 steps, hour by hour until 20:00
+
+
+def test_pieces_of_a_day_add_up_in_any_order(samples, vault, tmp_path):
+    pieces = [_file(_entry("08:00", 3000)), _file(_entry("18:00", 6000)), _file(_entry("12:00", 500))]
+    for piece, total in zip(pieces, (3000, 9000, 9500)):
+        result = _import(samples, vault, tmp_path, piece)
+        assert result.counts["samples_replaced"] == 0 and result.warnings == []
+        assert _series(samples, "steps") == {D: total}
+
+
+def test_a_file_replaces_only_its_own_span_of_its_edge_days(samples, vault, tmp_path):
+    stored = [_entry(at, 100, day) for day in (_day(3), _day(2), D) for at in ("08:00", "12:30", "18:00")]
+    _import(samples, vault, tmp_path, _file(*stored))
+    for provider in ("apple", "conduit", "eva01", "phone", "oura"):
+        _seed(samples, provider, STEPS, _day(2), "Watch", at="12:00:00")
+    _seed(samples, "hae", WEIGHT, _day(2), "Watch", at="12:00:00")
+    _seed(samples, "hae", STEPS, _day(4), "Watch")
+    before = _stored(samples)
+    # From 12:00 on the first day until 19:00 on the last; the day in between is replaced whole.
+    result = _import(samples, vault, tmp_path, _file(
+        _entry("12:00", 1, _day(3)), _entry("12:00", 2, _day(2)), _entry("19:00", 3, D)))
+    assert _gone(before, samples) == sorted(
+        ("hae", STEPS, day, 100.0) for day, count in ((_day(3), 2), (_day(2), 3), (D, 3)) for _ in range(count))
+    assert result.counts["samples_replaced"] == 8 and result.warnings == []
+
+
+def test_the_same_piece_again_changes_nothing(samples, vault, tmp_path):
+    _import(samples, vault, tmp_path, _file(_entry("08:00", 3000)))
+    evening = _file(_entry("18:00", 6000), _entry("19:00", 10))
+    _import(samples, vault, tmp_path, evening)
+    before = _stored(samples)
+    evening["synthetic"] = "the same entries in another file"
+    _import(samples, vault, tmp_path, evening)
+    assert _series(samples, "steps") == {D: 9010} and _stored(samples).keys() == before.keys()
+
+
+@pytest.mark.parametrize("newer, older", [
+    pytest.param([_entry("00:00", 9000)], [_entry("00:00", 3000)], id="day-totals"),
+    pytest.param(FULL_DAY, FULL_DAY[:4] + [_entry("12:00", 40)], id="hours"),
+    pytest.param(FULL_DAY, FULL_DAY[:-1] + [_entry("20:00", 40)], id="same-last-hour"),
+    pytest.param(FULL_DAY, [_entry("08:30", 50), _entry("09:10", 70)], id="readings-inside-stored-hours"),
+    pytest.param(FULL_DAY, [_entry("00:00", 700)], id="older-day-total-after-hours"),
+    pytest.param([_entry("00:00", 9000)], [_entry("08:00", 700), _entry("09:00", 700)], id="hours-after-day-total"),
+])
+def test_older_file_never_replaces_the_newer_last_day(samples, vault, tmp_path, newer, older):
+    complete = [_entry("00:00" if len(newer) == 1 else "12:00", 500, _day(2))]
+    _import(samples, vault, tmp_path, _file(*complete, *newer))
+    before = _stored(samples)
+    expected = _series(samples, "steps")
+    result = _import(samples, vault, tmp_path, _file(*complete, *older))
+    assert _series(samples, "steps") == expected
+    assert _gone(before, samples) == []
+    assert result.warnings == [f"StepCount: kept newer stored data instead of this file's part of 1 day(s), {D} to {D}"]
+
+
+@pytest.mark.parametrize("newer, older", [([_entry("00:00", 9000)], [_entry("00:00", 3000)]),
+                                         (FULL_DAY, FULL_DAY[:4] + [_entry("12:00", 40)])], ids=["day-totals", "hours"])
+@pytest.mark.parametrize("newer_first", [True, False])
+def test_older_file_inside_one_zip_never_wins(samples, vault, tmp_path, newer, older, newer_first):
+    members = [_file(*newer), _file(*older)]
+    _import(samples, vault, tmp_path, *(members if newer_first else members[::-1]))
+    assert _series(samples, "steps") == {D: sum(entry["qty"] for entry in newer)}
+
+
+def test_older_daily_average_does_not_replace_a_day_the_newer_file_went_past(samples, vault, tmp_path):
+    def weights(*entries):
+        return _file(*entries, name="weight_body_mass", units="kg")
+    _import(samples, vault, tmp_path, weights(_entry("00:00", 80, _day(2)), _entry("00:00", 79), _entry("00:00", 78, _day(0))))
+    result = _import(samples, vault, tmp_path, weights(_entry("00:00", 82, _day(2)), _entry("00:00", 85)))
+    assert _series(samples, "weight") == {_day(2): 82, D: 79, _day(0): 78} and len(result.warnings) == 1
+    # A later file with the same days corrects them.
+    _import(samples, vault, tmp_path, weights(_entry("00:00", 77), _entry("00:00", 76, _day(0))))
+    assert _series(samples, "weight") == {_day(2): 82, D: 77, _day(0): 76}
+
+
+def test_older_units_compare_as_the_same_total(samples, vault, tmp_path):
+    def energy(qty, units):
+        return _file(_entry("00:00", qty), name="active_energy", units=units)
+    _import(samples, vault, tmp_path, energy(900, "kcal"))
+    assert len(_import(samples, vault, tmp_path, energy(418.4, "kJ")).warnings) == 1
+    assert _series(samples, "active_energy") == {D: 900}
+    _import(samples, vault, tmp_path, energy(4184, "kJ"))
+    assert _series(samples, "active_energy") == {D: 1000}
+
+
+def test_older_summary_of_a_night_still_going_on_is_left_out(samples, vault, tmp_path):
+    def nights(*entries):
+        return _file(*entries, name="sleep_analysis")
+    _import(samples, vault, tmp_path, nights(_night("07:00", 7.5, _day(2)), _night("07:00", 8)))
+    before = _stored(samples)
+    result = _import(samples, vault, tmp_path, nights(_night("07:00", 7.5, _day(2)), _night("03:00", 4)))
+    assert _series(samples, "sleep_hours") == {_day(2): 7.5, D: 8} and before.keys() == _stored(samples).keys()
+    assert len(result.warnings) == 1 and result.warnings[0].startswith("SleepAnalysis: kept newer stored data")
+    # A correction that ends at the same time still replaces the night.
+    _import(samples, vault, tmp_path, nights(_night("07:00", 6)))
+    assert _series(samples, "sleep_hours") == {_day(2): 7.5, D: 6}
+
+
+def test_a_sync_still_replaces_whole_days(samples):
+    """The part-day rules are for files; a sync's reply always holds whole days."""
+    def ingest(*entries):
+        counts = hae._counts()
+        hae.ingest_payload(samples, _file(*entries)["data"], 1, run_state={}, counts=counts, warnings=[])
+        return counts["samples_replaced"]
+    ingest(*FULL_DAY)
+    assert ingest(_entry("00:00", 700)) == len(FULL_DAY)
+    assert [row["value"] for row in _stored(samples).values()] == [700]
+
+
+# ---------------------------------------------------------------- Health Auto Export syncs
+
+STEP_DAYS = {_day(back): 5000 + back for back in range(40)}
+
+
+def _hae_sync(samples, vault, *, today=TODAY, backfill=30, unreadable=lambda kind, start: False, steps=STEP_DAYS,
+              night=None, asked=None):
+    def call(tool, args):
+        kind = "workouts" if tool == "get_workouts" else "sleep" if args["metrics"] == "sleep_analysis" else "quantity"
+        if asked is not None:
+            asked.append((kind, args["start"]))
+        if unreadable(kind, args["start"]):
+            return {"ok": True, "result": "timed out"}
+        days = [day for day in steps if args["start"] <= day < args["end"]]
+        metrics = []
+        if kind == "quantity":
+            metrics = _file(*({"start": f"{d} 12:00:00 AM +0100", "end": f"{d} 11:59:59 PM +0100", "qty": steps[d]}
+                              for d in days))["data"]["metrics"]
+        elif kind == "sleep" and night:
+            metrics = _file(*(_night("07:00", night, d) for d in days), name="sleep_analysis")["data"]["metrics"]
+        return {"ok": True, "result": {"data": {"metrics": metrics}}}
+    return hae.sync_hae(call, samples, vault, server="synthetic", backfill_days=backfill, today=today)
+
+
+def test_unreadable_window_of_a_first_sync_is_asked_again(samples, vault):
+    first = _hae_sync(samples, vault, unreadable=lambda kind, start: kind == "quantity" and start == _day(29))
+    assert first.status == "succeeded" and first.counts["gaps"] == [["quantity", _day(29), _day(16), 0]]
+    assert len(_series(samples, "steps")) == 16
+    asked = []
+    second = _hae_sync(samples, vault, today=TODAY + timedelta(days=1), asked=asked)
+    assert ("quantity", _day(29)) in asked and second.counts["since"] == _day(2) and second.counts["gaps"] == []
+    assert _series(samples, "steps") == {_day(back): 5000 + back for back in range(30)}
+    asked.clear()
+    _hae_sync(samples, vault, today=TODAY + timedelta(days=2), asked=asked)
+    assert ("quantity", _day(29)) not in asked
+
+
+def test_unreadable_window_is_given_up_after_three_more_tries_with_one_warning(samples, vault):
+    def bad(kind, start):
+        return kind == "sleep" and start < _day(20)
+    results, asked = [], []
+    for number in range(6):
+        asked.append([])
+        results.append(_hae_sync(samples, vault, today=TODAY + timedelta(days=number), unreadable=bad, asked=asked[-1],
+                                 steps={_day(back): 5000 for back in range(-6, 30)}))
+    assert [any(bad(*window) for window in windows) for windows in asked] == [True] * 4 + [False] * 2
+    assert [[tries for *_, tries in result.counts["gaps"]] for result in results] == [[0], [1], [2], [], [], []]
+    told = [[w for w in result.warnings if "no longer ask" in w] for result in results]
+    assert [len(warnings) for warnings in told] == [0, 0, 0, 1, 0, 0]
+    assert told[3][0].endswith(f"no longer ask for them: sleep {_day(30)} to {_day(17)}")
+
+
+def test_a_failed_sync_in_between_keeps_the_gap(samples, vault):
+    _hae_sync(samples, vault, unreadable=lambda kind, start: kind == "quantity" and start == _day(29))
+    assert _hae_sync(samples, vault, today=TODAY + timedelta(days=1), unreadable=lambda *_: True).status == "failed"
+    assert _hae_sync(samples, vault, today=TODAY + timedelta(days=2)).status == "succeeded"
+    assert _day(29) in _series(samples, "steps")
+
+
+def test_sync_with_only_empty_replies_does_not_count_its_days_as_read(samples, vault):
+    for number in range(6):  # longer than the tries for an unreadable reply
+        assert _hae_sync(samples, vault, today=TODAY + timedelta(days=number), steps={}).status == "succeeded"
+    result = _hae_sync(samples, vault, today=TODAY + timedelta(days=6))
+    assert result.counts["gaps"] == [] and _series(samples, "steps") == {
+        _day(back): 5000 + back for back in range(30)}
+
+
+def test_reading_a_gap_again_replaces_only_its_own_days(samples, vault):
+    _hae_sync(samples, vault, night=8, unreadable=lambda kind, start: kind == "quantity" and start == _day(29))
+    _seed(samples, "hae", STEPS, _day(20), "An imported file")
+    _seed(samples, "hae", STEPS, _day(35), "An imported file")
+    _seed(samples, "hae", WEIGHT, _day(20), "An imported file")
+    _seed(samples, "apple", STEPS, _day(20), "Watch")
+    before = _stored(samples)
+    _hae_sync(samples, vault, today=TODAY + timedelta(days=1), night=8)
+    assert _gone(before, samples) == [("hae", STEPS, _day(20), 1.0)]  # the day the sync returned, replaced whole

@@ -151,12 +151,16 @@ defaults to `health-auto-export`. If your server has another name, put that name
 `hae_mcp_server` to it too: the allowlist grants access, and the setting picks the server. `hae_backfill_days`
 defaults to 90 for the first sync, and a first sync that fails or is interrupted keeps that start for the next try.
 Later syncs start two days before the last day read in full. A day whose reply was too large is read again by the
-next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. When
+next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. If only some
+replies could not be read, later syncs ask for those days up to three more times, then say once that they are missing. A
+sync whose replies were all empty does not count its days as read. When
 the server answers with an error, Caduceus reports a fixed message and never passes on the server's own text.
 The sync asks for whole days in the phone's own time zone. If no entry of one kind (health metrics, sleep or
 workouts) can be read, the sync fails, says which kind, and the next one reads those days again.
 If a file holds a night's sleep summary and that night's stages from the same source, the summary is used, so the
-night counts once.
+night counts once. A file can start or stop part-way through a day, so on its first and last day it replaces only the time
+it covers: a morning export and an evening export add up. An older file never replaces data that goes later in the
+day; the import then says which days it kept.
 
 ### Conduit
 
