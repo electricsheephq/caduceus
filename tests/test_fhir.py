@@ -5,7 +5,7 @@ import pytest
 
 from caduceus.core import search, sources
 from caduceus.core.policy import Policy
-from caduceus.health.fhir import import_fhir, observation_series
+from caduceus.health.fhir import import_fhir, ingest, observation_series
 from tests.synth.apple import clinical_bundle
 
 
@@ -635,3 +635,14 @@ def test_a_superseded_resource_keeps_its_own_later_result(vault, tmp_path):
     assert [p["value"] for p in observation_series(vault, "glucose")["points"]] == [200]
     import_fhir(vault, _source(vault, tmp_path / "4.json", _bundle_urls((b, _glucose("2", 150)))))  # its own final result
     assert sorted(p["value"] for p in observation_series(vault, "glucose")["points"]) == [150, 200]
+
+
+def test_a_panels_own_range_is_not_given_to_a_part_without_one(vault):
+    part = lambda code, name, value, **extra: {"code": {"text": name, "coding": [{"system": "http://loinc.org", "code": code}]},
+                                               "valueQuantity": {"value": value, "unit": "mmol/L"}, **extra}
+    limits = [{"low": {"value": 135}, "high": {"value": 145}}]
+    ingest(vault, {"resourceType": "Observation", "id": "panel", "status": "final", "effectiveDateTime": "2026-01-05",
+                   "code": {"text": "Electrolytes"}, "referenceRange": limits,
+                   "component": [part("2951-2", "Sodium", 140, referenceRange=limits), part("2823-3", "Potassium", 4.4)]}, None)
+    ranges = [observation_series(vault, code)["points"][0]["reference_range"] for code in ("2951-2", "2823-3")]
+    assert ranges == [{"low": 135.0, "high": 145.0}, {"low": None, "high": None}]

@@ -1,0 +1,53 @@
+# Known limits: wrong numbers the checkers may find without failing. One per line: surface, rule, reason.
+# Fixing one? Remove its line in the same pull request. A crash always fails.
+apple hae-daily-and-hourly-added-up  One Health Auto Export zip with daily totals, hourly totals and readings of the same day counts them twice.
+phone unfinished-day-of-a-higher-ranked-source-hides-a-full-day  A synced source that stopped during a past day still answers for it; only an Apple export's last day is handled.
+phone eva01-vanished-metric-keeps-old-value  EVA01 doesn't say that a value was deleted, so the old one stays.
+oura first-day-partial  The first day of heart rate and battery readings starts at UTC midnight, so it covers part of the local day.
+oura text-only-tag  Tags with only free text are not listed by op=tags; op=oura shows them.
+oura night-gone  A night that disappears without Oura's "deleted" mark keeps its readings.
+oura night-replaced  As night-gone: the old night's readings stay beside the new ones.
+oura gone-record-still-listed  op=oura lists stored records that Oura no longer returns.
+oura session-deleted  Deleted sessions still count.
+oura tag-deleted  Deleted tags still count.
+oura no-personal-scope  Without the "personal info" permission the account can't be checked, so later edits of a session are not taken.
+oura machine-day-behind  Records for tomorrow, by the computer's date, wait for the next sync.
+oura late-revision  A baseline moves when night-gone or machine-day-behind changes the nights it is taken from.
+oura rest-mode-end-unseen  Rest mode that ended while no sync ran can still be shown as on.
+oura not-read-again  A session or tag edited in Oura after it was read stays as it was.
+oura late-upload  Records that reach Oura more than 14 days late are not read; the deltas and baselines built on them differ too.
+oura scope-approved-later  A permission approved later reads its own first window; older days are not read again.
+oura sync-failed  The answer after a failed sync is out of date; the sync's reply and the answer's notes say so.
+oura resync-changes-answer  Syncing again brings records that were left out or late the first time.
+oura other-account  Without the "personal info" permission another account can't be recognised.
+oura night-deleted  A comparison or baseline moves when night-gone or machine-day-behind changes its nights.
+oura workout-deleted  A deleted workout still counts when that sync left a record out, or returned no workout at all.
+oura workout-replaced  As workout-deleted.
+oura workout-moved  As workout-deleted.
+apple apple-newer-export-only-adds  Deleting a day's only reading leaves an empty day, and an empty day keeps the older export's value.
+apple hae-emptied-day-keeps-old-value  A file or sync without a day says nothing about it, so the stored day stays.
+apple hae-deleted-reading-stays  A reading deleted on the phone stays if it was earlier than everything else in the new file's first day.
+apple hae-zip-older-member-wins  Several versions of one day's total in one zip: the last one in the zip counts.
+apple hae-older-export-replaces-newer  As hae-deleted-reading-stays, with the older file imported last.
+apple hae-evening-sleep-on-two-days  Sleep that ends before midnight, sent both as a summary and as stages, counts on both days.
+apple apple-last-day-of-one-metric  On the last day Apple has a metric, the largest total of any source answers, also if that day was complete.
+apple sync-empty-reply-counts-as-read  An empty reply can't be told from a day without data.
+apple sync-unreadable-window-never-read-again  The sync's reply names the days it could not read; the next sync asks for them again.
+phone phone-fraction-taken-as-percent  The app contract says 0 to 100 for percentages; an app that sends a fraction gets a small number.
+phone body-fat-fraction-labelled-percent  As phone-fraction-taken-as-percent.
+phone conduit-drops-a-summary-without-avg  A Conduit summary without an average has no single value to store.
+phone conduit-vanished-metric-keeps-old-value  A value is removed only beside another value of the same request and day.
+phone failed-last-sync-not-mentioned-in-the-answer  A failed sync is not mentioned when its source gave nothing for that question.
+phone refused-value-missing-or-stale-in-the-answer  The sync's reply counts refused values; the answer doesn't.
+phone data-later-than-the-days-read-again  A sync reads the last 62 days again, or as many as the first sync was set to; later data is not read. History starts at the first sync that brings data.
+records withdrawn-result-returns-from-older-file  An older file imported after a withdrawal brings the result back.
+records replaced-version-still-shown  Two final versions with one id and neither a version date nor an issue date: both are shown.
+records corrected-start-date-does-not-replace-old  A start date corrected without a stop leaves both starts in the brief; a comparison names the other one.
+records correction-missed-when-export-renames-resources  An exporter that gives a record a new id in every file hides its corrections.
+records search-list-count  Search lists the copies two hospitals sent of one draw; the lab answer shows it once.
+apple hae-running-entry-hides-others  If the next file's first entry was still running at the last export, readings logged during it are taken for deleted.
+records corrected-date-leaves-old-result  A correction that moves a result to another day replaces the old one only if the record has an address or names the patient, or arrives last.
+records name-misses-other-hospitals-name  Two hospitals sent one result under different names: it is found by the name that is kept, or by code.
+records labs-other-units-count-uncoded  Asked by code, the answer also counts a result of the same name without a code, in its own spelling of the unit.
+oura extension-failed  Sessions, tags, workouts or heart rate whose request failed are missing until the next sync; the sync's reply says so.
+apple hae-reading-on-the-hour  A reading logged exactly on the hour is taken for that hour's total when the next file starts later in the same hour.
