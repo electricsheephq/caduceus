@@ -263,14 +263,15 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
     def pending(name):
         return jobs.is_active(keys[name]) or (name == "oura" and extension and jobs.is_active("oura-ext"))
 
-    states, running = look(), set()
+    states, running, tried = look(), set(), set()
     for _ in range(2):  # a second time for a source that another conversation's job could not read
         started = set()  # such a job may be over before the next line runs
         for name, source in states.items():
-            if due(name, source) and not jobs.is_active(keys[name]):
+            if name not in tried and due(name, source) and not jobs.is_active(keys[name]):
                 started.add(name)
                 _began[keys[name]] = time.monotonic()
                 jobs.submit(keys[name], lambda name=name: _sync(ctx, home, name, session_id), wait_s=0)
+        tried |= started
         waited = [name for name in states if name in started or pending(name)]
         for name in waited:
             end = min(until, _began.get(keys[name], time.monotonic()) + WAIT_S)
