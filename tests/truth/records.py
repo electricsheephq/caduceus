@@ -988,7 +988,7 @@ class Checker:
             panels.setdefault(html.unescape(block[0]), []).append((rows, note, block[1]))
         if specialty == "general":
             for label, lab in BRIEF.items():
-                self.brief_lab(label, lab, None, panels.get(label, []))
+                self.brief_lab(label, lab, None, [p for title, found in panels.items() if title.casefold() == label.casefold() for p in found])
         else:
             names = {n: k for k, spec in LABS.items() for n in spec[1:3]}
             for label, found in panels.items():
