@@ -371,6 +371,8 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                     tup = tuple(row)
                     if table == "daily_rollup":
                         return tuple("trend/3+<default>" if v in _defaults else v for v in tup)
+                    if table == "settings" and tup[0] == "clinical_replay":
+                        return tup[0], tup[1].replace('"version": "2"', '"version": "1"'), *tup[2:]
                     return tup
                 objects = [_norm_obj(row) for row in conn.execute(
                     "SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master ORDER BY name")
