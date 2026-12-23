@@ -361,9 +361,10 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **`notes`** (`series`, `compare` and `check`, only when there is something to say; also printed in the brief) is a list of
   sentences for the reader: a day that is not over, days dated after today, readings left out because their unit has no
-  conversion, and a used source whose latest sync failed or could not read everything.
+  conversion, the day Apple Health data ends, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
 - **Source per day.** The highest-ranked provider with data answers a day. On the last day provider `apple` has data for a
-  daily-total metric or `sleep_hours`, the largest total of any provider answers instead, because the export stops during it.
+  daily-total metric or `sleep_hours`, and only if it ranks best that day, the largest total of any provider answers
+  instead, because the export stops during it.
 - **`body_fat`** is stored as a fraction and answered in percent.
 - **Metric names** are friendly (`weight`, `lean_mass`, `protein`, `waist`, `steps`, `resting_heart_rate`, `sleep_hours`, …) and map to HealthKit identifiers.
 - **`observation_series` points** carry `date`, `value`, `unit`, `reference_range`, `reference_ranges`, `interpretation`, `source` and `category`. HbA1c is converted to % (NGSP); other mixed units are never pooled in `points`.

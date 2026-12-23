@@ -1,5 +1,6 @@
 """Daily answers say the right number in the right unit, and say when a day or a source is incomplete."""
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +10,7 @@ from caduceus.core import sources
 from caduceus.core.db import write_txn
 from caduceus.core.policy import Policy
 from caduceus.health import trends
+from test_v070_oura_metrics import _document
 
 LAST = "2026-03-10"  # the day the invented Apple export was made
 BEFORE, AFTER = "2026-03-09", "2026-03-11"
@@ -73,6 +75,17 @@ def test_apples_last_night_takes_the_longest(samples):
     assert values(samples, "sleep_hours") == {BEFORE: (3, ["apple"]), LAST: (8, ["hae"])}
 
 
+def test_a_source_ranked_above_apple_keeps_apples_last_day(samples):
+    add(samples, "sleep_hours", "oura", None, hours=("00:00", "06:30"))
+    add(samples, "sleep_hours", "apple", None, hours=("00:00", "07:30"))
+    for provider, steps in (("conduit", 6000), ("apple", 800), ("hae", 9500)):
+        add(samples, "steps", provider, steps)
+    assert values(samples, "sleep_hours") == {LAST: (6.5, ["oura"])}
+    preference, _ = trends.parse_preference(["steps:conduit,apple,hae"])
+    trends.recompute_rollups(samples, preference)
+    assert trends.trend(samples, "steps", bucket="day")["points"][0]["value"] == 6000
+
+
 def test_the_ranking_breaks_a_tie_on_apples_last_day(samples):
     for provider, name in (("apple", "Watch"), ("eva01", "Band")):
         add(samples, "steps", provider, 5000, source=name)
@@ -113,6 +126,15 @@ def test_the_first_open_rebuilds_older_rollups_once(samples, fake_ctx):
 TODAY = date(2026, 3, 10)
 
 
+def set_clock(monkeypatch, hour):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 10, hour, tzinfo=tz)
+
+    monkeypatch.setattr(ops, "datetime", Clock)
+
+
 @pytest.fixture
 def today(monkeypatch):
     class Day(date):
@@ -120,6 +142,7 @@ def today(monkeypatch):
         def today(cls):
             return TODAY
 
+    set_clock(monkeypatch, 9)
     monkeypatch.setattr(ops, "date", Day)
     monkeypatch.setattr(trends, "date", Day)
     return TODAY
@@ -144,7 +167,7 @@ def rolled(samples):
 def test_source_policy_names_the_ranking(metric, words):
     policy = trends._metadata(metric, [])["source_policy"]
     assert policy.startswith("highest-ranked source with data each day") and words in policy
-    assert ("last day of Apple Health data" in policy) == (metric != "weight")
+    assert ("Apple Health on the last day of its data" in policy) == (metric != "weight")
 
 
 def test_a_finished_well_understood_answer_has_no_notes(samples, vault, fake_ctx, today):
@@ -167,7 +190,7 @@ def test_unknown_units_are_counted_and_named(samples, fake_ctx, today):
 
 
 def test_sleep_needs_no_unit(samples, fake_ctx, today):
-    add(samples, "sleep_hours", "apple", 1, day=BEFORE, unit="none", hours=("00:00", "07:00"))
+    add(samples, "sleep_hours", "hae", 1, day=BEFORE, unit="none", hours=("00:00", "07:00"))
     rolled(samples)
     result = series(fake_ctx, "sleep_hours")
     assert result["points"][0]["value"] == 7 and "notes" not in result
@@ -185,11 +208,13 @@ def test_today_is_named_as_unfinished(samples, fake_ctx, today):
 
 
 def test_days_after_today_are_named(samples, fake_ctx, today):
+    add(samples, "weight", "apple", 75, day=AFTER)  # it may already be tomorrow where the user is
     add(samples, "weight", "apple", 75, day="2036-01-01")
     add(samples, "weight", "apple", 75, day="2036-01-02")
-    add(samples, "sleep_hours", "apple", None, day=LAST, hours=("13:00", "14:00"))  # a nap: tomorrow's night
+    add(samples, "sleep_hours", "hae", None, day=LAST, hours=("13:00", "14:00"))  # a nap: tomorrow's night
     rolled(samples)
     assert series(fake_ctx, "weight")["notes"] == [
+        f"{AFTER} is not over: its values are unfinished and can still change.",
         "2 days are dated after today, from 2036-01-01: the date in the source is probably wrong."]
     assert series(fake_ctx, "sleep_hours")["notes"] == [
         f"{AFTER} is not over: its values are unfinished and can still change."]
@@ -227,11 +252,15 @@ def test_a_sync_that_failed_before_it_knew_its_device(samples, vault, fake_ctx, 
     assert "notes" not in series(fake_ctx, "weight")  # Apple Health alone answered
 
 
-def test_an_oura_only_metric_names_a_failed_oura_sync(vault, today):
+def test_an_oura_only_metric_names_a_failed_oura_sync(samples, vault, today):
     src = sources.virtual_source(vault, "oura_sync", "oura", "Oura Ring (Oura API)")
     run = sources.begin_run(vault, src, "oura_sync", "1")
     sources.finish_import(vault, run.id, counts={"windows_failed": 1}, status="failed")
-    notes = ops.answer_notes(vault, None, {"sleep_efficiency": []}, None, None, TODAY)
+    assert ops.answer_notes(vault, samples, {"sleep_efficiency": []}, None, None, TODAY) == []  # it never answered
+    _document(samples, "daily_sleep", "a", BEFORE, contributors={"efficiency": 90})
+    points = trends._points(samples, "sleep_efficiency")
+    assert points
+    notes = ops.answer_notes(vault, samples, {"sleep_efficiency": points}, None, None, TODAY)
     assert len(notes) == 1 and notes[0].startswith("The last sync of Oura Ring (Oura API)")
 
 
@@ -244,3 +273,83 @@ def test_the_brief_names_the_sources_it_used(samples, vault, tmp_path):
     assert "Source: Oura (highest-ranked source" in page and "Apple Health trends" not in page
     assert "Trends from Apple Health" not in page and "Source: Apple" not in page
     assert f"{LAST} is not over" in page and "1 weight reading left out" in page and "unit oz" in page
+
+
+@pytest.mark.parametrize(("metric", "amount"), [("steps", {"value": 800}), ("sleep_hours", {"value": None, "hours": ("00:00", "03:00")})])
+def test_apples_unfinished_last_day_is_named(samples, fake_ctx, today, metric, amount):
+    for day in ("2026-03-08", BEFORE):
+        add(samples, metric, "apple", day=day, **amount)
+    rolled(samples)
+    said = [f"Apple Health data for {metric} ends on {BEFORE}: the export may stop during that day."]
+    assert series(fake_ctx, metric)["notes"] == said
+    assert "notes" not in series(fake_ctx, metric, end="2026-03-08")
+    add(samples, metric, "hae", day=BEFORE, **({"value": 9000} if metric == "steps" else {"value": None, "hours": ("00:00", "08:00")}))
+    rolled(samples)
+    assert "notes" not in series(fake_ctx, metric)  # another source answered that day
+
+
+def test_an_average_does_not_name_apples_last_day(samples, fake_ctx, today):
+    add(samples, "weight", "apple", 70, day=BEFORE)
+    rolled(samples)
+    assert "notes" not in series(fake_ctx, "weight")
+
+
+def test_last_night_is_over_after_noon(samples, fake_ctx, today, monkeypatch):
+    add(samples, "sleep_hours", "hae", None, day=LAST, hours=("00:00", "07:00"))
+    add(samples, "steps", "hae", 5000, day=LAST)
+    rolled(samples)
+    assert "is not over" in series(fake_ctx, "sleep_hours")["notes"][0]
+    set_clock(monkeypatch, 12)
+    assert "notes" not in series(fake_ctx, "sleep_hours")
+    assert "is not over" in series(fake_ctx, "steps")["notes"][0]
+
+
+def test_a_failed_source_is_named_when_another_one_answers_instead(samples, vault, fake_ctx, today):
+    failed = sync_run(vault, "failed", counts={"since": "2026-03-05"})
+    add(samples, "steps", "eva01", 9000, day="2026-02-20", source_id=failed)
+    add(samples, "steps", "oura", 3000, day=BEFORE, source_id=999)
+    rolled(samples)
+    for window in ({}, {"start": "2026-03-04"}):
+        assert series(fake_ctx, "steps", **window)["notes"][0].startswith("The last sync of EVA01 (d1)")
+
+
+def test_a_replaced_phone_is_not_named(samples, vault, fake_ctx, today):
+    # The new phone has the old one's name, so only the days tell them apart.
+    old = sync_run(vault, "failed", device="old", counts={"since": "2025-11-30"})
+    add(samples, "steps", "eva01", 6000, day="2025-12-01", source_id=old)
+    add(samples, "steps", "eva01", 6000, day=BEFORE, source_id=sync_run(vault, device="new"))
+    rolled(samples)
+    assert "notes" not in series(fake_ctx, "steps")
+    assert "notes" not in series(fake_ctx, "steps", start="2026-03-01")
+
+
+def test_a_name_shared_with_an_apple_import_blames_no_sync(samples, vault, fake_ctx, today):
+    failed = sync_run(vault, "failed", counts={"since": "2026-03-01"})
+    add(samples, "heart_rate", "apple", 60, day="2026-03-08", source="Band", source_id=999)
+    add(samples, "heart_rate", "eva01", 61, day="2026-03-07", source="Band", source_id=failed)
+    add(samples, "heart_rate", "apple", 60, day="2026-03-07", source="Band", source_id=999)
+    rolled(samples)
+    assert "notes" not in series(fake_ctx, "heart_rate")
+    add(samples, "heart_rate", "eva01", 61, day=BEFORE, source="Band", source_id=failed)  # past Apple's last day
+    rolled(samples)
+    assert series(fake_ctx, "heart_rate")["notes"][0].startswith("The last sync of EVA01 (d1)")
+
+
+@pytest.mark.parametrize(("kinds", "skipped", "parser", "said"), [
+    (["workouts"], {}, "eva01_sync", None), (["sleep", "workouts"], {}, "eva01_sync", None),
+    (["metrics"], {}, "eva01_sync", "failed"), (["workouts"], {"date": 1}, "eva01_sync", "could not read everything"),
+    (["workouts"], {}, "hae_sync", "failed")])  # a Health Auto Export window does not say which kind it was
+def test_a_sync_that_failed_on_other_kinds(samples, vault, fake_ctx, today, kinds, skipped, parser, said):
+    counts = {"since": "2026-03-07", "windows_empty": 1, "unreadable_kinds": kinds, "skip_reasons": {"metrics": skipped}}
+    source = sync_run(vault, "failed", counts=counts)
+    with write_txn(vault):
+        vault.execute("UPDATE import_run SET parser=?", (parser,))
+    add(samples, "steps", "eva01", 5000, day=BEFORE, source_id=source)
+    rolled(samples)
+    notes = series(fake_ctx, "steps").get("notes")
+    assert notes is None if said is None else said + ": days from 2026-03-07" in notes[0]
+
+
+def test_the_guide_lets_a_task_stay_silent():
+    guide = Path(__file__).resolve().parents[1] / "skills/caduceus-guide/SKILL.md"
+    assert "unless the task says to stay silent" in guide.read_text(encoding="utf-8")

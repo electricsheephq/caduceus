@@ -753,29 +753,40 @@ def answer_notes(vault, samples, points, start, end, today) -> list[str]:
     each metric to its daily points from *start* to *end*."""
     from .health import trends
 
-    unfinished, future = set(), set()
+    unfinished, future, recent = set(), set(), {}
+    tomorrow = (today + timedelta(days=1)).isoformat()  # may already be today where the user is
     for metric, rows in points.items():
-        # A nap after noon already belongs to tomorrow's night.
-        open_until = today + timedelta(days=1 if metric == "sleep_hours" else 0)
         days = {row["day"] for row in rows if row["day"] >= today.isoformat()}
-        future |= {day for day in days if day > open_until.isoformat()}
+        if "sleep" in metric and datetime.now().hour >= 12:
+            days.discard(today.isoformat())  # that night ended this morning
+        future |= {day for day in days if day > tomorrow}
         unfinished |= days - future
+        # A source is in use if it answered in the window or the 30 days before it; without a start, in the last 30 days.
+        low = start or _date(max((row["day"] for row in rows if row["day"] <= tomorrow), default=str(today)), "day")
+        low -= timedelta(days=min(30, low.toordinal() - 1))
+        recent[metric] = str(low), trends._points(samples, metric, low, end)
     notes = [f"{day} is not over: its values are unfinished and can still change." for day in sorted(unfinished)]
     if future:
         notes.append(f"{len(future)} day{'s are' if len(future) > 1 else ' is'} dated after today, from {min(future)}: "
                      "the date in the source is probably wrong.")
-    left_out, source_ids = {}, set()
-    if any(metric in oura_metrics.NEW_METRICS for metric in points):  # their documents are not in the sample table
+    left_out, source_ids, apple = {}, set(), {}
+    if any(metric in oura_metrics.NEW_METRICS and recent[metric][1] for metric in points):  # their documents are not in the sample table
         source_ids.update(row[0] for row in vault.execute("SELECT source_id FROM import_run WHERE parser='oura_sync'"))
-    for metric, source_id, name, unit, count in trends.stored_readings(
+    for metric, source_id, name, unit, last, apple_last, count in trends.stored_readings(
             samples, [metric for metric in points if metric in trends.METRICS], start, end):
-        used = {source for row in points[metric] for source in row["sources"]}
-        if not used or name in used:
-            source_ids.add(source_id)
+        apple.setdefault(metric, {})[name] = apple_last or ""
+        low, rows = recent[metric]
+        if last >= low and any(name in row["sources"] and row["day"] > (apple_last or "") for row in rows):
+            source_ids.add(source_id)  # up to apple_last, Apple Health may have answered under the same name
         if count:
             left_out[metric, unit] = left_out.get((metric, unit), 0) + count
     notes += [f"{count} {metric} reading{'s' if count > 1 else ''} left out: Caduceus cannot convert the unit "
               f"{unit or '(none)'}." for (metric, unit), count in left_out.items()]
+    for metric, names in apple.items():
+        last = max(names.values())
+        if trends.METRICS[metric][2] != "mean" and any(
+                row["day"] == last and any(names.get(name) == last for name in row["sources"]) for row in points[metric]):
+            notes.append(f"Apple Health data for {metric} ends on {last}: the export may stop during that day.")
     kinds = {"sleep" if metric == "sleep_hours" else "metrics" for metric in points}
     return notes + _sync_notes(vault, source_ids, kinds, end)
 
@@ -786,15 +797,18 @@ def _sync_notes(vault, source_ids, kinds, end) -> list[str]:
     marks = ",".join("?" * len(source_ids))
     rows = vault.execute(
         "WITH run AS (SELECT * FROM import_run WHERE parser GLOB '*_sync' AND status<>'running') "
-        "SELECT r.status,r.finished_at,r.counts_json,s.original_name FROM run r JOIN source_artifact s ON s.id=r.source_id "
+        "SELECT r.parser,r.status,r.finished_at,r.counts_json,s.original_name FROM run r JOIN source_artifact s ON s.id=r.source_id "
         f"WHERE r.id IN (SELECT max(id) FROM run WHERE source_id IN ({marks}) GROUP BY source_id UNION "
         f"SELECT max(id) FROM run WHERE parser IN (SELECT parser FROM run WHERE source_id IN ({marks})) GROUP BY parser) "
         "ORDER BY r.id", (*source_ids, *source_ids))
     notes = []
-    for status, finished, counts, label in rows:
+    for parser, status, finished, counts, label in rows:
         counts = json.loads(counts or "{}")
         since = counts.get("since")
         unread = sum(counts.get(key, 0) for key in ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped"))
+        unreadable = set(counts.get("unreadable_kinds", ()))
+        if unreadable and not unreadable & kinds and not (parser == "hae_sync" and unread):  # HAE windows name no kind
+            status, unread = "succeeded", 0
         unread += sum(sum(counts.get("skip_reasons", {}).get(kind, {}).values()) for kind in kinds)
         if (status == "succeeded" and not unread) or (since and end and str(end) < since):
             continue

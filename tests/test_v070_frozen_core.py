@@ -47,8 +47,8 @@ F = {
         '_version_mismatch': '507a81f349151d428516a3b412fb0b39460f65084b50e71484433666a9927e06',
         'rollups_stale': '7d29ff9dd569700f50c91db01bb3b4132e293a579e034e6ee2a49d5817ef1369',
         'sleep_morning': '2eca00423a2c55998568b3e4d1e9853c2edeee9b4bca6dbaafa26293ec9545c1',
-        # trend/4: reads Cal and st, body fat in percent, largest total on Apple's last day.
-        '_rollup_rows': 'cd649322f3f295d0de09d5fa3b0c06204f60a256c17d37ac1a3924e3546a18c5',
+        # trend/4: reads Cal and st, body fat in percent, largest total on Apple's last day where Apple ranks best.
+        '_rollup_rows': '38ac5737e57de805d398cd6eddd4a264050316824e9e610958cddacf035e3d47',
         '_replace_rollups': 'a7974bd9900408899dc400e7225fc6503353c846132af9990d3dcf3f8628ba57',
         'recompute_rollups': '53f7ec41fcfbdc1e79ed9bb1ba46f76e6161bf3aecf12af0fe5a8366963854d1',
         'rebuild_rollups': 'fc14f35e23a078c64724b5d03fb689f1e4783b4d22e58aa3e8e8c843c191f079',

@@ -124,7 +124,7 @@ _CONVERSIONS = {
     "active_energy": "WHEN unit IN ('kcal','Cal','kJ') THEN value * CASE unit WHEN 'kJ' THEN 1.0/4.184 ELSE 1 END",
     "waist": "WHEN unit IN ('cm','in','m','mm') THEN value * CASE unit WHEN 'in' THEN 2.54 WHEN 'm' THEN 100 WHEN 'mm' THEN 0.1 ELSE 1 END",
     "protein": "WHEN unit IN ('g','mg') THEN value * CASE unit WHEN 'mg' THEN 0.001 ELSE 1 END",
-    "body_fat": "WHEN unit='%' THEN value*100",  # every importer stores a fraction
+    "body_fat": "WHEN unit='%' THEN value*100",  # a fraction; Apple's value is stored as the file gives it
 }
 
 
@@ -136,8 +136,8 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     """Every daily rollup computed from the stored samples, and the sleep warnings. Reads only.
 
     One SQL scan; choose one daily source for sums, all sources for means.
-    An Apple export stops part-way through its last day, so on that day a sum or a night takes the largest total of
-    any provider instead of the highest-ranked provider's.
+    An Apple export stops part-way through its last day, so where Apple ranks best on that day, a sum or a night
+    takes the largest total of any provider instead.
 
     Unknown units stay in raw samples but do not enter a mixed-unit rollup.
     Sleep unions asleep intervals per night/source, then selects one source.
@@ -162,7 +162,8 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         "AS priority FROM source_totals AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
         "LEFT JOIN prefs AS a ON a.metric=s.metric AND a.provider='apple'), "
         "preferred AS (SELECT *, CASE WHEN metric IN (" + summed + ") AND day=MAX(CASE WHEN provider='apple' THEN day END) "
-        "OVER (PARTITION BY metric) THEN priority ELSE MIN(priority) OVER (PARTITION BY metric,day) END AS best FROM priorities), "
+        "OVER (PARTITION BY metric) AND MIN(priority) OVER (PARTITION BY metric,day)="
+        "MIN(CASE WHEN provider='apple' THEN priority END) OVER (PARTITION BY metric,day) THEN priority ELSE MIN(priority) OVER (PARTITION BY metric,day) END AS best FROM priorities), "
         "per_source AS (SELECT metric,day,priority,source_name,SUM(total) AS total,SUM(n) AS n FROM preferred "
         "WHERE priority=best GROUP BY metric,day,priority,source_name,device_source), "
         "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY metric,day ORDER BY total DESC,priority,source_name) AS rank FROM per_source), "
@@ -204,7 +205,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     last_apple = max((night for night, rank, _, _ in grouped if rank == fallback), default=None)
     nights = {}
     for (night, rank, source, _), intervals in sorted(grouped.items()):  # on a tie the higher rank stays
-        if rank != best_ranks[night] and night != last_apple:
+        if rank != best_ranks[night] and (night != last_apple or best_ranks[night] != fallback):
             continue
         left = right = None
         seconds, n = 0, 0
@@ -317,7 +318,7 @@ def _metadata(metric, points, start=None, end=None):
     policy = "highest-ranked source with data each day, then " + (
         "the average of its readings" if METRICS[metric][2] == "mean" else
         ("its longest night" if metric == "sleep_hours" else "its largest device total")
-        + "; on the last day of Apple Health data, the largest of all sources")
+        + "; where that is Apple Health on the last day of its data, the largest of all sources")
     return {"metric": metric, "unit": METRICS[metric][1], "source_policy": policy,
             "coverage": coverage([p["day"] for p in points], start, end), "calc_version": CALC_VERSION}
 
@@ -345,17 +346,21 @@ def _points(samples, metric, start=None, end=None):
 
 
 def stored_readings(samples, metrics, start=None, end=None) -> list[tuple]:
-    """(metric, source_id, source_name, unit, left_out) for each metric's stored readings, in one scan. ``left_out``
-    counts those from *start* to *end* whose unit has no conversion. A night needs no unit."""
+    """(metric, source_id, source_name, unit, last, apple_last, left_out) for each metric's stored readings, in one scan.
+    ``last`` is their last day, or night named by its morning, and ``apple_last`` Apple Health's under that source name.
+    ``left_out`` counts those from *start* to *end* whose unit has no conversion. A night needs no unit."""
     kinds = {type_id(metric): metric for metric in metrics}
     if not kinds:
         return []
     cases = " ".join(f"WHEN '{kind}' THEN {_converted(metric)}" for kind, metric in kinds.items()
                      if metric != "sleep_hours")
+    sleep = type_id("sleep_hours")
+    day = f"CASE type WHEN '{sleep}' THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') ELSE local_day END"
     rows = samples.execute(
-        f"SELECT type,source_id,source_name,unit,SUM(local_day BETWEEN ? AND ? AND value IS NOT NULL "
-        f"AND type<>'{type_id('sleep_hours')}' AND CASE type {cases or 'WHEN 0 THEN 0'} END IS NULL) FROM sample "
-        f"WHERE type IN ({','.join('?' * len(kinds))}) GROUP BY 1,2,3,4",
+        f"SELECT type,source_id,source_name,unit,MAX({day}),MAX(MAX(CASE WHEN provider='apple' THEN {day} END)) "
+        f"OVER (PARTITION BY type,source_name),SUM(local_day BETWEEN ? AND ? AND value IS NOT NULL "
+        f"AND type<>'{sleep}' AND CASE type {cases or 'WHEN 0 THEN 0'} END IS NULL) FROM sample "
+        f"WHERE type IN ({','.join('?' * len(kinds))}) GROUP BY 1,2,3,4 ORDER BY 1,2,3,4",
         (str(start or date.min), str(end or date.max), *kinds))
     return [(kinds[row[0]], *tuple(row)[1:]) for row in rows]
 
