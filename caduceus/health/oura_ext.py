@@ -202,6 +202,17 @@ def stored_account(db):
     return _state(db, "account_id")
 
 
+def record_early(db, today, count):
+    """Remember how many records the last core sync left out because they are dated after this computer's day."""
+    with write_txn(db):
+        _set(db, "early_records", oura._json([str(today), count]))
+
+
+def early_records(db, today):
+    day, count = json.loads(_state(db, "early_records") or '[null,0]')
+    return count if day == str(today) else 0
+
+
 def _guard_account(db, observed):
     recorded = stored_account(db)
     if account_state(recorded, observed) == "mismatch":

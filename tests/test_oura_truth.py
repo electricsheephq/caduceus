@@ -52,7 +52,8 @@ class Oura:
 
         for module in (ops, oura, sources, signals):
             monkeypatch.setattr(module, "datetime", Moment)
-        monkeypatch.setattr(ops, "date", Day)
+        for module in (ops, signals):
+            monkeypatch.setattr(module, "date", Day)
         monkeypatch.setattr(oura, "open_request", self.reply)
         monkeypatch.setattr(oura_auth, "open_request", self.reply)
         ctx.config["oura_backfill_days"] = 7
@@ -231,3 +232,18 @@ def test_heart_rate_uploaded_late_for_an_earlier_hour(ring):
     ring.records["heartrate"] += [reading(MARCH - DAY, 20, 100), reading(MARCH + 10 * DAY, 8, 70)]
     ring.sync(MARCH + 10 * DAY)
     assert ring.values("heart_rate_oura") == {str(MARCH - DAY): 100, str(MARCH): 60, str(MARCH + 10 * DAY): 70}
+
+
+def test_records_dated_tomorrow_are_counted_and_named(ring):
+    ring.ctx.config["checkin_signal"] = True
+    ring.records = {"sleep": [night("n", MARCH + DAY, 7, 50)], "daily_sleep": [score(MARCH + DAY, 80)]}
+    reply = ring.sync()
+    assert reply["status"] == "succeeded"
+    assert [text for text in reply["warnings"] if "dated after today" in text and ": 2." in text]
+    assert "date: 2." in ring.ask("checkin")["reason"]
+    assert ring.values("sleep_score") == {}
+    ring.today = MARCH + 3 * DAY
+    assert ring.ask("checkin")["reason"] == "no fresh night"
+    assert not [text for text in ring.sync()["warnings"] if "dated after today" in text]
+    assert ring.values("sleep_score") == {str(MARCH + DAY): 80}
+    assert ring.ask("checkin")["reason"] == "no fresh night"

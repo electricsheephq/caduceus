@@ -1216,8 +1216,21 @@ def _sync_oura(ctx, preference, _session_id):
 
     def run(samples, vault):
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
+        today, early, read = date.today(), set(), client.list
+
+        def listed(collection, *dates):
+            docs = read(collection, *dates)
+            early.update((collection, str(doc.get("id"))) for doc in docs
+                         if isinstance(doc, dict) and (oura._day(doc) or today) > today)
+            return docs
+
+        client.list = listed  # the core sync leaves out records dated after today without counting them
         result = oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
                               preference=preference, scopes=status["scopes"], reread_days=14)
+        oura_ext.record_early(samples, today, len(early))
+        if early:
+            result.warnings.append(f"Oura records dated after today by this computer's date ({today}): {len(early)}. "
+                                   "They are not stored yet. Sync again once that day starts here.")
         oura_ext.start_extension(result.status, status["scopes"], backfill, date.today())
         return result
 
