@@ -978,6 +978,8 @@ def sync_trouble(person):
     label = "sync-failed" if collection in CORE else "extension-failed"
     if collection == "personal_info":
         label = "unverified-first-pass"
+    if day != (person.sync_days[0] if collection == "personal_info" else person.last):
+        return True  # a later sync has to put this right, so it explains no wrong answer
     names = (*CORE, *EXTRA, *READINGS) if collection in CORE or collection == "personal_info" else (collection,)
     for name in names:
         for label_day in person.span:
@@ -1087,9 +1089,11 @@ class Run:
     def _behind(self):
         """Records for a day that has not started yet on the computer's calendar are dropped by the sync."""
         for collection in CORE + EXTRA:
-            for record in self.person.service.holds(collection).values():
-                if _start_day(record) > self.today:
-                    self.person.touch(collection, _start_day(record), "machine-day-behind")
+            # ``sleep_hours`` names a day of its own, so a later day can come from yesterday afternoon's record.
+            if collection == "sleep" or any(_start_day(record) > self.today
+                                            for record in self.person.service.holds(collection).values()):
+                for ahead in (1, 2):
+                    self.person.touch(collection, self.today + ahead * DAY, "machine-day-behind")
 
     def _stranger(self, day):
         other = Person(self.person.seed + 10_000_019, faults=[])
