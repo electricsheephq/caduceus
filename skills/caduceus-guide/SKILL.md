@@ -48,7 +48,7 @@ EVA01 Connect supplies the same day buckets, sleep nights and workouts as Condui
 `caduceus_capture op=sync source=eva01` in the main conversation; the default sync does not include it.
 Phone apps the user listed in `phone_apps` sync with `caduceus_capture op=sync source=phone`, only in the conversation
 those apps authorize; the default sync does not include them.
-Caduceus never syncs by itself: new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first.
+Caduceus never syncs by itself unless the user switched on `refresh_after_hours` (sync when I ask): new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first. With `refresh_after_hours` on, questions about recent days sync by themselves: read the answer's `notes` and tell the user when data is old, a sync failed, or the phone or ring hasn't sent anything yet.
 
 Oura supplies sleep stages and HRV, activity, readiness, stress, oxygen, cardiovascular data, heart rate,
 workouts, sessions, tags, bedtime guidance, rest mode, ring settings and battery, and profile fields.

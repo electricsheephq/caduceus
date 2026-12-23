@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.11.0"
+version: "0.12.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -9,7 +9,7 @@ description: >-
   whole; tool results (slices of your data) enter the conversation, so the model provider you
   chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
   create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
-  and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
+  and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it, on a schedule you create or, if you switch on "sync when I ask", before an answer about recent days) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
   like any message;
   no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out. The phone app sync reads health data that the apps you list in phone_apps already stored in this Hermes profile, through each app's own tool, and sends nothing out.
   Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API
@@ -112,6 +112,11 @@ config_schema:
     default: []
     label: "Trend source preference"
     description: "One ranking per metric, for example steps:conduit,apple,hae. Providers: apple, conduit, eva01, phone, hae, oura. Caduceus uses the highest-ranked provider with data each day; where that is Apple Health on the last day of its data, the largest daily total or longest night wins."
+  refresh_after_hours:
+    type: int
+    default: 0
+    label: "Sync when I ask (hours)"
+    description: "0 is off. Otherwise a question about recent days first syncs each source whose last good sync is older than this many hours, then answers. 3 is a good start. Covers Oura, Conduit, Health Auto Export and, in the main conversation, EVA01 Connect, each once you have synced it yourself; a sync_sources list without auto limits it. A question waits at most about 10 seconds. The data goes nowhere new."
   checkin_signal:
     type: bool
     default: false

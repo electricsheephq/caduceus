@@ -792,3 +792,16 @@ The agenda batches report categories into a per-call lowercase marker map, prese
 newest-id precedence. The internal `_marker_category`, `_marker_visible`, `_derived_visible`, `_phenotype_visible`,
 and `_pgx_entry_visible` helpers accept optional `categories=` to reuse this complete map; omitted maps retain
 their existing queries. Fixed sensitive markers and pack-gene policy checks still apply.
+
+## Sync when asked (`caduceus/fresh.py`, 0.12.0)
+- `refresh_after_hours` (int, default 0 = off). Only a positive number turns it on. `tools.make_handler` calls
+  `fresh.refresh(ctx, tool, args, session_id)` before the tool runs and appends its notes to the reply's `notes`. An
+  error in it is logged and never costs the answer.
+- **When:** `caduceus_trend` with `series`, `compare`, `check` and the Oura ops, if the range reaches yesterday or later,
+  and `caduceus_capture op=brief`. Never for hidden wellness data, labs, DNA, records or search.
+- **Which sources:** `oura`, `conduit`, `eva01`, `hae` with an earlier good sync that are still in use, limited to
+  `sync_sources` unless it contains `auto`. An Oura-only question reads only Oura.
+- **Due:** the source's last good sync is older than the setting, or older than 15 minutes while today's data is missing.
+  A source that failed waits 15 minutes. A refusal (`subagent`, `unauthorized`) is asked for with an overview first, so
+  it records no failed run, and it holds back only the conversation that was refused.
+- **One job** (`refresh`) runs `_bound_sync` per source. Questions share it and wait until 10 seconds after it began.

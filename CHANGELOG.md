@@ -2,6 +2,28 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.12.0 — 2026-12-25
+
+**Sync when I ask.** Set `refresh_after_hours`, for example to 3, and a question about recent days first syncs each
+source whose last good sync is older than that, then answers. It is off until you switch it on. Before, a morning answer
+could leave out last night because nobody had synced, without a warning.
+
+- **It covers** Oura, Conduit, Health Auto Export and, in the main conversation, EVA01 Connect, once you have synced them
+  yourself. Listed phone apps are not included.
+- **You wait at most about 10 seconds.** After that the answer comes from the stored data and says per source how old it
+  is. The sync finishes in the background.
+- **A failed sync and data that was never sent are told apart.** "A newer sync failed" is one note; "the phone hasn't
+  sent anything after 24 December yet" is another. Either way, Caduceus tries again at a question about 15 minutes later.
+- **Never** for DNA, labs, records or a time long past, and never on a timer.
+- **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
+
+**Known limits**
+- A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
+- Only the newest day is checked: if the phone sent part of today, the answer can't tell that more is on its way.
+- Tested with invented data. How long a real first sync of the morning takes depends on Oura and your connection.
+
+**Upgrading:** nothing to do, and stored data doesn't change. Going back to 0.11.0 only ends the syncs before an answer.
+
 ## 0.11.0 — 2026-12-24
 
 **Wrong numbers fixed, and answers that say what is missing.** We tested Caduceus with one million invented people whose

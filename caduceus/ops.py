@@ -35,7 +35,7 @@ _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-
                     "conduit_backfill_days": 365, "eva01_backfill_days": 365,
                     "phone_apps": [], "phone_backfill_days": 365,
                     "sync_sources": ["auto"], "source_preference": [],
-                    "checkin_signal": False}
+                    "checkin_signal": False, "refresh_after_hours": 0}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
