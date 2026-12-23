@@ -325,7 +325,7 @@ def test_adding_a_known_allergy_previews_a_correction(capture, fake_ctx, vault):
 def test_search_counts_what_the_limit_left_out(load, capture, find):
     load(*[_allergy(f"a{i}", f"Substance {i}") for i in range(28)], _allergy("s", "Sertraline"))
     listed = find(kinds=["allergy"], limit=25)
-    assert len(listed["results"]) == 25 and listed["not_listed"] == 4 and "4 more matching" in listed["scope_note"]
+    assert len(listed["results"]) == 25 and listed["not_listed"] == 4
     assert find(query="substance", kinds=["allergy"], limit=2)["not_listed"] == 26
     assert "not_listed" not in find(query="sertraline", kinds=["allergy"])
 

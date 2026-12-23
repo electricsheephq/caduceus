@@ -296,7 +296,6 @@ def search_tool(ctx, args: dict) -> dict:
         out["guidance"] = GUIDANCE
     if found.get("not_listed"):
         out["not_listed"] = found["not_listed"]
-        out["scope_note"] = f"{out.get('scope_note', '')} {found['not_listed']} more matching records are not listed.".strip()
     if not found["results"]:
         out["note"] = "Nothing matched. Try fewer or different words, or import more data."
     if unread:
