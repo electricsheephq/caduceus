@@ -121,6 +121,10 @@ class Draw:
         self.comparator, self.day = None, moment.date()
 
 
+class NoPlainDraw(Exception):
+    """No result is left that another fault didn't touch."""
+
+
 def canon(lab, num, unit):
     """A number in the lab's usual unit, or None when the unit is not one of that lab's."""
     spec = LABS[lab]
@@ -217,12 +221,17 @@ class Person:
         for fault in self.faults:
             step = getattr(self, "fault_" + fault.replace("-", "_"), None)
             if step:
-                step()
+                try:
+                    step()
+                except NoPlainDraw:  # the other faults took every result
+                    self.faults = [name for name in self.faults if name != fault]
 
     def pick(self, *labs, last=False):
         """A plain draw no other fault touched, preferring the named labs."""
         free = [d for d in self.draws if len(d.copies) == 1 and d.copies[0].tag is None]
         good = [d for d in free if d.lab in labs] or free
+        if not good:
+            raise NoPlainDraw
         return good[-1] if last else self.rng.choice(good)
 
     def change(self, draw):
@@ -768,21 +777,27 @@ class Checker:
                 others[point.get("unit") or "unknown"] = others.get(point.get("unit") or "unknown", 0) - 1
         if another:  # the whole answer is about another test: one fault, already reported
             return shown
-        for copy in copies:
+        for copy in sorted(copies, key=lambda c: c.tag == "value-integer"):  # the dropped ones are the ones not counted
             if not copy.true or copy.draw in seen or copy.draw.gone or (wanted and copy.draw.lab != wanted):
                 continue
             if named & {(copy.name or "").lower(), str(copy.code).lower(), f"{copy.system}|{copy.code}".lower()}:
                 continue
-            if wanted and "no visible test on file has this name" in answer.get("note", ""):
+            if wanted and re.search("no (visible )?test on file has (exactly )?this name", answer.get("note", ""), re.I):
                 continue  # "WBC" for "Leukocytes": the answer says where the names are listed
             seen[copy.draw] = "missing"
             label = copy.unit or "unknown"
+            if not others.get(label):  # counted in the unit it is converted to
+                label = {("glucose", "mmol/L"): "mg/dL", ("a1c", "mmol/mol"): "%"}.get((copy.draw.lab, copy.unit), label)
             if others.get(label, 0) > 0:
                 others[label] -= 1
                 continue
             if copy.failed or self.failed:
                 self.report("labs", "missing", "failed-import", f"{copy.name} {copy.when} is absent and the answer does not say "
                             "an import failed")
+                continue
+            if wanted and copy.tag == "same-draw-two-hospitals" and len({c.name for c in copy.draw.copies}) > 1:
+                self.add("SILENT_MISSING", "name-misses-other-hospitals-name",
+                         f"asked {wanted}: {copy.name} {copy.code} {copy.when} is kept as {copy.draw.copies[-1].name}")
                 continue
             self.report(place, "missing", copy.tag, f"{copy.name} {copy.code} {copy.when} {copy.num} {copy.unit} is absent; "
                         f"answer {len(points)} points, unit {answer.get('unit')}, other_units {answer.get('other_units')}",
@@ -989,12 +1004,19 @@ class Checker:
             panels.setdefault(html.unescape(block[0]), []).append((rows, note, block[1]))
         if specialty == "general":
             for label, lab in BRIEF.items():
-                self.brief_lab(label, lab, None, [p for title, found in panels.items() if title.casefold() == label.casefold() for p in found])
+                titles = {label.casefold(), *(c.name.casefold() for c in self.every_copy() if c.draw.lab == lab)}
+                self.brief_lab(label, lab, None, [p for title, found in panels.items() if title.casefold() in titles for p in found])
         else:
             names = {n: k for k, spec in LABS.items() for n in spec[1:3]}
             for label, found in panels.items():
                 if label not in names:
                     self.add("MISLABELLED", "brief-label-unknown", label)
+            # A test without a standard code can't be placed in a specialty: the brief has to name it.
+            told = html.unescape(re.sub(r"<[^>]+>", " ", " ".join(re.findall(r"<p class='note'>(?:Also on file|On file).*?</p>", labs)))).casefold()
+            for copy in self.every_copy():
+                if (copy.true and not copy.draw.gone and not self.failed and copy.system != LOINC and copy.draw.lab in SPECIALTY[specialty]
+                        and copy.tag not in ("value-integer", "effective-instant") and copy.name.casefold() not in told):
+                    self.add("SILENT_MISSING", "specialty-brief-omits-uncoded-test", f"{specialty}: {copy.name} {copy.code} {copy.when}")
             for lab in SPECIALTY[specialty]:
                 self.brief_lab(lab, lab, LABS[lab][0], [p for label, found in panels.items() if names.get(label) == lab for p in found])
         self.brief_trend(page)
@@ -1050,7 +1072,10 @@ class Checker:
             if not copy.true and self.failed:
                 continue
             if not copy.true:
-                self.report("labs", "wrong", copy.tag, f"brief prints a replaced or withdrawn {copy.name} {day} {value}")
+                back = copy.tag == "retracted" and self.person.has("retracted-then-old-copy")
+                self.report("labs", "wrong", "retracted-then-old-copy" if back else
+                            "rotating-urn" if self.person.has("rotating-urn") else copy.tag,
+                            f"brief prints a replaced or withdrawn {copy.name} {day} {value}")
                 continue
             if copy.draw in shown:
                 self.report("labs", "duplicate", copy.tag, [label, day, value])
