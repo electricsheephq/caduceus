@@ -577,9 +577,9 @@ class Person:
         for name in names:
             if FAULT[name](self):
                 self.faults.append(name)
-        if "no-personal-scope" in self.faults:  # it blocks every edit of a stored session, whichever fault made it
+        if "no-personal-scope" in self.faults:  # it blocks every edit of a stored session or rest mode
             for tags in self.touched.values():
-                if "session-edited" in tags:
+                if tags & {"session-edited", "rest-mode-end-unseen"}:
                     tags.add("no-personal-scope")
 
     def zone(self, day):
@@ -1066,7 +1066,7 @@ class Run:
         self.person, self.home, self.state = person, home, state
         self.known, self.found, self.reply = Delivered(), {}, {}
         self.shown, self.ever = [], Delivered()  # what Oura showed at each sync; every record it ever sent, nothing removed
-        self.first, self.fitting = Delivered(), Delivered()  # the first version of each record; the replies without oversized records
+        self.first, self.fitting = Delivered(), Delivered()  # the first version of each record; the replies without oversized records and tomorrow's
 
     def sync(self, day, *, reverse=False):
         from caduceus.core import jobs
@@ -1108,13 +1108,18 @@ class Run:
             person.service.now = self.now
             return
         self.known.take(service.delivered)
-        self.fitting.take([(name, first, last, [r for r in records if name in READINGS or len(json.dumps(r)) < 250_000])
-                           for name, first, last, records in service.delivered])
+        self.fitting.take([(name, first, last, [r for r in records if name in READINGS or len(json.dumps(r)) < 250_000 and not (
+            name in CORE and _start_day(r) > self.today)]) for name, first, last, records in service.delivered])
         self.shown += [self.known.content(), self.fitting.content()]
         for name, first, _last, _records in service.delivered:
             if name in CORE:
                 first += (name == "sleep") * DAY  # asked a day early for a period that starts after noon
                 person.asked[name] = min(first, person.asked.get(name, first))
+        rests = service.holds("rest_mode_period").values()
+        if self.reply.get("status") == "succeeded" and day not in person.trouble and "daily" in person.scopes[day] and (
+                rests and all(record["end_day"] for record in rests)):
+            for tags in person.touched.values():  # read again for 62 days, so this sync has seen the end
+                tags.discard("rest-mode-end-unseen")
         self._behind()
 
     def _behind(self):
@@ -1265,8 +1270,10 @@ class Run:
 
     def once_right(self, metric, day, value):
         """Whether Oura itself once gave this number for the day: only then can an old or a deleted record explain it."""
-        return any(close(value, seen) for content in (*self.shown, self.ever.content(), self.first.content())
-                   if (seen := values(content, metric).get(day)) is not None)
+        person, contents = self.person, [*self.shown, self.ever.content()]
+        if any("personal" not in person.scopes[item] for item in person.sync_days):  # without it a later edit isn't taken
+            contents.append(self.first.content())
+        return any(close(value, seen) for content in contents if (seen := values(content, metric).get(day)) is not None)
 
     def sources(self, metric):
         """The collections a metric is worked out from. Heart-rate days also depend on each night's offset."""
@@ -1295,7 +1302,7 @@ class Run:
             elif not close(answer["value"], truth):
                 if day in optional and collection in READINGS:
                     points = reading_days(self.truth, collection)[day]
-                    if not min(points) - .01 <= answer["value"] <= max(points) + .01:
+                    if not min(points) - .01 <= answer["value"] <= max(points) + .01 and not self.once_right(metric, day, answer["value"]):
                         self.report("SILENT_WRONG", "unexplained-value-" + metric,
                                     f"{metric} {day}: {answer['value']:g}, readings {min(points)}-{max(points)}")
                     self.report("SILENT_WRONG", "first-day-partial",

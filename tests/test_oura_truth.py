@@ -83,7 +83,7 @@ class Oura:
         low, high = (query.get("start_date") or query.get("start_datetime") or "",
                      query.get("end_date") or query.get("end_datetime") or "9")
         rows = [row for row in self.records.get(name, ())
-                if not low or low <= (row.get("day") or row.get("timestamp", ""))[:10] <= high]
+                if not low or low <= (row.get("day") or row.get("start_day") or row.get("timestamp", ""))[:10] <= high]
         return io.BytesIO(json.dumps({"data": rows}).encode())
 
     def sync(self, today=None):
@@ -331,6 +331,29 @@ def test_heart_rate_uploaded_late_for_an_earlier_hour(ring):
     ring.records["heartrate"] += [reading(MARCH - DAY, 20, 100), reading(MARCH + 10 * DAY, 8, 70)]
     ring.sync(MARCH + 10 * DAY)
     assert ring.values("heart_rate_oura") == {str(MARCH - DAY): 100, str(MARCH): 60, str(MARCH + 10 * DAY): 70}
+
+
+def test_rest_mode_longer_than_a_week_ends(ring):
+    rest = {"id": "rest", "start_day": str(MARCH), "end_day": None, "start_time": None, "end_time": None, "episodes": []}
+    ring.records = {"rest_mode_period": [rest]}
+    for day in range(16):
+        if day == 10:
+            rest["end_day"] = str(MARCH + 9 * DAY)
+        ring.sync(MARCH + day * DAY)
+    days = ring.ask(op="scores", **{"from": str(MARCH), "to": str(MARCH + 15 * DAY)})["days"]
+    assert [row["day"] for row in days if row.get("rest_mode")] == [str(MARCH + index * DAY) for index in range(10)]
+
+
+def test_a_tag_that_ends_weeks_later_gets_its_end(ring):
+    tag = {"id": "sick", "tag_type_code": "tag_generic_sick", "start_day": str(MARCH), "end_day": None,
+           "start_time": f"{MARCH}T08:00:00+00:00", "end_time": None, "custom_name": None, "comment": None}
+    ring.records = {"enhanced_tag": [tag]}
+    for day in range(14):
+        if day == 12:
+            tag["end_day"], tag["end_time"] = str(MARCH + 11 * DAY), f"{MARCH + 11 * DAY}T20:00:00+00:00"
+        ring.sync(MARCH + day * DAY)
+    tags = ring.ask(op="tags", **{"from": str(MARCH), "to": str(MARCH + 13 * DAY)})["tags"]
+    assert [(row["start_day"], row["end_day"]) for row in tags] == [(str(MARCH), str(MARCH + 11 * DAY))]
 
 
 def test_records_dated_tomorrow_are_counted_and_named(ring):
