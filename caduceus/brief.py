@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .core.policy import Category, allowed, categorize, text_visible
+from .core.policy import Category, allowed, categorize, text_visible, visible
 from .core.search import medication_text
 
 BRIEF_VERSION = "brief/1"
@@ -26,6 +26,7 @@ TREND_METRICS = (
     ("resting_heart_rate", "Resting heart rate"), ("steps", "Steps per day"),
     ("sleep_hours", "Sleep per night"), ("blood_glucose", "Blood glucose (device readings)"),
 )
+ALLERGY_WORD = re.compile(r"all?[eé]rg|intoleran|anaphyla", re.I)
 LABS = (("HbA1c", "HbA1c"), ("glucose", "Glucose"), ("LDL", "LDL cholesterol"))
 _EVENT = {"start": "start", "dose_change": "dose change", "stop": "stop"}
 _STATUS = {"flag": "You carry the effect allele", "no_flag": "Tested: effect allele not found",
@@ -250,6 +251,20 @@ def _history_section(vault, policy, kind, heading, noun, columns, order, extra=l
             + (_history_table(entries, columns) if entries else "") + extra(entries)), hidden
 
 
+def _journal_allergies(vault, policy) -> str:
+    """The dates of notes that mention an allergy: before 0.11.0 the journal was the only place for one."""
+    if not allowed(policy, Category.RECORDS):
+        return ""
+    days = sorted({row["ts"][:10] for row in vault.execute("SELECT ts,text,category FROM journal")
+                   if ALLERGY_WORD.search(row["text"]) and visible(policy, row["category"], kind="journal")
+                   and text_visible(policy, row["text"])})
+    if not days:
+        return ""
+    more = f" and {len(days) - 3} earlier" if len(days) > 3 else ""
+    return (f"<p class='note'>Your journal mentions an allergy or intolerance on {_e(', '.join(days[-3:]))}{more}. It may be about "
+            "someone or something else. Notes are not read into this list: please check that nothing is missing.</p>")
+
+
 def _allergies_section(vault, policy, meds) -> tuple[str, int]:
     detail = lambda key: lambda e: e["details"].get(key)
     columns = (("Substance", lambda e: e["name"]), ("Type", lambda e: ", ".join(
@@ -257,7 +272,7 @@ def _allergies_section(vault, policy, meds) -> tuple[str, int]:
         ("Reaction", detail("reaction")), ("Criticality", detail("criticality")), ("Status", lambda e: e["status"]))
     return _history_section(vault, policy, "allergy", "Allergies and intolerances", "allergies or intolerances", columns,
                             lambda e: (e["details"].get("criticality") != "high", e["name"].casefold()),
-                            lambda entries: _allergy_matches(entries, meds))
+                            lambda entries: _journal_allergies(vault, policy) + _allergy_matches(entries, meds))
 
 
 def _procedures_section(vault, policy) -> tuple[str, int]:
@@ -380,8 +395,17 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     if not allowed(policy, Category.RECORDS):
         return "", 1
     trends_mod = _module("health.trends")
-    blocks, withheld = [], 0
+    blocks, withheld, uncoded = [], 0, {}
     labs = LABS
+    if lab_codes:  # a hospital's own code, or none, can't be matched to a specialty: such tests are named, not left out unsaid
+        for row in vault.execute(
+                "SELECT * FROM observation WHERE (code IS NULL OR code NOT GLOB "
+                "'[0-9]*-[0-9]') AND (value_num IS NOT NULL OR value_text IS NOT NULL) ORDER BY name COLLATE NOCASE,id"):
+            name = " ".join((row["name"] or "").split())
+            if name and name.casefold() not in uncoded and fhir.observation_visible(policy, row):
+                kinds = {*fhir.observation_categories(json.loads(row["raw_json"] or "{}"))}
+                if "laboratory" in kinds or kinds <= {"unspecified", "other"}:  # not a pulse or a questionnaire
+                    uncoded[name.casefold()] = name if len(name) <= 80 else name[:79] + "…"
     if lab_codes is not None:
         # Read only the requested codes, without the discovery list's 300-series cap. U3b's query and
         # series helpers retain code-system boundaries, conversions, privacy and recorded ranges.
@@ -418,6 +442,8 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             same = "HbA1c" if lab in fhir.ALIASES["hba1c"] else label
             series["other_tests"] = [t for t in _lab_matches(vault, same, policy)[0] if t["query"] not in selected
                                      and (t["rank"] == 0 or same == "HbA1c")]
+        for test in series.get("other_tests") or []:
+            uncoded.pop(" ".join(test["name"].split()).casefold(), None)  # named beside its own test
         others = "; ".join(test["name"] + (f" ({test['query']})" if test["name"] == label else "")
                            for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
@@ -450,6 +476,10 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
                       f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{others}</div>")
+    if uncoded:
+        names = [*uncoded.values()][:40] + ([f"and {len(uncoded) - 40} more"] if len(uncoded) > 40 else [])
+        blocks.append("<p class='note'>On file without a standard code, so this brief can't tell whether they belong here: "
+                      f"{_e('; '.join(names))}. Your agent can show each one by name.</p>")
     if not blocks:
         return "", withheld
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
