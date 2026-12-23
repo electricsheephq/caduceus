@@ -1165,8 +1165,8 @@ def _lab_word(word: str) -> str:
 
 
 def _lab_sides(name: str) -> list[set]:
-    """The words on each side of a "/": LDL/HDL is not HDL/LDL."""
-    return [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in name.split("/")]
+    """The words on each side of a ratio ("/", ":" or "to"): LDL/HDL is not HDL/LDL."""
+    return [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in re.split(r"/|:|\bto\b", name)]
 
 
 def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:

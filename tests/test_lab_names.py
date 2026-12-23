@@ -68,7 +68,7 @@ def test_a_name_answers_with_its_own_test(records, lab, stored, name, value):
     ("HDL cholesterol", "Cholesterol/HDL"), ("free testosterone", "Testosterone Free/Testosterone.total"),
     ("free PSA", "% Free PSA"), ("testosterone", "Testosterone [Free]"), ("total testosterone", "Testosterone [Free]"),
     ("hemoglobin", "Average glucose from hemoglobin A1c"), ("creatinine", "Creatinine (urine)"),
-    ("bilirubin", "Bilirubin, direct"), ("LDL ratio", "LDL / HDL Ratio"), ("HDL/LDL ratio", "LDL / HDL Ratio"), ("creatinine/albumin", "Albumin/Creatinine [Mass Ratio] in Urine"), ("DHEA", "DHEAS"),
+    ("bilirubin", "Bilirubin, direct"), ("LDL ratio", "LDL / HDL Ratio"), ("HDL/LDL ratio", "LDL / HDL Ratio"), ("CD8:CD4 ratio", "CD4:CD8 Ratio"), ("HDL to LDL ratio", "LDL to HDL Ratio"), ("creatinine/albumin", "Albumin/Creatinine [Mass Ratio] in Urine"), ("DHEA", "DHEAS"),
     ("cholesterol/hdl", "HDL Cholesterol"), ("% free PSA", "PSA, Free"), ("testosterone free/total", "Testosterone, Free"), ("total cholesterol", "Total cholesterol/HDL ratio"), ("T4", "T4, Free")])
 def test_the_only_near_match_is_named_without_its_value(records, lab, name):
     records(("9999-9", name, 99, "mg/dL"))
@@ -166,10 +166,11 @@ def test_the_inverse_ratio_is_not_taken_for_the_one_asked(records):
         assert [p["value"] for p in records.ask(asked)["points"]] == [value]
 
 
-@pytest.mark.parametrize(("code", "values", "note"), [("5792-7", [100, 250], "At least one of these results is from another specimen"),
-                                                       ("2345-7", [100], None)])
-def test_a_code_that_is_no_blood_code_keeps_its_results_together(records, code, values, note):
-    records((code, "Glucose", 100, "mg/dL"), day="2026-10-01")
+@pytest.mark.parametrize(("code", "first", "values", "note"), [
+    ("5792-7", None, [100, 250], "At least one of these results is from another specimen"), ("2345-7", None, [100], None),
+    ("2160-0", "Serum", [100], None)])
+def test_a_code_keeps_its_results_together_unless_it_is_used_for_blood(records, code, first, values, note):
+    records((code, "Glucose", 100, "mg/dL"), day="2026-10-01", specimen=first)
     records((code, "Glucose", 250, "mg/dL"), day="2026-10-02", specimen="Urine")
     reply = records.ask(code)
     assert [p["value"] for p in reply["points"]] == values and ("other_specimen" in reply) == (note is None)
