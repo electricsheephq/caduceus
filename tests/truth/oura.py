@@ -155,7 +155,9 @@ class Service:
         self.versions[collection][record["id"]].append((since, record))
 
     def drop(self, collection, ident, since):
-        self.versions[collection][ident].append((since, None))
+        """Gone for good: an update that was still to come under this id never happens."""
+        kept = [item for item in self.versions[collection][ident] if item[0] <= since]
+        self.versions[collection][ident] = [*kept, (since, None)]
 
     def holds(self, collection, now=None):
         """What Oura shows for a collection at ``now``: {id: record}."""
@@ -574,6 +576,10 @@ class Person:
         for name in names:
             if FAULT[name](self):
                 self.faults.append(name)
+        if "no-personal-scope" in self.faults:  # it blocks every edit of a stored session, whichever fault made it
+            for tags in self.touched.values():
+                if "session-edited" in tags:
+                    tags.add("no-personal-scope")
 
     def zone(self, day):
         return self.trips.get(day, self.zones[0])
@@ -732,6 +738,8 @@ class Person:
         for collection, count in (("heartrate", 4), ("ring_battery_level", 1)):
             for _ in range(count):
                 instant = self.at(day, 0).replace(microsecond=0) + timedelta(seconds=rng.randrange(86400))
+                while any(instant == at for _, at, _ in self.service.readings[collection][-9:]):
+                    instant += timedelta(seconds=1)  # one ring gives one reading per instant
                 stamp = _iso(instant).replace("+00:00", "Z") if self.zulu else _iso(instant)
                 record = {"timestamp": stamp, READINGS[collection]: rng.randint(45, 99)}
                 record.update({"source": "awake"} if collection == "heartrate" else {"charging": False, "in_charger": False})
@@ -1141,6 +1149,8 @@ class Run:
         names -= {"fresh-revision", "session-edited"}  # a sync that reads the day again has to get these right
         if "not-read-again" in names:
             names.discard("no-personal-scope")
+        if len(names) > 1:  # a replaced score is normally read right, so any other cause explains more
+            names.discard("score-replaced")
         return sorted(names, key=lambda name: (_LAST.index(name) if name in _LAST else -1, name))
 
     def said(self, collections, rule):
