@@ -559,11 +559,46 @@ def test_the_time_comes_with_every_other_note(world, monkeypatch):
     assert f"the phone had last sent health data at {said}" in notes and "A newer sync failed" in notes
 
 
-def test_the_phone_that_sent_last_counts(world):
+def test_one_quiet_phone_of_two_is_named_until_it_is_removed(world):
     world.steps[str(TODAY)] = 1200
     world.phones, world.sent = ["d", "e"], {"d": ago(50)[0], "e": ago(1)[0]}
     world.age(10)
+    assert ago(50)[1] in world.ask("steps")[1]
+    world.phones = ["e"]
+    world.age(10)
     assert "last sent" not in world.ask("steps")[1]
+
+
+def test_a_time_ahead_of_the_clock_is_not_used(world):
+    world.steps[str(TODAY)] = 1200
+    world.phones, world.sent = ["d", "e"], {"d": ago(-72)[0], "e": ago(6)[0]}
+    world.age(10)
+    assert ago(6)[1] in world.ask("steps")[1]
+
+
+def test_a_sync_from_before_the_update_is_read_again_soon(world):
+    world.steps[str(TODAY)] = 1200
+    assert world.ask("steps")  # synced without a time, as 0.11.0 did
+    world.sent["d"], said = ago(6)
+    world.age(1)
+    assert said in world.ask("steps")[1]
+
+
+@pytest.mark.parametrize("args", [{"op": "tags", "metric": "steps", "tag": "sauna"}, {"op": "recovery"}, {"op": "check"}])
+def test_every_answer_that_uses_the_phone_has_its_time(world, args):
+    world.steps[str(TODAY)] = 1200
+    world.sent["d"], said = ago(6)
+    world.age(10)
+    before = world.phone_asked
+    assert said in " ".join(world.call(**args).get("notes", [])) and world.phone_asked > before
+
+
+def test_a_source_left_out_is_not_synced_but_its_age_is_said(world):
+    world.sent["d"], said = ago(6)
+    assert world.call("caduceus_capture", op="sync", source="eva01")["status"] == "succeeded"
+    world.ctx.config["sync_sources"] = ["oura"]
+    before = world.phone_asked
+    assert said in world.ask("steps")[1] and world.phone_asked == before
 
 
 @pytest.mark.parametrize("value", [None, "", "yesterday", 5, "2026-12-24T08:00:00"])

@@ -21,6 +21,7 @@ from .core.policy import Category, allowed
 LOG = logging.getLogger(__name__)
 WAIT_S = 10.0
 RETRY_S = 900.0         # after a try that failed, was refused or brought nothing for today
+_ONE_SYNC = timedelta(minutes=10)  # the phones of one app are read one after another
 _LONGEST_S = 1800.0     # how long a job follows a sync that outlives its call
 _HAE_LIVE_DAYS = 30     # Health Auto Export can't be asked whether it is still in use
 _MORNING = 5            # before this hour nobody expects today's data
@@ -39,7 +40,8 @@ class Source(NamedTuple):
     failed: datetime | None  # when a newer sync failed
     unread: bool            # the last sync could not read everything
     newest: str             # the newest day it has sent; for Oura the newest night
-    sent: datetime | None   # when the phone last sent anything, as of the last good sync; only EVA01 Connect says so
+    sent: datetime | None   # when the phone last sent anything, as of the last good sync; only EVA01 Connect says so.
+                            # Of several phones the one quiet longest: any of them may hold the number asked for
 
 
 def _hours(ctx) -> float:
@@ -79,11 +81,11 @@ def sources_for(ctx, tool, args) -> tuple:
         return tuple(_SOURCES) if op == "brief" else ()
     if tool != "caduceus_trend" or (op == "oura" and not args.get("collection")):
         return ()
-    if op in _OURA_OPS:
-        names = ("oura",)
-    elif op == "check":
+    if op in ("check", "recovery"):  # recovery also reads the phone sources' heart readings
         names = tuple(_SOURCES)
-    elif op not in ("series", "compare"):
+    elif op in _OURA_OPS and not (op == "tags" and metric):
+        names = ("oura",)
+    elif op not in ("series", "compare", "tags"):
         names = ()
     elif metric in oura_metrics.NEW_METRICS or trends.METRICS.get(metric, ("",))[0].startswith("oura:"):
         names = ("oura",)
@@ -91,6 +93,8 @@ def sources_for(ctx, tool, args) -> tuple:
         names = tuple(name for name in _SOURCES if name != "oura" or metric in _OURA_SHARED)
     else:
         names = ()
+    if op == "tags" and "oura" not in names:
+        names = ("oura", *names)
     return names if names and _recent(ctx, args) else ()
 
 
@@ -138,10 +142,12 @@ def _states(home, names) -> dict:
                 newest = samples.execute(
                     "SELECT max(day) FROM (SELECT CASE type WHEN ? THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') "
                     "ELSE local_day END AS day FROM sample WHERE provider=?) WHERE day<=?", (type_id("sleep_hours"), name, today))
-            # Each phone's last good sync; with several phones, the one that sent last.
+            # The phones of the last good sync; one that has been removed is no longer read and drops out.
             sent = vault.execute("SELECT json_extract(counts_json,'$.phone_last_sent') FROM import_run WHERE id IN (SELECT max(id) "
-                                 "FROM import_run WHERE parser=? AND status='succeeded' GROUP BY source_id)", (parser,))
-            sent = max((datetime.fromisoformat(row[0]) for row in sent if row[0]), default=None)
+                                 "FROM import_run WHERE parser=? AND status='succeeded' GROUP BY source_id) AND started_at>=?",
+                                 (parser, (good - _ONE_SYNC).isoformat()))
+            sent = [datetime.fromisoformat(row[0]) for row in sent if row[0]]
+            sent = min((at for at in sent if at <= datetime.now(UTC)), default=None)
             found[name] = Source(good, failed, any(counts.get(key) for key in _UNREAD), newest.fetchone()[0] or "", sent)
     return found
 
@@ -229,7 +235,7 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
     if not hours or not allowed(ops.policy_for(ctx), Category.WELLNESS):
         return []
     chosen, metric = ops._sync_sources(ctx), str(args.get("metric") or "")
-    names = [name for name in sources_for(ctx, tool, args) if "auto" in chosen or name in chosen]
+    names = sources_for(ctx, tool, args)
     if not names:
         return []
     home, nights = str(paths.data_dir()), args.get("op") in _NIGHT_OPS or "sleep" in metric or metric.startswith("night_")
@@ -241,11 +247,14 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
         return {name: source for name, source in _states(home, names).items() if _in_use(ctx, name, source.good)}
 
     def due(name, source):
+        if "auto" not in chosen and name not in chosen:  # not synced, but its stored data still answers
+            return False
         age = datetime.now(UTC) - source.good
         if (name == "oura" and reconnect) or _just(source.failed) or _unanswered(home, name, session_id, source):
             return False
         return age >= timedelta(hours=hours) or (
-            not _just(source.good) and (_quiet(source, hours) or (nights or name != "oura") and _waiting_for_today(source)))
+            not _just(source.good) and (_quiet(source, hours) or (name == "eva01" and source.sent is None)
+                                        or (nights or name != "oura") and _waiting_for_today(source)))
 
     def pending(name):
         return jobs.is_active(keys[name]) or (name == "oura" and extension and jobs.is_active("oura-ext"))

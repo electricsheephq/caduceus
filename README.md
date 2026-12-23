@@ -137,12 +137,13 @@ from the main conversation, never a schedule); exported files arrive with `caduc
 **Sync when I ask** (off by default): set `refresh_after_hours`, for example to 3. A question about recent days (sleep,
 steps, heart rate and other trends, the daily check, the brief) then first syncs each source whose last good sync is older than that.
 - **What it reads:** Oura, Conduit, Health Auto Export and, in the main conversation, EVA01 Connect, once you have
-  synced them yourself. If `sync_sources` doesn't contain `auto`, only the sources it lists. Listed phone apps are not included.
+  synced them yourself. If `sync_sources` doesn't contain `auto`, only the sources it lists are synced; for the others
+  the answer still says how old the data is. Listed phone apps are not included.
 - **How long you wait:** at most about 10 seconds. After that the answer comes from the stored data, says per source how
   old it is, and the sync finishes in the background.
 - **When there is nothing new:** the answer tells a failed sync apart from a source that has nothing for today yet, for
   example because the phone hasn't sent it. Either way, a question about 15 minutes later tries again.
-- **When the phone went quiet:** a sync can work and still bring old data. If EVA01 Connect's phone last sent health data
+- **When the phone went quiet:** a sync can work and still bring old data. If a phone on EVA01 Connect last sent health data
   longer ago than your setting, the answer says when that was. The other sources don't give Caduceus a time it can use.
 - **Never** for DNA, labs, records or a time long past, and never on a timer of its own. A schedule you created counts
   as asking: the daily check then syncs first too.

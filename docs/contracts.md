@@ -799,9 +799,10 @@ their existing queries. Fixed sensitive markers and pack-gene policy checks stil
   error in it is logged and never costs the answer.
 - **When:** `caduceus_trend` with `series`, `compare`, `check` and the Oura ops, if the range reaches yesterday or later,
   and `caduceus_capture op=brief`. Never for hidden wellness data, labs, DNA, records or search.
-- **Which sources:** `oura`, `conduit`, `eva01`, `hae` with an earlier good sync that are still in use, limited to
-  `sync_sources` unless it contains `auto`. Oura is read only for its own metrics and ops, steps, active energy, sleep
-  hours, `check` and the brief. A compare with a drug goes by the drug's recorded start.
+- **Which sources:** `oura`, `conduit`, `eva01`, `hae` with an earlier good sync that are still in use. `sync_sources`
+  without `auto` limits what is synced, not what is noted. Oura is read only for its own metrics and ops, steps, active
+  energy, sleep hours, `check` and the brief; `recovery`, and `tags` with a phone metric, read the phone sources too.
+  A compare with a drug goes by the drug's recorded start.
 - **Due:** the source's last good sync is older than the setting, or older than 15 minutes while it has nothing for
   today (for Oura: no night, and only for questions about nights). A source that failed waits 15 minutes.
 - **No failed run without a real try:** EVA01 and Conduit are asked for their overview first. A refusal (`subagent`,
@@ -810,8 +811,8 @@ their existing queries. Fixed sensitive markers and pack-gene policy checks stil
   the order above, each waiting at most 10 seconds for the earlier ones. Questions share a running job and wait at most 10 seconds. A job lasts as long as the sync it started or found
   running. Questions answered by Oura's second pass also wait for `oura-ext` within the same 10 seconds.
 - **The phone's own time:** a phone app sync stores the device's `last_sync` as `phone_last_sent` in the run's counts, if
-  it is a timestamp with an offset. For `eva01`, `fresh.py` takes it from each phone's last good sync (the latest of
-  several phones). Older than the setting: every note about the source carries the time, also after a good sync, and the
+  it is a timestamp with an offset. For `eva01`, `fresh.py` takes it from each phone's last good sync (the oldest of
+  the phones that sync read; a time ahead of the clock is ignored). Older than the setting: every note about the source carries the time, also after a good sync, and the
   source is asked again after 15 minutes. Conduit gives a phrase instead of a timestamp; Oura and HAE give nothing.
 - **Notes** come from `import_run`: "failed" only if a sync newer than the last good one failed, "still running" only
   while the job runs. A try that left no run (a refusal, nothing shared, an error before the sync began) is remembered

@@ -25,7 +25,7 @@ could leave out last night because nobody had synced, without a warning.
 - A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
 - For Oura, Conduit and Health Auto Export only the newest day is checked: if part of today is there, or Oura counts a nap
   as sleep but the night is missing, the answer can't tell that more is on its way.
-- With several phones on EVA01 Connect, the time in the note is that of the phone that sent last.
+- With several phones on EVA01 Connect, the note gives the time of the one that has been quiet longest, not its name.
 - If one of two phones on the same app fails, the note names that phone, and it is asked again with the next sync.
 - Tested with invented data. How long a real first sync of the morning takes depends on Oura and your connection.
 
