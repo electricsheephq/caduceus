@@ -73,7 +73,7 @@ def session_plan(ctx, args):
         withheld += discovery["withheld"]
         clinical = []
         for series in sorted(discovery["clinical_series"], key=lambda s: s["last"] or "", reverse=True):
-            values = ops.lab_series(vault, series["query"], policy, include_other_units=True)
+            values = ops.lab_series(vault, series["query"], policy, include_other_units=True, by_word=False)
             # Unplotted points include other numeric units on this path, plus text results.
             points = values.get("points", []) + values.get("unplotted_points", [])
             if points:
