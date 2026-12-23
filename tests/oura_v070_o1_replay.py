@@ -398,7 +398,10 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                 }
         state["files"] = {"before_reads": initial_files, "after_settings": status_files, "after_status": command_files,
                           "after_finishing": sorted(p.name for p in root.iterdir())}
-        return state, outputs
+        # The rollup version may move; a stored mark or an answer's version other than the tree's own still differs.
+        if state["samples"]["user_version"] == trends.ROLLUP_MARK:
+            state["samples"]["user_version"] = "current"
+        return state, _comparable(outputs, trends.CALC_VERSION)
 
     sequence = seeded_sequence(seed, offsets)
     reads = [{"records": sequence["initial"]}]
@@ -426,6 +429,14 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                        "requests": [request for request in requests if request[0] in oura.COLLECTIONS],
                        "provider_calls": auth.provider_calls[:], "snapshot": snapshot(), "index": index})
     return frames
+
+
+def _comparable(value, version):
+    if isinstance(value, dict):
+        # source_policy and notes are text about the answer, not the answer: every number, day and unit is compared.
+        return {key: "current" if key == "calc_version" and item == version else _comparable(item, version)
+                for key, item in value.items() if key not in ("source_policy", "notes")}
+    return [_comparable(item, version) for item in value] if isinstance(value, list) else value
 
 
 def differences(left, right, path=()):
