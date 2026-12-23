@@ -45,7 +45,7 @@ h2{font-size:20px;margin:32px 0 8px}h3{font-size:16px;margin:16px 0 6px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
 .chart{background:#fff;border-radius:8px;padding:6px;overflow-x:auto}.chart svg{width:100%;height:auto;min-width:480px}
 table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:6px 8px;
-border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}
+border-bottom:1px solid var(--line);vertical-align:top}.meds td:nth-last-child(2){white-space:nowrap}th{color:var(--muted);font-weight:600}
 .badge{display:inline-block;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600}
 .flag{color:var(--flag);background:var(--flagbg)}.no_flag{color:var(--ok);background:var(--okbg)}
 .not_assessed{color:var(--na);background:var(--nabg)}.warn{border-left:4px solid var(--accent)}
@@ -79,7 +79,8 @@ def _value(value) -> str:
         return _e(value)
     if not math.isfinite(number):
         return "–"
-    return f"{Decimal(repr(number)):,f}".removesuffix(".0")
+    text = f"{Decimal(f'{number:.12g}'):,f}"  # 7.999999999999999 is a computer's 8
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _medications(vault) -> list[dict]:
@@ -114,11 +115,18 @@ def _current(meds) -> list[str]:
     return [drug for drug, m in last.items() if m["event"] != "stop" and not _not_current(m)]
 
 
-def _markers(meds):
-    from .ops import short_drug
+def _markers(vault, meds):
+    """One mark in a chart for each course of a medicine: another strength is no new start, a combination is."""
+    from .ops import canonical_drug, course_starts, short_drug
 
-    return [{"day": m["occurred_on"][:10], "label": f"{short_drug(m['drug'])} {_EVENT.get(m['event'], m['event'])}"}
-            for m in meds if m.get("occurred_on")]
+    medicines = {}
+    for event in (e for m in meds for e in (m, *m["renewed"])):
+        name = event["drug"].casefold()
+        medicines.setdefault(name if " / " in name else canonical_drug(name) or _medicine(name), []).append(event)
+    label = lambda drug: " / ".join(short_drug(part) for part in drug.split(" / "))
+    marks = [{"day": course["date"][:10], "label": f"{label(events[0]['drug'])} {_EVENT['start']}"}
+             for events in medicines.values() for course in course_starts(vault, events) if _is_day(course["date"])]
+    return sorted(marks, key=lambda mark: mark["day"])
 
 
 def _try(fn, *args, **kwargs):
@@ -152,7 +160,7 @@ def _meds_section(meds, hidden) -> tuple[str, int]:
         return "<tr>" + "".join(f"<td>{_e(c)}</td>" for c in cells) + "</tr>"
 
     heads = ["Drug"] + (["Brand"] if brand else []) + ["Event"] + (["Dose"] if dose else []) + ["Date", "Source"]
-    return ("<h2>Medications</h2><div class='panel'><table><tr>" + "".join(f"<th>{h}</th>" for h in heads) +
+    return ("<h2>Medications</h2><div class='panel'><table class='meds'><tr>" + "".join(f"<th>{h}</th>" for h in heads) +
             "</tr>" + "".join(row(m) for m in meds) + "</table></div>"), hidden
 
 
@@ -323,7 +331,7 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
     starts = [m for m in meds if m["event"] == "start" and _is_day(m["occurred_on"])]
     latest = _pivot_start(starts)
     begun = latest and _course_day(vault, meds, latest)
-    markers = _markers(starts)
+    markers = _markers(vault, meds)
     daily = {metric: trends_mod._points(samples, metric, start, today) for metric, _label in TREND_METRICS}
     for metric, label in TREND_METRICS:
         series, _err = _try(_lane(trends_mod.trend), samples, metric, start=start, end=today, bucket="week")

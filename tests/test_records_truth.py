@@ -53,7 +53,8 @@ def chart(fake_ctx, tmp_path):
 # 1. As recorded
 
 @pytest.mark.parametrize(("value", "printed"), [
-    (0.004, "0.004"), (0.068, "0.068"), (2.345, "2.345"), (0.00001, "0.00001"), (168.0, "168"), (12345.5, "12,345.5"), (0, "0")])
+    (0.004, "0.004"), (0.068, "0.068"), (2.345, "2.345"), (0.00001, "0.00001"), (168.0, "168"), (12345.5, "12,345.5"), (0, "0"),
+    (7.999999999999999, "8"), (100, "100"), (1200, "1,200")])
 def test_the_brief_prints_a_result_and_its_range_as_recorded(chart, value, printed):
     chart(lab(value, TSH, unit="mIU/L", name="TSH", referenceRange=[{"low": {"value": 0.004}, "high": {"value": 4.125}}]))
     assert f"2025-01-02 {printed} mIU/L 0.004 to 4.125" in chart.page(specialty="endocrinology")
@@ -346,6 +347,20 @@ def test_the_comparison_in_the_brief_starts_with_that_medicine(chart, names, fir
     weigh(chart, *map(ago, range(1, 230)))
     chart(order("m1", ago(200), name=names[0]), order("m2", ago(100), name=names[1]))
     assert f" started ({ago((200, 100)[first])})" in chart.page()
+
+
+def test_the_chart_marks_each_course_once_and_its_labels_never_overlap(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(200), "completed", "Ozempic 0.25 mg/dose pen"), order("m2", ago(170)), order("m3", ago(160), name="Warfarin 5 mg"),
+          order("m4", ago(150), name="Metformin 500 mg"), order("m5", ago(140), name="Metformin 500 mg / sitagliptin 50 mg"))
+    chart_of_weight = chart.page(raw=True).partition("<title>Weight")[2].partition("</svg>")[0]
+    assert chart_of_weight.count("stroke-dasharray") == 4  # the second Ozempic strength is no new start
+    labels = [(float(x), int(y), text) for x, y, text in re.findall(r'<text x="([\d.]+)" y="(222|236)"[^>]*>([^<]*)</text>', chart_of_weight)]
+    assert [text for *_, text in labels][:2] == ["Ozempic start", "Warfarin start"]
+    chart(order("m6", ago(60), name="Metformin 500 mg / sitagliptin 50 mg"), order("m7", ago(50), name="Hydrochlorothiazide 12.5 mg / lisinopril 10 mg"))
+    assert "Hydrochlorothiazide / Lisinopril start" in chart.page(raw=True)
+    for x, y, text in labels:
+        assert not any(y == row and x < at < x + 7 * len(text) for at, row, _ in labels)
 
 
 def test_a_prescription_written_the_day_the_last_one_ended_continues_the_course(chart):
