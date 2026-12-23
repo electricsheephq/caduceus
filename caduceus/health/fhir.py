@@ -1518,10 +1518,13 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
-    # An uncoded "Glucose" from urine is not the glucose in blood; alone, it answers and says so.
-    apart, only = sum(p["_apart"] for p in points), all(p["_apart"] for p in points)
-    apart, not_blood = (0, bool(points)) if only else (apart, False)
-    points = [p for p in points if not (p.pop("_apart") and apart)]
+    # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
+    # so. Any other code names its own specimen, so results that share it stay together.
+    other, blood_codes = [p.pop("_apart") for p in points], {code for codes in ALIASES.values() for code in codes}
+    leave = [away and (not p["code"] or p["code"] in blood_codes) and not all(other) for away, p in zip(other, points)]
+    apart, points = sum(leave), [p for p, out in zip(points, leave) if not out]
+    specimen_note = ("" if apart == sum(other) else "These results are not from blood, but from another specimen such as urine." if all(other)
+                     else "At least one of these results is from another specimen, such as urine.")
     for point in points:
         scale, offset = None, 0
         quantity = point.pop("_quantity")
@@ -1582,5 +1585,5 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             "coverage": covered, "calc_version": "trend/1",
             **({"other_specimen": {"count": apart, "note": "Results from another specimen, such as urine, are left out."}}
                if apart else {}),
-            **({"specimen_note": "These results are not from blood, but from another specimen such as urine."} if not_blood else {}),
+            **({"specimen_note": specimen_note} if specimen_note else {}),
             **({"withheld": withheld} if filtered else {})}

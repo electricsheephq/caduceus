@@ -1164,11 +1164,16 @@ def _lab_word(word: str) -> str:
     return word[:-1] if plural else word
 
 
+def _lab_sides(name: str) -> list[set]:
+    """The words on each side of a "/": LDL/HDL is not HDL/LDL."""
+    return [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in name.split("/")]
+
+
 def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
     """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
     Rank 0 is the same test: the typed words, apart from filler on either side ("total creatinine" and "Creatinine
-    [Mass/volume] in Serum"). A name with "/" or "%" is a ratio or a share, so it is the same only if both have the sign.
+    [Mass/volume] in Serum"). A name with "/" or "%" is a ratio or a share, so it is the same only if both have the sign, "/" with the same sides.
     Rank 1 has words that start with the typed ones ("platelet" in "Platelets", but also "PT" in "PTH"), rank 2 parts of
     words ("LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
@@ -1197,7 +1202,8 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
         bare = _LAB_SPECIMENS.sub(" ", _LAB_PROPERTY.sub(" ", name))
         plain = {_lab_word(word) for word in re.findall(r"\w+", bare)} - _LAB_FILLER
         same = name == asked or (plain <= _A1C_WORDS if a1c else
-                                 plain == set(words) and set("/%") & set(bare) == set("/%") & set(_LAB_SPECIMENS.sub(" ", asked))
+                                 plain == set(words) and ("%" in bare) == ("%" in asked)
+                                 and _lab_sides(bare) == _lab_sides(_LAB_SPECIMENS.sub(" ", asked))
                                  and not (row["unit"] == "%" and "count" in asked.split()))
         rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
