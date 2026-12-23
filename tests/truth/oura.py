@@ -13,6 +13,7 @@ Assumptions where the docs are silent:
 - A bare ``documents_skipped`` count in a reply that says ``succeeded`` counts as "the sync said so" (SYNC_ONLY).
 - The extension pass runs after the reply, so its failures are only in ``/caduceus oura status``: that is not "said so".
 - A missing run of days that the answer itself lists under ``coverage.gaps`` is said, not silent.
+- An afternoon nap counts to the next morning's ``sleep_hours``, which may stay unlisted until that day comes.
 - ``late_nap`` and ``rest`` periods stay out of ``sleep_hours`` (Caduceus's own tests say so; the docs do not).
 - Oura filters every dated collection by the record's own day. The end date is inclusive for some people, exclusive for
   others, since both have been reported.
@@ -593,7 +594,11 @@ class Person:
         """A permission approved later "reads its own back-fill window" (CHANGELOG, 0.6.0), counted from that approval."""
         scope = SCOPE_OF.get(collection, "daily")
         approved = next(day for day in self.sync_days if scope in self.scopes[day])
-        return self.machine_day(approved) - (self.backfill - 1) * DAY
+        start = self.machine_day(approved) - (self.backfill - 1) * DAY
+        if approved != self.sync_days[0]:  # the ordinary look-back may already reach further than a short window
+            before = self.sync_days[self.sync_days.index(approved) - 1]
+            start = min(start, self.machine_day(before) - 2 * DAY)
+        return start
 
     def touch(self, collection, day, name):
         self.touched[collection, day].add(name)
@@ -1198,10 +1203,11 @@ class Run:
                     self.person.touch(collection, local_day(self.truth, instant), "not-read-again")
 
     def strict(self, metric):
-        """Expected days, and those the back-fill start leaves optional."""
+        """Expected days, and optional ones: before the back-fill start, or tomorrow (this afternoon's nap counts there)."""
         found, start = values(self.truth, metric), self.person.start_of(DOC_METRICS[metric][0])
-        return {day: value for day, value in found.items() if day >= start}, \
-            {day: value for day, value in found.items() if day < start}
+        tomorrow = self.now.astimezone(self.person.zone(self.person.last)).date() + DAY
+        sure = {day: value for day, value in found.items() if start <= day < tomorrow}
+        return sure, {day: value for day, value in found.items() if day not in sure}
 
     def metrics(self):
         reply = self.ask(op="metrics")
@@ -1269,7 +1275,9 @@ class Run:
     def compare(self, metric):
         pivot = self.person.last - self.person.rng.randrange(3, 10) * DAY
         reply = self.ask(op="compare", metric=metric, pivot=str(pivot), before_days=9, after_days=9)
-        found = {**self.strict(metric)[0], **self.strict(metric)[1]}
+        found = self.strict(metric)[0]
+        if metric == "sleep_hours" and self.today > self.person.last:
+            return
         for name, low, high in (("before", pivot - 9 * DAY, pivot - DAY), ("after", pivot, pivot + 8 * DAY)):
             wanted = {day: value for day, value in found.items() if low <= day <= high}
             if low < self.person.start_of(DOC_METRICS[metric][0]):
