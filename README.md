@@ -257,6 +257,7 @@ each trend metric and day, the default order is Apple Health export, Conduit, EV
 Export, then Oura. Sleep hours prefer Oura first. An Apple Health export stops part-way through its last day. Where it
 ranks best on that day, steps, energy, protein and sleep take the largest total of any source. To change a metric's order, add a
 `source_preference` entry such as `steps:conduit,apple,hae,oura`.
+After a newer Apple Health export, each day and metric answers with that export; days it has nothing for keep the older one's.
 
 ## Tools
 

@@ -143,6 +143,8 @@ def trend_svg(points, *, unit, title, markers=()) -> str
   precedence; otherwise exactly one non-`export_cda.xml` XML must contain `<!DOCTYPE HealthData` or `<HealthData`
   in its first 4096 bytes. Localized names are supported; size limits and entity guards apply to both paths.
 - **Lone XML:** warns that clinical records require the export zip.
+- **Newer export:** per type and local day (sleep: night) only rows of the newest completely read export count, by its `ExportDate`, else its latest reading.
+  A shared row's `source_id` moves to the newest export; dates are `apple_export:<source_id>` in `oura_ext_state`. No row is deleted. Exports from before this rule share one date.
 - **Clinical records:** `clinical-records/*.json` inside the zip go through the same FHIR code into `observation`, `condition`, `medication_event`, `clinical_report` and `health_history`.
 
 **Clinical history recovery (`health/replay.py`, #31):**
