@@ -16,6 +16,8 @@ Assumptions where the docs are silent:
 * ``unit: "%"`` means 0-100, as in the phone contract.
 * ``op=check``: ``recent`` is the mean of the last three days when all are there (weight: at least two of them),
   ``baseline`` the mean of the earlier days of the 31-day window (weight: seven to nine days ago).
+* A daily total below zero is unusable, and a body fat under 1 % sent on the 0-100 scale is a fraction.
+Databases run without disk flushes and apply their schema once per file; nothing else about them is changed.
 Not checked: stored workouts (no public tool reads them back), Oura-only metrics, and the brief.
 """
 from __future__ import annotations
@@ -229,7 +231,8 @@ class Tool:
     def wire(self, name, cell):
         _, unit, total, *_ = WIRE[name]
         value = cell.value
-        if name == "body_fat_percentage" and cell.form != "fraction" and (self.path == "phone" or cell.form in ("percent", "dict")):
+        if name == "body_fat_percentage" and cell.form != "fraction" and (
+                self.path == "phone" or cell.form in ("percent", "dict")):
             value = round(value * 100, 4)
         field = "sum" if total and self.path != "conduit" else "avg"
         if cell.form == "text":
@@ -501,8 +504,8 @@ class Person:
     def add_fault(self):
         rng, tool, device, syncs = self.rng, self.tools[0], self.devices[0], self.syncs
         path = self.path
-        menu = ["late_upload", "correction", "impossible_total", "metric_gone", "sync_fails", "two_devices", "replaced", "moved_zone",
-                "refused_value", "cleared_night", "day_sleeper", "long_night"]
+        menu = ["late_upload", "correction", "impossible_total", "metric_gone", "sync_fails", "two_devices",
+                "replaced", "moved_zone", "refused_value", "cleared_night", "day_sleeper", "long_night"]
         menu += {"phone": ["null_delete", "day_delete", "truncated", "duplicate_day", "broken_value", "lower_backfill",
                            "fraction_sent"],
                  "eva01": ["wrong_night", "no_zone", "broken_value"],
@@ -805,7 +808,8 @@ class Run:
         unit = "h" if metric == "sleep_hours" else WIRE[BY_TREND[metric]][1]
         if answer.get("unit") != unit and not (metric == "body_fat" and answer.get("unit") in ("fraction", "ratio")):
             self.add("MISLABELLED", "wrong-unit", f"{metric}: {answer.get('unit')}", "common")
-        if metric == "body_fat" and answer.get("unit") == "%" and points and max(p["value"] for p in points.values()) < 1:
+        if metric == "body_fat" and answer.get("unit") == "%" and points and max(
+                p["value"] for p in points.values()) < 1:
             self.add("MISLABELLED", "body-fat-fraction-labelled-percent",
                      f"a true {next(iter(points.values()))['value'] * 100:.1f} % is returned as "
                      f"{next(iter(points.values()))['value']} with unit '%'", "common")
@@ -819,7 +823,8 @@ class Run:
         right = {"first_day": str(days[0]), "last_day": str(days[-1]), "days_with_data": len(days),
                  "days_in_range": (days[-1] - days[0]).days + 1, "gaps": gaps}
         if cover != right or answer.get("data_range") != {"first_day": str(days[0]), "last_day": str(days[-1])}:
-            self.add("MISLABELLED", "wrong-coverage", f"{metric}: {cover} {answer.get('data_range')} for {right}", "common")
+            self.add("MISLABELLED", "wrong-coverage", f"{metric}: {cover} {answer.get('data_range')} for {right}",
+                     "common")
 
     def summaries(self, daily):
         """Weeks, months, op=metrics, op=compare and op=check against the daily points the tool itself returned."""
@@ -938,7 +943,8 @@ def check(seed):
                 if person.lower_backfill and number == 2:
                     home.ctx.config["phone_backfill_days"] = person.lower_backfill
                 for kind in imports.get(number, ()):
-                    load(run, kind, now, not any(kind in imports.get(n, ()) for n in range(number + 1, len(person.syncs))))
+                    later = range(number + 1, len(person.syncs))
+                    load(run, kind, now, not any(kind in imports.get(n, ()) for n in later))
                 for tool in person.tools:
                     if tool is not person.tools[0] and tool.devices[0].first > now:
                         continue
