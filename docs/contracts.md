@@ -235,8 +235,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   source sets for this file-only selection. Does not set `sleep_clear_from`.
   Non-JSON members are skipped unopened. `_plan_part_days` decides before any write what a file's first and last day may
   replace: stored HAE rows of that type inside the span of its reading-by-reading entries (`run_state["part_days"]`). Days in
-  between, and finished days given as one total, are replaced whole. Stored data that goes later, or has the larger total
-  when either side is one total for the day (for an average: when its source also has the next day), is newer: it stays,
+  between, and days given as one total before the file's last day, are replaced whole. Stored data that goes later, or has the larger total
+  when either side is one total for the day (for an average: when its source also has the next day), counts as newer: it stays,
   the file's overlapping entries are left out (`run_state["stops"]`) and a warning names the type and days. The same goes
   for a stored night that is longer and ends later than the file's last summary. If two zip members give the
   same entry, the one whose data of that type goes later that day wins, then the later one in the zip.
@@ -254,7 +254,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   despite unreadable windows. A run with unreadable windows and no readable replies fails, appending last:
   "None of Health Auto Export's replies could be read, so nothing was imported. The next sync reads these days again."
   A succeeded run keeps its unreadable windows (all windows, when no reply held an entry) in `counts.gaps` as
-  `[kind, first, last, tries]`. The next sync asks for them besides its own range, without moving `since`; after
+  `[kind, first, last, tries]`. The next sync asks for them besides its own range, without moving `since` (sleep from one
+  day earlier: it replaces the nights dated in the window and only adds to the night after); after
   `GAP_TRIES` (3) more unreadable replies one warning names the days and they are dropped, or, if that
   kind gave no readable reply at all, kept unasked (tries = 3) until a sync can read it again. Syncs without entries use no try.
   Succeeded runs store `through=today`; failed runs never advance the successful-sync watermark.
