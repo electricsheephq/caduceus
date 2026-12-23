@@ -1794,7 +1794,11 @@ def _journal(ctx, args: dict) -> dict:
             and text_visible(policy, text)):
         return {"saved": True, "note": "Recorded. Your privacy settings hide this note; only the user can change "
                 "visibility with /caduceus."}
-    return {"saved": True, "date": when.isoformat(), "category": category.value}
+    reply = {"saved": True, "date": when.isoformat(), "category": category.value}
+    if _need("brief", "ALLERGY_WORD").search(text):
+        reply["note"] = ("This note mentions an allergy or intolerance. If it is the user's own, offer to record it with "
+                         "op=allergy too: notes are not read into the allergy list.")
+    return reply
 
 
 def _words(args: dict, key: str, limit: int) -> str | None:

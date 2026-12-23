@@ -383,6 +383,27 @@ def test_brief_with_nothing_recorded_says_so(vault, tmp_path, capture):
     check(_page(vault, tmp_path))
 
 
+def test_an_allergy_told_only_to_the_journal_is_pointed_out(capture, vault, tmp_path):
+    """The brief said that no allergy is recorded while a journal note told of one."""
+    said = capture(op="journal", text="I am ALLERGIC to penicillin, I get a rash", date="2026-03-10")
+    assert said["saved"] and "op=allergy" in said["note"]
+    assert "note" not in capture(op="journal", text="Slept well", date="2026-03-11")
+    page = _page(vault, tmp_path)
+    assert "mentions an allergy or intolerance on 2026-03-10. Notes" in page and "rash" not in page
+    capture(op="allergy", name="penicillin", confirm=True)  # the note may name a second one: it stays pointed out
+    assert "on 2026-03-10. Notes" in _page(vault, tmp_path)
+    for day in range(1, 6):
+        capture(op="journal", text="Lactose intolerance is worse", date=f"2026-04-0{day}")
+    assert "on 2026-04-03, 2026-04-04, 2026-04-05 and 3 earlier. Notes" in _page(vault, tmp_path)
+
+
+def test_a_hidden_note_about_an_allergy_is_not_pointed_out(capture, fake_ctx, vault, tmp_path):
+    fake_ctx.config["hidden_categories"] = ["reproductive"]
+    said = capture(op="journal", text="A latex allergy during the pregnancy", date="2026-03-10")
+    assert "privacy settings hide" in said["note"] and "op=allergy" not in said["note"]
+    assert "Your journal mentions" not in _page(vault, tmp_path, ops.policy_for(fake_ctx))
+
+
 def test_brief_sections_and_matching_medication(load, capture, vault, tmp_path):
     load(_allergy("a", category=["medication"], reaction=[{"manifestation": [_coded("Hives")]}]),
          _allergy("b", category=["medication"], reaction=[{"manifestation": [_coded("Hives")]}], recordedDate="2020-01-01"),
