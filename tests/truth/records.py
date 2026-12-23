@@ -86,6 +86,7 @@ RULES = {
     ("labs", "missing", "failed-import"): ("SYNC_ONLY", "one-old-style-interpretation-stops-the-file", "plausible"),
     ("labs", "wrong-date", "effective-instant"): ("SILENT_WRONG", "instant-ignored-issue-date-used", "ghost"),
     ("name", "other-test", None): ("SILENT_WRONG", "name-answers-with-another-test", "common"),
+    ("name", "missing", "value-integer"): ("SILENT_MISSING", "integer-value-dropped", "ghost"),
     ("name", "missing", None): ("SILENT_MISSING", "name-drops-second-code", "plausible"),
     ("brief", "other-test", None): ("SILENT_WRONG", "brief-prints-another-test-under-this-name", "common"),
     ("brief", "missing", "other-units"): ("SILENT_MISSING", "brief-drops-results-in-other-units", "plausible"),
@@ -95,6 +96,11 @@ RULES = {
     ("brief", "missing", "value-string"): ("SILENT_MISSING", "brief-drops-less-than-and-text-results", "common"),
     ("brief", "missing", "older"): ("SILENT_MISSING", "brief-table-keeps-last-12-without-saying", "common"),
 }
+
+
+def moment(text):
+    """The instant of a recorded time, however it is written."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat() if "T" in text else text
 
 
 class Copy:
@@ -659,7 +665,9 @@ class Checker:
             if status == "skipped":
                 continue
             sent = sum(r["resourceType"] not in ("Observation", "MedicationRequest") for r in resources)
-            if counts.get("ignored", 0) != sent:
+            taken = counts.get("ignored", 0) + sum(n for key, n in counts.items() if key.startswith("skipped:")
+                                                   and key.split(":")[1] not in ("Observation", "MedicationRequest"))
+            if taken != sent:
                 self.add("SILENT_MISSING", "ignored-records-not-counted", [counts, sent])
             void = sum(r["resourceType"] == "Observation" and r["status"] in ("cancelled", "entered-in-error") for r in resources)
             if counts.get("skipped:Observation:status", 0) != void:
@@ -672,7 +680,7 @@ class Checker:
         out = {}
         for code in codes:
             answer = home.trend(op="labs", lab=code)
-            out[code] = (answer.get("unit"), sorted((p["date"], p["value"] or 0, p["value_text"] or "") for p in answer["points"]))
+            out[code] = (answer.get("unit"), sorted((moment(p["date"]), p["value"] or 0, p["value_text"] or "") for p in answer["points"]))
         return out
 
     def other_order(self):
@@ -734,7 +742,9 @@ class Checker:
             if not copy.true and self.failed:
                 continue  # the file that replaces it did not import, and the reply said so
             if not copy.true:
-                self.report("labs", "wrong", copy.tag, f"replaced or withdrawn result still shown: {point['date']} "
+                back = copy.tag == "retracted" and self.person.has("retracted-then-old-copy")  # the files' order brings both back
+                self.report("labs", "wrong", "retracted-then-old-copy" if back else copy.tag,
+                            f"replaced or withdrawn result still shown: {point['date']} "
                             f"{point['value']} {point['unit']} status {point.get('status')}; truth "
                             f"{'withdrawn' if copy.draw.gone else copy.draw.value}")
                 continue
@@ -746,6 +756,8 @@ class Checker:
             if copy.tag == "effective-instant":
                 self.report("labs", "wrong-date", copy.tag, [point["date"], copy.extra])
             self.range_of(point, copy)
+        # Tests named without a value: the answer says that they are on file.
+        named = {t[key].lower() for t in (answer.get("matches") or []) + (answer.get("other_tests") or []) for key in ("name", "query")}
         others = dict(answer.get("other_units") or {})
         for point in unplotted:  # these are listed one by one as well
             if point.get("unit") != answer.get("unit"):
@@ -754,6 +766,8 @@ class Checker:
             return shown
         for copy in copies:
             if not copy.true or copy.draw in seen or copy.draw.gone or (wanted and copy.draw.lab != wanted):
+                continue
+            if named & {(copy.name or "").lower(), str(copy.code).lower(), f"{copy.system}|{copy.code}".lower()}:
                 continue
             seen[copy.draw] = "missing"
             label = copy.unit or "unknown"
@@ -787,7 +801,7 @@ class Checker:
         if copy.tag == "range-other-unit" and got.get("low") is not None:
             self.add("SILENT_WRONG", "range-in-other-unit-shown-as-comparable", [point, ranges])
         elif copy.tag == "two-ranges":
-            if "male" not in json.dumps(point):
+            if "male" not in json.dumps(point) and not (point.get("reference_range_by_group") and not any(got.values())):
                 self.add("MISLABELLED", "range-for-one-sex-shown-without-saying-which",
                          f"record: {ranges}; answer: {got} and {point.get('reference_ranges')}", "plausible")
         elif copy.tag != "same-draw-two-hospitals" and copy.tag != "range-other-unit":
@@ -933,6 +947,8 @@ class Checker:
                 self.add("SYNC_ONLY", "medicine-named-by-reference-skipped", answer["error"], "common")
             elif person.med_tag != "medication-month-only" and not self.failed:
                 self.add("CRASH", "drug-start-not-found", answer)
+        elif answer["pivot"] != truth.isoformat() and truth.isoformat() in [s["date"] for s in answer.get("other_starts") or []]:
+            pass  # the answer names the other start
         elif answer["pivot"] != truth.isoformat():
             detail = f"pivot {answer['pivot']}, the course began {truth}; the answer does not say other starts exist"
             if person.med_tag == "refills":
@@ -959,7 +975,7 @@ class Checker:
             page = stream.read()
         panels = {}
         labs = page.partition("<h2>Lab results from your records</h2>")[2].partition("<h2>")[0]
-        for block in re.findall(r"<div class='panel'><h3>(.*?)</h3>(.*?</table>)(.*?)</div>", labs, re.S):
+        for block in (re.fullmatch(r"<h3>(.*?)</h3>(.*?</table>|)(.*)", part, re.S).groups() for part in labs.split("<div class='panel'>")[1:]):
             rows = [[html.unescape(cell) for cell in re.findall(r"<td>(.*?)</td>", row, re.S)]
                     for row in re.findall(r"<tr>(<td>.*?)</tr>", block[1], re.S)]
             note = re.sub(r"<[^>]+>", " ", re.sub(r"<(svg|table).*?</\1>", " ", block[1] + block[2], flags=re.S))
@@ -985,10 +1001,14 @@ class Checker:
         for day, value, *_ in rows:
             text, _, unit = value.partition(" ")
             if not text:
-                blank = next((c for c in copies if c.when[:10] == day and c.num is not None and c.tag == "value-integer"), None)
+                blank = next((c for c in copies if c.when[:10] == day[:10] and c.num is not None and c.tag == "value-integer"), None)
                 self.report("labs" if blank else "brief", "missing" if blank else "blank", blank.tag if blank else None,
                             f"brief prints {label} {day} with an empty result")
                 continue
+            def written(copy):  # a time in UTC is printed as it is
+                utc = re.fullmatch(r"(.{10})T(\d\d:\d\d).*(?:Z|[+-]00:00)", copy.when)
+                return f"{utc[1]} {utc[2]} UTC" if utc else copy.when[:10]
+
             sign, number = (text[0], text[1:]) if text[:1] in ("<", ">") else ("", text)
             try:
                 number = float(number.replace(",", ""))
@@ -996,7 +1016,7 @@ class Checker:
                 number = None
 
             def fits(copy, *, exact):
-                if copy.when[:10] != day or (copy.text in ("<", ">")) != bool(sign):
+                if written(copy) != day or (copy.text in ("<", ">")) != bool(sign):
                     return False
                 want = copy.num if (unit or None) == copy.unit or not unit else canon(copy.draw.lab, copy.num, copy.unit)
                 got = number if (unit or None) == copy.unit or not unit else canon(copy.draw.lab, number, unit)
@@ -1032,9 +1052,14 @@ class Checker:
             if len(day) == 10 and day != copy.draw.day.isoformat() and copy.tag != "effective-instant":
                 self.add("SILENT_WRONG", "brief-prints-utc-day",
                          f"{copy.name} drawn {copy.draw.moment.isoformat()}, sent {copy.when}, brief prints {day}", "common")
-        if re.search(r"not shown|left out|omitted|older|other unit", notes, re.I) or self.failed:
+        if self.failed:
             return
-        missing = [c for c in copies if c.true and (code is None or c.code == code) and not c.draw.gone and c.draw not in shown and c.num is not None]
+        told = sum(int(n) for note in re.findall(r"Results not shown: (.*?)\.(?:\s|$)", notes) for n in re.findall(r"(?:^|; )(\d+) ", note))
+        named = " ".join(re.findall(r"Also on file, not shown here: (.*)", notes)).lower()
+        missing = [c for c in copies if c.true and (code is None or c.code == code) and not c.draw.gone and c.draw not in shown
+                   and c.num is not None and c.name.lower() not in named]
+        if len({c.draw for c in missing}) <= told:
+            return  # as many as the brief says it leaves out
         done = set()
         for copy in missing:
             if copy.draw in done:
@@ -1056,7 +1081,7 @@ class Checker:
 
     def brief_trend(self, page):
         person = self.person
-        block = re.search(r"<h3>Weight</h3>(.*?)</div>\s*(?:<div class='panel'>|<h2>|<footer>)", page, re.S)
+        block = re.search(r"<h3>Weight</h3>(.*?)</p></div>", page, re.S)
         if self.failed and person.apple:
             return
         start = TODAY - timedelta(days=365)
