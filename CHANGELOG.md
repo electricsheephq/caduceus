@@ -61,7 +61,9 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
 - Lab names have no list of synonyms: "TSH" doesn't find "Thyrotropin", but the answer says how to list the names on
   file.
 - The allergy and medication match is by name only, not by drug family.
-- The notes use this computer's time zone, so someone far west of it isn't told in the evening that the day isn't over.
+- The notes and the Oura sync go by this computer's date. Someone far west of it isn't told in the evening that the day
+  isn't over. Someone far east of it gets last night's Oura sleep only from a sync after the date has changed here; the
+  sync says so. Until then, heart rate from that new day can count for the day before.
 
 **Upgrading:** daily summaries are rebuilt once, the first time you ask for a trend or a brief. Stored readings don't
 change. If you have imported two Apple Health exports, the days they share are corrected by your next export. Going back
