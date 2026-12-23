@@ -1434,6 +1434,9 @@ def _reference_ranges(document):
     return result
 
 
+_NOT_BLOOD = re.compile(r"urin|stool|fa?eca?l|csf|spinal|saliva|semen|sweat|fluid", re.I)
+
+
 def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
                        policy=None) -> dict:
     """Return one compatible unit per series, with explicit conversions/exclusions.
@@ -1470,6 +1473,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
+               "_apart": not r["code"] and bool(_NOT_BLOOD.search(json.dumps(document.get("specimen") or ""))),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):
@@ -1482,6 +1486,9 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
+    # An uncoded "Glucose" from urine is not the glucose in blood; alone, it answers.
+    apart = sum(p["_apart"] for p in points) if not all(p["_apart"] for p in points) else 0
+    points = [p for p in points if not (p.pop("_apart") and apart)]
     for point in points:
         scale, offset = None, 0
         quantity = point.pop("_quantity")
@@ -1538,4 +1545,6 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     return {"name": name, "points": points, "unplotted_points": unplotted, "unit": unit, "other_units": other_units,
             "source_policy": "individual clinical observations; most common unit after known conversions",
             "coverage": covered, "calc_version": "trend/1",
+            **({"other_specimen": {"count": apart, "note": "Results from another specimen, such as urine, are left out."}}
+               if apart else {}),
             **({"withheld": withheld} if filtered else {})}

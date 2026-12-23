@@ -393,7 +393,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         units = Counter(series.get("other_units") or {})
         units.subtract(p.get("unit") or "unknown" for p in (*points, *blank) if p.get("unit") != series.get("unit"))
         left = {"older": len(points) - 12, **{f"in {u}" if u != "unknown" else "with no unit": n for u, n in units.items()},
-                "with no readable value": len(blank)}
+                "with no readable value": len(blank), "from another specimen": series.get("other_specimen", {}).get("count", 0)}
         converted = Counter(f"from {p['converted_from']}" for p in points[-12:] if p.get("converted_from"))
         for lead, parts in (("converted", converted), ("not shown", left)):
             text = "; ".join(f"{n} {what}" for what, n in parts.items() if n > 0)
