@@ -484,7 +484,9 @@ def _run_windows(path, client, today, scopes, backfill, result):
             with read_samples(path) as db:
                 _guard_account(db, observed)
                 prior = _state(db, name)
-            first = max(floor, min(date.fromisoformat(prior or initial), today - 6 * DAY))
+            # These are asked for by the day they began, and their end can come weeks later.
+            again = 61 if collection in ("rest_mode_period", "enhanced_tag") else 6
+            first = max(floor, min(date.fromisoformat(prior or initial), today - again * DAY))
         # After a longer gap, the ring can have uploaded readings from before the frontier. Only the request starts
         # earlier, so failed passes do not move the frontier back.
         resumed = prior if collection == "heartrate" else None
