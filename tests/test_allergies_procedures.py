@@ -641,6 +641,15 @@ def test_replay_respects_later_retraction_and_existing_rows(vault, load, monkeyp
     assert [tuple(r) for r in vault.execute("SELECT * FROM health_history")] == before and len(before) == 1
 
 
+def test_a_record_split_from_a_merged_row_keeps_its_topics(load, find, fake_ctx, vault):
+    load(_procedure("a", reasonCode=[_coded("Pregnancy")]))
+    load(_procedure("b"))
+    load(_procedure("a", performedDateTime="2019"))  # corrected, and the reason is gone
+    assert len(_entries(vault, "procedure")) == 2
+    fake_ctx.config["hidden_categories"] = ["reproductive"]
+    assert find(kinds=["procedure"])["withheld"] == 2
+
+
 def test_replay_keeps_the_topics_of_a_record_already_stored(vault, load, find, fake_ctx, monkeypatch, old_version):
     with monkeypatch.context() as patch:
         old_version(patch)

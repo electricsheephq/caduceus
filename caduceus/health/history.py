@@ -294,10 +294,11 @@ def _same(row, entry):
             or fhir._normalized_name(row["name"]) == fhir._normalized_name(entry["name"]))
 
 
-def _withdraw(vault, kind, identity, entry, *, unique, keep=None):
+def _withdraw(vault, kind, identity, entry, *, unique, keep=None, shared=None):
     """Take one resource's assertion off the stored rows; a row nothing else asserts is deleted and returned.
 
-    A bare id can repeat across providers, so it must also match by code or name when the resource gives one."""
+    A bare id can repeat across providers, so it must also match by code or name when the resource gives one.
+    Rows that stay for another resource are added to *shared*."""
     removed = []
     if identity is None:
         return removed
@@ -309,6 +310,8 @@ def _withdraw(vault, kind, identity, entry, *, unique, keep=None):
         document = json.loads(row["raw_json"])
         others = fhir._resource_ids(document) - {identity}
         if others:
+            if shared is not None:
+                shared.append(row)
             document["_caduceus"]["resource_ids"] = sorted(others)
             vault.execute("UPDATE health_history SET raw_json=? WHERE id=?",
                           (json.dumps(document, sort_keys=True, separators=(",", ":")), row["id"]))
@@ -340,10 +343,11 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
     key = fhir._key([entry[k] for k in ("kind", "code_system", "code", "occurred", "recorded", "details")]
                     + [fhir._normalized_name(entry["name"])])
     category = _category(entry, _concepts(resource))
-    replaced = _withdraw(vault, kind, identity, entry, unique=unique, keep=key)
+    shared = []
+    replaced = _withdraw(vault, kind, identity, entry, unique=unique, keep=key, shared=shared)
     if category not in SENSITIVE:  # an earlier copy filed as sensitive stays so
         category = Category(next((r["category"] for r in replaced if r["category"] in SENSITIVE), category))
-    topics = {topic for old in replaced for topic in _topics(entry_of(old), json.loads(old["raw_json"]))}
+    topics = {topic for old in (*replaced, *shared) for topic in _topics(entry_of(old), json.loads(old["raw_json"]))}
     row = vault.execute("SELECT * FROM health_history WHERE dedupe_key=?", (key,)).fetchone()
     if row is not None:
         document = json.loads(row["raw_json"])
