@@ -389,18 +389,30 @@ def test_an_allergy_told_only_to_the_journal_is_pointed_out(capture, vault, tmp_
     assert said["saved"] and "op=allergy" in said["note"]
     assert "note" not in capture(op="journal", text="Slept well", date="2026-03-11")
     page = _page(vault, tmp_path)
-    assert "mentions an allergy or intolerance on 2026-03-10. Notes" in page and "rash" not in page
+    assert "mentions an allergy or intolerance on 2026-03-10. It may" in page and "rash" not in page
     capture(op="allergy", name="penicillin", confirm=True)  # the note may name a second one: it stays pointed out
-    assert "on 2026-03-10. Notes" in _page(vault, tmp_path)
+    assert "on 2026-03-10. It may" in _page(vault, tmp_path)
     for day in range(1, 6):
         capture(op="journal", text="Lactose intolerance is worse", date=f"2026-04-0{day}")
-    assert "on 2026-04-03, 2026-04-04, 2026-04-05 and 3 earlier. Notes" in _page(vault, tmp_path)
+    assert "on 2026-04-03, 2026-04-04, 2026-04-05 and 3 earlier. It may" in _page(vault, tmp_path)
 
 
-def test_a_hidden_note_about_an_allergy_is_not_pointed_out(capture, fake_ctx, vault, tmp_path):
-    fake_ctx.config["hidden_categories"] = ["reproductive"]
-    said = capture(op="journal", text="A latex allergy during the pregnancy", date="2026-03-10")
+@pytest.mark.parametrize("text,hidden", [
+    ("A latex allergy during the pregnancy", "reproductive"),
+    ("Carrier of cystic fibrosis, and a latex allergy during the pregnancy", "reproductive"),  # a second topic
+    ("Alergic to latex", "wellness")])
+def test_a_hidden_note_about_an_allergy_is_not_pointed_out(capture, fake_ctx, vault, tmp_path, text, hidden):
+    capture(op="journal", text=text, date="2026-03-09")
+    assert "Your journal mentions" in _page(vault, tmp_path)
+    fake_ctx.config["hidden_categories"] = [hidden]
+    said = capture(op="journal", text=text, date="2026-03-10")
     assert "privacy settings hide" in said["note"] and "op=allergy" not in said["note"]
+    assert "Your journal mentions" not in _page(vault, tmp_path, ops.policy_for(fake_ctx))
+
+
+def test_hidden_records_keep_the_note_about_an_allergy_out_of_the_brief(capture, fake_ctx, vault, tmp_path):
+    fake_ctx.config["hidden_categories"] = ["records"]
+    capture(op="journal", text="Allergic to latex", date="2026-03-10")
     assert "Your journal mentions" not in _page(vault, tmp_path, ops.policy_for(fake_ctx))
 
 
