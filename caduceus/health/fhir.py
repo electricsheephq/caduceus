@@ -254,6 +254,12 @@ def _order(new, old):
     return _report_rank(new) - _report_rank(old) or next(((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
 
 
+def _patients(*documents):
+    """The patients that the documents name; "#..." and "resource:..." name one only inside their own file."""
+    named = {_report_object(d.get("subject")).get("reference") for d in documents}
+    return {None if str(p).startswith(("#", "resource:")) else p for p in named}
+
+
 def _replaces(new, old, identity):
     """Whether *new* is a newer version of *old*: (row, document) pairs of one test, both sent by *identity*, never of two
     patients. At another time it must be certain: the identity is a URL, the patient agrees, or a correction arrived later."""
@@ -261,8 +267,7 @@ def _replaces(new, old, identity):
     if any(_identity(d, _report_object(d.get("_caduceus")).get("full_url")) != identity for d in (document, old_document)):
         return False  # the row keeps another resource's document, whose status and dates say nothing about this one
     order = _order(document, old_document)
-    patients = {_report_object(d.get("subject")).get("reference") for d in (document, old_document)}
-    patients = {None if str(p).startswith(("#", "resource:")) else p for p in patients}  # these name a patient only inside one file
+    patients = _patients(document, old_document)
     if len(patients - {None}) > 1:
         return False
     if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):
@@ -294,7 +299,9 @@ def current_results(rows, hidden=None):
             continue
         mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
         if "T" in str(row["effective_at"]) and mark in seen and not (hidden and hidden(*seen[mark])):
-            continue
+            # Two hospitals name one patient differently, but one record never belongs to two patients.
+            if not _resource_ids(document) & _resource_ids(seen[mark][1]) or len(_patients(document, seen[mark][1]) - {None}) < 2:
+                continue
         seen[mark] = row, document
         result.append((row, document))
     return result

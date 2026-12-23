@@ -108,8 +108,9 @@ def _not_current(m) -> bool:
 
 def _current(meds) -> list[str]:
     last = {}
-    for m in meds:
-        last[m["drug"]] = m
+    # Every event in order: a row of the table can hold a prescription written after the next row's day.
+    for m in sorted((e for m in meds for e in (m, *m["renewed"])), key=lambda e: (e["occurred_on"] or "", e["id"])):
+        last[m["drug"]] = {**m, "note": m["own_note"]}
     return [drug for drug, m in last.items() if m["event"] != "stop" and not _not_current(m)]
 
 
@@ -290,17 +291,24 @@ def _pivot_start(starts):
     return (chosen or starts)[-1]
 
 
+def _medicine(name) -> str:
+    """A medication's name without its strength: "24 HR metformin 500 mg tablet" -> "metformin"."""
+    name = re.sub(r"^\d+ hr ", "", " ".join(name.casefold().split()))
+    return re.split(r"\s+\d[\d.,]*\s*(?:mg|mcg|ug|g|ml|iu|units?|meq|mmol|%)", name)[0]
+
+
 def _course_day(vault, meds, latest) -> str | None:
     """The day the chat compares around for this medicine: the first of its course, whatever the strength."""
     from .ops import canonical_drug, course_starts, same_drug
 
-    def stem(name):
-        return re.split(r"\s+\d[\d.,]*\s*(?:mg|mcg|ug|g|ml|iu|units?|meq|mmol|%)", " ".join(name.casefold().split()))[0]
+    name = _medicine(latest["drug"])
+    asked = canonical_drug(latest["drug"]) or name
 
-    asked = canonical_drug(latest["drug"]) or stem(latest["drug"])
-    # A name of several words ("insulin glargine") must agree as a whole: its first word is not the medicine.
+    def alike(other):  # "levothyroxine" and "levothyroxine sodium", never "insulin glargine" and "insulin lispro"
+        return f"{name} ".startswith(f"{other} ") or f"{other} ".startswith(f"{name} ")
+
     events = [e for m in meds for e in (m, *m["renewed"])
-              if stem(e["drug"]) == stem(latest["drug"]) or any(same_drug(asked, n) for n in (e["drug"], e["brand"]) if n)]
+              if alike(_medicine(e["drug"])) or any(same_drug(asked, n) for n in (e["drug"], e["brand"]) if n)]
     days = [course["date"] for course in course_starts(vault, events) if _is_day(course["date"])]
     return days[-1][:10] if days else None
 
@@ -327,14 +335,15 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
         cov = series.get("coverage") or {}
         text = ""
         if begun and metric in ("weight", "lean_mass"):
-            from .ops import default_after_days, short_drug
+            from .ops import canonical_drug, default_after_days, display_drug, short_drug
 
             pivot = date.fromisoformat(begun)
             # The same window as caduceus_trend op=compare, so the brief and the chat give the same numbers.
             cmp, _err = _try(_lane(trends_mod.compare_windows), samples, metric, pivot=pivot, before_days=28,
                              after_days=default_after_days(samples, metric, pivot, today))
             if cmp:
-                text = _compare_text(cmp, unit, short_drug(latest["drug"]))
+                known = canonical_drug(latest["drug"])
+                text = _compare_text(cmp, unit, short_drug(latest["drug"]) if known else display_drug(_medicine(latest["drug"])))
         first_day, last_day = str(cov.get("first_day") or ""), str(cov.get("last_day") or "")
         gaps = sum(1 for g in cov.get("gaps") or []  # only gaps inside the data, not the months before it began
                    if first_day <= str(g.get("start", "")) and str(g.get("end", "")) <= last_day)
