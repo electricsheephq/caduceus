@@ -710,24 +710,56 @@ def same_drug(asked: str, recorded: str) -> bool:
     return asked_l == recorded_l or (len(asked_l) >= 4 and (asked_l in words or (canonical or "") in words))
 
 
-def courses(vault, events) -> list[dict]:
-    """The events in order, without the prescriptions that renew a drug already started and not stopped: those are under
-    ``renewed`` of the start that began the course, which takes their status. A record's ``authoredOn`` is the day a
-    prescription was written, not the day the drug was first taken."""
-    written = {row[0] for row in vault.execute(
+def _written(vault) -> set[str]:
+    """The medication rows whose day is only when a prescription was written (``authoredOn``), not when it was first taken."""
+    return {row[0] for row in vault.execute(
         "SELECT ref FROM search_doc WHERE kind='medication' AND ref NOT LIKE 'user:%' AND json_extract(body,'$.authoredOn') "
         "NOT NULL AND coalesce(json_extract(body,'$.effectivePeriod.start'),json_extract(body,'$.effectiveDateTime')) IS NULL")}
-    begun, found = {}, []
-    for event in ({**event, "renewed": []} for event in events):
-        drug = canonical_drug(event["drug"]) or re.split(r"\s+\d", event["drug"])[0]
-        if event["event"] == "start" and begun.get(drug) and event["source"] == "fhir" and str(event["id"]) in written:
-            begun[drug]["renewed"].append(event)
-            if begun[drug]["source"] == "fhir":  # what the user said about their own start stays
-                begun[drug]["note"] = event["note"]
-            continue
-        if event["event"] in ("start", "stop"):
-            begun[drug] = event if event["event"] == "start" else None
-        found.append(event)
+
+
+def _ended(event, events) -> bool:
+    """A prescription the record calls stopped, without saying when."""
+    return (event["source"] == "fhir" and '"status": "stopped"' in (event.get("own_note", event["note"]) or "") and
+            not any(e["event"] == "stop" and e["drug"] == event["drug"] and e["occurred_on"] >= event["occurred_on"] for e in events))
+
+
+def courses(vault, events) -> list[dict]:
+    """The events in order, with repeat prescriptions of one name in one row: under ``renewed`` of the first, which takes
+    the last one's status. Another strength or combination is another name, so no medicine is ever left out."""
+    written, begun, found = _written(vault), {}, []
+    for event in ({**event, "renewed": [], "own_note": event["note"]} for event in events):
+        name = " ".join(event["drug"].casefold().split())
+        first = begun.get(name)
+        if event["event"] == "start" and first and event["source"] == "fhir" and str(event["id"]) in written:
+            first["renewed"].append(event)
+            if first["source"] == "fhir":  # what the user said about their own start stays
+                first["note"] = event["note"]
+        else:
+            found.append(event)
+            if event["event"] == "start":
+                begun[name] = event
+        if event["event"] == "stop":  # the user stops a medicine, a record only its own prescription
+            for other in [n for n in begun if n == name or event["source"] == "user" and same_drug(event["drug"], n)]:
+                del begun[other]
+        elif event["event"] == "start" and _ended(event, events):
+            del begun[name]
+    return found
+
+
+def course_starts(vault, events) -> list[dict]:
+    """When the courses of one medicine began, from its start and stop events: {"date", "renewals"}. A prescription written
+    while another of any strength still runs continues the course."""
+    written, taking, found = _written(vault), set(), []
+    for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop", e["id"])):
+        name = " ".join(event["drug"].casefold().split())
+        if event["event"] == "stop":
+            taking = taking - {name} if event["source"] == "fhir" else set()
+        elif event["event"] == "start":
+            if taking and event["source"] == "fhir" and str(event["id"]) in written:
+                found[-1]["renewals"].append(event["occurred_on"])
+            else:
+                found.append({"date": event["occurred_on"], "renewals": []})
+            taking = taking - {name} if _ended(event, events) else taking | {name}
     return found
 
 
@@ -737,19 +769,19 @@ def _drug_start(vault, drug: str, policy, others=None) -> tuple[date | None, int
     rows = [r for r in vault.execute(
         "SELECT * FROM medication_event WHERE event IN ('start','stop') ORDER BY occurred_on,id")
         if same_drug(drug, r["drug"]) or same_drug(drug, r["brand"] or "")]
-    seen = [r for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
-    shown = [r for r in courses(vault, seen) if r["event"] == "start"]
-    starts = [r["occurred_on"] for r in shown if r["occurred_on"] and _ISO_DAY.match(r["occurred_on"])]
+    seen = [dict(r) for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
+    shown = course_starts(vault, seen)
+    starts = [c["date"] for c in shown if c["date"] and _ISO_DAY.match(c["date"])]
     hidden = sum(r["event"] == "start" for r in rows) - sum(r["event"] == "start" for r in seen)
     if starts and others is not None:
-        others += [{"date": e["occurred_on"], "renewal": e is not r} for r in shown for e in (r, *r["renewed"])
-                   if e["occurred_on"] != starts[-1]]
+        others += [{"date": day, "renewal": i > 0} for c in shown for i, day in enumerate((c["date"], *c["renewals"]))
+                   if day != starts[-1]]
     if starts:
         return date.fromisoformat(starts[-1][:10]), hidden
     if hidden:
         return None, hidden
     if shown:
-        raise ToolError(f"the recorded start of {drug} has no day (only {shown[-1]['occurred_on']}): give a pivot date")
+        raise ToolError(f"the recorded start of {drug} has no day (only {shown[-1]['date']}): give a pivot date")
     raise ToolError(f"no start date recorded for {drug}: record it with caduceus_capture op=medication")
 
 

@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 W = {
     'caduceus/health/oura.py': 'd0f67699e5ac91d09dfc2c210421bb977e79436a911d28bbe8ad99b76bc982a9',  # sync_oura passes reread_days (default 2) on
-    'caduceus/health/hae.py': '13cd0fb284b85d5edb7aad761650760e21d42d0c38078bca47ac7ab395179f14',  # _sync_start takes reread_days (default 2)
+    # Changed after 0.10.0: late, unreadable and part-day data are kept (tests/test_import_gaps.py); _sync_start takes reread_days.
+    'caduceus/health/hae.py': '96cdae5c5191e3d2c4da2b262fbd4bb778bfc24c0f9588851b4f3f81cb6978f7',
     'caduceus/core/sources.py': '3aeb088bc9a477821d7a0b695c47677b8241b237ac1ab2b89cc7aa4017805062',
     'caduceus/core/jobs.py': '63f52e0e327ad05ff97b5d9214adcfebc5254e7d66b8f755dbabadf602f96ef4',
     'caduceus/core/contracts.py': '8a578e498908e06540f9e003acfe039e6b0b4debeb8284d4b009f3bf1218414c',
@@ -48,7 +49,8 @@ F = {
         'rollups_stale': '7d29ff9dd569700f50c91db01bb3b4132e293a579e034e6ee2a49d5817ef1369',
         'sleep_morning': '2eca00423a2c55998568b3e4d1e9853c2edeee9b4bca6dbaafa26293ec9545c1',
         # trend/4: reads Cal and st, body fat in percent, largest total on Apple's last day where Apple ranks best.
-        '_rollup_rows': '38ac5737e57de805d398cd6eddd4a264050316824e9e610958cddacf035e3d47',
+        # Of the Apple rows of one type and day (or night), only the newest whole export's count.
+        '_rollup_rows': '3fe8170305b09edef6be98a9f72411ad4f9b3eb8fcb6e549a6ab8ce306d1686b',
         '_replace_rollups': 'a7974bd9900408899dc400e7225fc6503353c846132af9990d3dcf3f8628ba57',
         'recompute_rollups': '53f7ec41fcfbdc1e79ed9bb1ba46f76e6161bf3aecf12af0fe5a8366963854d1',
         'rebuild_rollups': 'fc14f35e23a078c64724b5d03fb689f1e4783b4d22e58aa3e8e8c843c191f079',

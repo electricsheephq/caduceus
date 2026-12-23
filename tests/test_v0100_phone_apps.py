@@ -124,6 +124,7 @@ def workout(when=DAY, **fields):
 
 
 def handler(*, rows=None, top=None, override=None, legacy=False):
+    rows = {"daily": [day(steps=1)]} if rows is None else rows  # a first sync with nothing in the app fails
     def call(args, **_context):
         kind = args["kind"]
         reply = override(args) if override else None
@@ -131,7 +132,7 @@ def handler(*, rows=None, top=None, override=None, legacy=False):
             if kind == "overview":
                 reply = top if top is not None else overview()
             else:
-                entries = (rows or {}).get(kind, ())
+                entries = rows.get(kind, ())
                 reply = response(kind, *(row for row in entries if args["start_date"] <= row["date"] < args["end_date"]))
                 if legacy:
                     reply.pop("truncated")
@@ -413,7 +414,7 @@ def test_explicit_deletes_require_a_well_formed_window_and_scope_workout_id_to_a
     ctx.load("band", handler(rows={"workouts": [workout()]}))
     assert sync(ctx)["status"] == "succeeded"
     initial = sample_values(samples)
-    ctx.tool_handlers["ring_health"] = handler()
+    ctx.tool_handlers["ring_health"] = handler(rows={})
     assert sync(ctx)["status"] == "succeeded" and sample_values(samples) == initial
 
     delete_workout = {"id": "workout-1", "date": str(previous), "deleted": True}

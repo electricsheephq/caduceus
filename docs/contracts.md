@@ -143,6 +143,8 @@ def trend_svg(points, *, unit, title, markers=()) -> str
   precedence; otherwise exactly one non-`export_cda.xml` XML must contain `<!DOCTYPE HealthData` or `<HealthData`
   in its first 4096 bytes. Localized names are supported; size limits and entity guards apply to both paths.
 - **Lone XML:** warns that clinical records require the export zip.
+- **Newer export:** per type and local day (sleep: night) only rows of the newest completely read export count, by its `ExportDate`, else its latest reading.
+  A shared row's `source_id` moves to the newest export; dates are `apple_export:<source_id>` in `oura_ext_state`. No row is deleted. Exports from before this rule share one date.
 - **Clinical records:** `clinical-records/*.json` inside the zip go through the same FHIR code into `observation`, `condition`, `medication_event`, `clinical_report` and `health_history`.
 
 **Clinical history recovery (`health/replay.py`, #31):**
@@ -225,7 +227,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   must be finite, nonnegative numbers, and the chosen sleep total must not exceed 24 hours. A valid zero-sleep
   summary counts as parsed but returns no rows, stores nothing and does not clear stored nights; both ingestion
   and the file pre-scan accept that empty row list. Export summaries keep `sleepEnd`/`inBedEnd` as the end and
-  subtract the hours. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
+  subtract the hours; one that would cross a noon ends at noon of the local day its end falls on instead, so the total
+  stays whole under that day. Other summaries use `_sleep_bucket_start(entry, hours)` and add the hours, ignoring the
   bucket's `end`: the interval ends at noon of the bucket start's day in its offset and starts `hours` earlier,
   so even a night over 12 hours stays in that day's noon-to-noon night.
 - **`import_hae`:** imports a stored JSON file or safe JSON zip members. Before ingesting, scans valid sleep entries
@@ -236,9 +239,16 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   `counts.sleep_segments_omitted` counts the omitted valid segment entries (absent when zero), and a warning
   lists only the affected night dates, never source names. `run_state["sleep_summaries"]` maps nights to summary
   source sets for this file-only selection. Does not set `sleep_clear_from`.
-  Non-JSON members are skipped unopened.
+  Non-JSON members are skipped unopened. `_plan_part_days` decides before any write what a file's first and last day may
+  replace: stored HAE rows of that type inside the span of its reading-by-reading entries (`run_state["part_days"]`). Days in
+  between, and days given as one total before the file's last day, are replaced whole. Stored data that goes later, or has the larger total
+  when either side is one total for the day (for an average: when its source also has the next day), counts as newer: it stays,
+  the file's overlapping entries are left out (`run_state["stops"]`) and a warning names the type and days. The same goes
+  for a stored night that is longer and ends later than the file's last summary. If two zip members give the
+  same entry, the one whose data of that type goes later that day wins, then the later one in the zip.
 - **`sync_hae`:** `call(tool, arguments)` supplies Hermes MCP envelopes. Sleep requests start one day before
-  `since`, in seven-day windows, with `sleep_clear_from=since` and no `sleep_keep`. Quantity windows span 14 days,
+  `since`, in seven-day windows, with `sleep_clear_from=since`. For the day before `since`, a night's summary replaces
+  that source's night, and stages, which can be half a night, only add to it. Quantity windows span 14 days,
   workout windows 31 days. A logical window S–E sends plain-date `start=S`, `end=E+1 day`, including after
   truncation splits, so the boundary day is requested on both sides when end dates are inclusive and no day is
   lost when they are exclusive. Duplicate buckets upsert the same natural key without doubling rollups.
@@ -250,6 +260,11 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   usable empty data objects count as readable and give no warning. A run with some readable replies may succeed
   despite unreadable windows. A run with unreadable windows and no readable replies fails, appending last:
   "None of Health Auto Export's replies could be read, so nothing was imported. The next sync reads these days again."
+  A succeeded run keeps its unreadable windows (all windows, when no reply held an entry) in `counts.gaps` as
+  `[kind, first, last, tries]`. The next sync asks for them besides its own range, without moving `since` (sleep from one
+  day earlier: it replaces the nights dated in the window and only adds to the night after); after
+  `GAP_TRIES` (3) more unreadable replies one warning names the days and they are dropped, or, if that
+  kind gave no readable reply at all, kept unasked (tries = 3) until a sync can read it again. Syncs without entries use no try.
   Succeeded runs store `through=today`; failed runs never advance the successful-sync watermark.
   A first sync starts at `today - (backfill_days - 1)`. Until a run of this source succeeds, the most recent
   earlier `hae_sync` run with a stored `since` preserves that start: takes the earlier of its `since` and the
@@ -389,7 +404,7 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
   - `reference_ranges` preserves every range on the stored row's own part (its component for panel rows), without conversion. Present keys only: `low`/`high` quantities (`value`, `unit`, `code`, `system`) and `age` with `low`/`high` quantities. Range `text`, `type`, and `appliesTo` labels are excluded from word checks, search indexing, browse snippets, fetch JSON, trends, the brief and the session plan. The `migration:observation_search_ranges_v1` migration updates old search documents without changing stored observation rows.
   - Compatibility `reference_range` keeps the first range's numeric bounds. If a bound supplies a unit or code matching neither the result's original unit nor its quantity code, `reference_range_mismatch: true` nulls both bounds. Unitless bounds keep existing behavior; known HbA1c/glucose conversions apply only to comparable bounds. The brief displays the comparable bounds or "not comparable: different units" for mismatches. Unit comparison stays exact and case-sensitive.
   - Read helpers accept an object or an array for categories, coding, reference ranges, age and quantity bounds, skipping non-object entries and unreadable fields. Singular output fields use the first readable object. Ingest reads `interpretation` and `referenceRange` the same way.
-  - Results are ordered by instant. One draw sent with its time written two ways is one point, with the patient's own offset when a copy gives it. `coverage.results_without_day` (`count`, `first`, `last`) covers results that have only a month or a year. When a result has several ranges with bounds, `reference_range` is the first without `appliesTo`, `age` or a `type` other than normal; if there is none, its bounds are null and the point has `reference_range_by_group: true`. A single labelled range is still returned, without its label.
+  - Results are ordered by instant. One draw sent with its time written two ways is one point, with the patient's own offset when a copy gives it. `coverage.results_without_day` (`count`, `first`, `last`) covers results that have only a month or a year. When a result has several ranges with bounds, `reference_range` is the first without `appliesTo`, `age`, a `text` that names a group (`_GROUP`) or a `type` other than normal; if there is none, or several with different bounds, its bounds are null and the point has `reference_range_by_group: true`. A single labelled range is still returned, without its label.
   - With `allow` (a category predicate), hidden results are removed **before** anything else is computed, so `unit`, `other_units`, `coverage` and `unplotted_points` describe visible results only, and `withheld` counts the rest. Callers that show results always pass it.
 
 **Records semantics:**
@@ -566,13 +581,13 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
   - Observations with status `entered-in-error` or `cancelled`, Conditions verified `entered-in-error` or `refuted`, and medications `entered-in-error` or `cancelled`, are skipped.
   - If an earlier import stored the same resource, it is withdrawn. Rows are matched by identity, then by time (timestamps compared as UTC instants) and by any of the resource's codes, when the retraction gives them. Conditions with neither a code system nor a code also require the same lowercased, whitespace-collapsed, stripped name (a nameless concept is `Unknown`), as storing does; a malformed retraction concept (not an object, or with an unreadable coding) matches no such row and does not stop the rest of the Bundle. A row that another resource still asserts is kept, without the withdrawn identity.
   - A `corrected` or `amended` Observation supersedes stored rows with the same identity, code and time, including identical copies other resources sent. Only the correcting resource asserts the new value. Each copy's resource is listed in `_caduceus.superseded` with the content key of the copy it sent, so a re-send of that same copy is ignored as stale, a different value from it is stored as its own, and a later retraction of the correction removes it. For uncoded observations, stale matching accepts both the current key and the pre-0.3.1 key without the normalized name, preserving superseded references across migration; coded matching is unchanged.
-  - A newer version of an Observation from the same identity and code replaces the older one, whatever the import order: preliminary, then final, then corrected; at equal status by `meta.lastUpdated`, else `issued`. Versions that give neither are both kept. At another time this needs a URL or urn identity, the same `subject`, or a correction that arrives later; different subjects never match. `current_results` applies the same rule to rows stored by earlier versions when they are read; browse and search still list those until a new file holds the record.
+  - A newer version of an Observation from the same identity and code replaces the older one, whatever the import order: preliminary, then final, then corrected; at equal status by `meta.lastUpdated`, else `issued`. Versions that give neither are both kept. At another time this needs a URL or urn identity, the same `subject`, or a correction that arrives later; different subjects never match. A row that several resources assert keeps one document, so only the resource that sent that document can replace it. `current_results` applies the same rule to rows stored by earlier versions when they are read; browse and search still list those until a new file holds the record.
 - **Panels.** Each component row stores only its own component, without the panel's own value, interpretation, reference range or notes, so neither a sibling's nor the panel's content sits under another row's category. No row of a panel keeps the narrative (`text`), which describes every part.
 - **Medications.**
   - `completed` and `stopped` with an end date give a start and a stop.
   - With no end date, the start is kept with `{"status": ..., "current": false}` in its note. No date is ever invented.
   - A later import of the same medication and date updates the stored status.
-  - A start read from `authoredOn` renews the course of the same drug until a stop is recorded, however long the pause (`ops.courses`). The brief counts renewals on the row of the course; a comparison starts at the course's first day and lists every other visible start in `other_starts` (`date`, `renewal`).
+  - A start read from `authoredOn` is a day a prescription was written. In the brief, repeat prescriptions of one recorded name share a row that counts them and takes the last one's status (`ops.courses`); another strength or combination has its own row and its own status. A comparison starts at the first day of the drug's course, whatever the strength, and lists every other visible start in `other_starts` (`date`, `renewal`) (`ops.course_starts`): a prescription written while any strength still runs continues the course, however long the pause. A record's stop, or status `stopped` without a date, ends only its own name; a stop the user records ends them all.
   - A row's category never loosens. A sensitive row keeps its category even when a later import describes it under another sensitive category; it then keeps its stored text, and only its status moves (conditions too). The same resource's other events (a new stop) take the kept category and the stored text. A user's own record does the same: details that point at another sensitive category are not applied.
   - When a confirmed medication's category or any sensitive topic in its stored name/notes is hidden, the reply
     contains only `saved` and a note: no name, date, dose, brand, previous dose or existence details come back.
