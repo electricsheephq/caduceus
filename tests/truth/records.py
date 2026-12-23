@@ -834,7 +834,7 @@ class Checker:
             if days and (cover.get("first_day"), cover.get("last_day"), cover.get("days_with_data")) != (days[0], days[-1], len(days)):
                 self.add("MISLABELLED", "labs-coverage-wrong", [cover, days])
             partial = [p["date"] for p in answer.get("points") or [] if len(p["date"]) < 10]
-            if partial and (not days or min(partial) < days[0][:len(min(partial))]):
+            if partial and (cover.get("results_without_day") or {}).get("count") != len(partial) and (not days or min(partial) < days[0][:len(min(partial))]):
                 self.add("MISLABELLED", "coverage-leaves-out-month-only-results",
                          f"points include {partial} but coverage says {cover}", "plausible")
 
