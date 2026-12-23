@@ -481,7 +481,7 @@ def _explanations(deliveries, truth, first, second):
         out.append(("apple-half-day-beats-later-hae", "SILENT_WRONG", "common", merged(first, second)))
     if hae:
         cut = {k: v for d in hae for k, v in _days(d.rows, cut_summaries=True).items() if k[0] == "sleep_hours"}
-        out.append(("hae-night-summary-cut-at-noon", "SILENT_WRONG", "common", merged(first, {**second, **cut})))
+        out.append(("hae-night-summary-cut-at-noon", "SILENT_WRONG", "common", merged(first, {**{k: v for k, v in second.items() if k[0] != "sleep_hours"}, **cut})))
         last = {}
         for d in hae:   # import order
             last.update(_days(d.rows))
@@ -861,7 +861,7 @@ def check(seed):
                                  {k: 2 * v[0] for k, v in second.items() if k[0] == "steps"}))
         if "older-last-in-zip" in faults:
             explanations.insert(0, ("hae-zip-older-member-wins", "UNSTABLE", "plausible",
-                                    _zip_older_last(order[0])))
+                                    _zip_older_last(*order)))
         if "empty-reply" in faults:   # what the server sends while the phone's health data is locked is not known here
             explanations.insert(0, ("sync-empty-reply-counts-as-read", "SILENT_MISSING", "plausible",
                                     {key: None for key in truth}))
@@ -897,9 +897,10 @@ def check(seed):
     return list(checker.found.values())
 
 
-def _zip_older_last(delivery):
+def _zip_older_last(old, new):
     """Both members hold an entry for the same day and source; the one read last stays."""
-    return {k: v[0] for k, v in _days(delivery.rows).items()}
+    kept = {(r.metric, r.source, r.start, r.stage and r.end): r for r in [*new.rows, *old.rows]}
+    return {k: v[0] for k, v in _days(kept.values(), cut_summaries=True).items()}
 
 
 def _deliver(home, checker, rng, order, faults, tz, today):
@@ -908,13 +909,7 @@ def _deliver(home, checker, rng, order, faults, tz, today):
         old, new = order[0], order[1]
         members = [("b-new.json", json.dumps({"data": _entries(new)})), ("a-old.json", json.dumps({"data": _entries(old)}))]
         checker.reply(home.capture(op="import", path=str(home.write("health.zip", _zip(members)))))
-        kept = {(r.metric, r.source, r.start, r.stage and r.end): r for r in [*new.rows, *old.rows]}
-        whole = _newest([old, new], lambda d: d.rows)
-        both = new._replace(first=min(old.first, new.first), rows=list(kept.values()),
-                            truth=[r for d in (old, new) for r in d.rows
-                                   if d is new or not _covers(new, r.metric, r.day)])
-        assert whole == _days(both.truth)
-        return [both]
+        return [old, new]
     paths = []
     for number, delivery in enumerate(order):
         if delivery.shape == "sync":
