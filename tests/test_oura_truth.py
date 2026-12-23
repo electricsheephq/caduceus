@@ -356,3 +356,16 @@ def test_a_retry_never_waits_past_the_time_limit(ring, monkeypatch):
     ring.sync()
     assert ring.waits == []
     assert ring.ask("oura", collection="session")["notes"]
+
+
+@pytest.mark.parametrize("stop", ["deadline", "expired"])
+def test_collections_the_pass_never_reached_are_named(ring, monkeypatch, stop):
+    ring.connect(scope="daily heartrate session personal")
+    if stop == "deadline":
+        monkeypatch.setattr(oura_ext, "RUN_SECONDS", 0)
+    else:
+        ring.connect(scope="daily heartrate session personal", expires_at=clock.time() + 200)
+    ring.sync()
+    for metric in ("heart_rate_oura", "session_minutes"):
+        assert "could not read" in ring.ask("series", metric=metric)["notes"][0]
+    assert "notes" not in ring.ask("oura", collection="tag")  # not approved, so never asked for

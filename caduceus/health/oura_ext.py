@@ -458,14 +458,17 @@ def other_account(recorded, token_provider):
     return account_state(recorded, observed) == "mismatch"
 
 
+def _asked(scopes):
+    return ("personal_info", *(name for name, scope in SCOPES.items()
+                               if name != "personal_info" and (not scopes or scope in scopes)))
+
+
 def _run_windows(path, client, today, scopes, backfill, result):
     access = client.credential()
     observed, person = _verify(client, access)
-    names = (name for name, scope in SCOPES.items()
-             if name == "personal_info" or not scopes or scope in scopes)
     initial = str(today - (backfill - 1) * DAY)
     floor = today - 3650 * DAY
-    for collection in ("personal_info", *(name for name in names if name != "personal_info")):
+    for collection in _asked(scopes):
         name = "frontier:" + collection
         first = None
         if collection not in UNDATED:
@@ -546,6 +549,8 @@ def run_pass(path, scopes, backfill, today, *, opener=None):
         }[type(exc)]
         result["status"] = status
         result["warnings"] = [*result["warnings"][:9], reason]
+        if not isinstance(exc, _Mismatch):
+            result["collections"] = {**dict.fromkeys(_asked(scopes), "failed"), **result["collections"]}
     except Exception:
         result["status"] = "failed"
         result["warnings"] = [*result["warnings"][:9], "The extension pass could not finish."]
