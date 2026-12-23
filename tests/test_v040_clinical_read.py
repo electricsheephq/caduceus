@@ -206,7 +206,9 @@ def test_fix1_name_fallback_includes_systemless_loinc_rows(vault, tmp_path, fake
             _obs("Synth creatinine", "2160-0", value=2, effectiveDateTime="2025-02-01"),
             _obs("Synth creatinine", "2160-0", None, value=3, effectiveDateTime="2025-03-01"),
             _obs("Synth creatinine", "2160-0", LOCAL, value=99))
-    points = ops.trend_tool(fake_ctx, {"op": "labs", "lab": "creatinine"})["points"]
+    matches = ops.trend_tool(fake_ctx, {"op": "labs", "lab": "creatinine"})["matches"]  # two tests share the name
+    assert [m["query"] for m in matches] == ["2160-0", LOCAL + "|2160-0"]
+    points = ops.trend_tool(fake_ctx, {"op": "labs", "lab": matches[0]["query"]})["points"]
     assert [p["value"] for p in points] == [1, 2, 3]
 
 
