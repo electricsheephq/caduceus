@@ -420,6 +420,8 @@ def test_a_replay_keeps_every_record_that_states_a_diagnosis_or_result(chart, va
     assert replay.replay(vault)["status"] == "done"
     left = lambda: [json.loads(r[0]) for r in vault.execute(f"SELECT raw_json FROM {table}")]
     assert [d["_caduceus"]["resource_ids"] for d in left()] == [["a", "b"]]
+    indexed = vault.execute("SELECT title,body FROM search_doc WHERE kind=?", (table,)).fetchall()
+    assert [(r["title"], json.loads(r["body"])) for r in indexed] == [(record["code"]["text"], left()[0])]
     chart({**record, "id": "b", "status": "entered-in-error", "verificationStatus": {"coding": [{"code": "entered-in-error"}]}})
     assert [d["_caduceus"]["resource_ids"] for d in left()] == [["a"]]
 
