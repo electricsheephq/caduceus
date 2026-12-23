@@ -711,8 +711,8 @@ class Run:
                 return "SYNC_ONLY", "failed-last-sync-not-mentioned-in-the-answer", "plausible"
             if self.person.lower_backfill:
                 return silent, "phone-lowered-backfill-skips-failed-window", "ghost"
-            if (self.person.syncs[-1] - day).days > 61:
-                return silent, "data-later-than-62-days", "plausible"
+            if (self.person.syncs[-2 if len(self.person.syncs) > 1 else -1] - day).days >= min(62, self.person.backfill):
+                return silent, "data-later-than-the-days-read-again", "plausible"
             if tool.path == "conduit":
                 return silent, "conduit-late-data-never-read", "common"
             return silent, tool.path + "-late-data-never-read", "common"
