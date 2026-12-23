@@ -1265,8 +1265,10 @@ class Run:
 
     def once_right(self, metric, day, value):
         """Whether Oura itself once gave this number for the day: only then can an old or a deleted record explain it."""
-        return any(close(value, seen) for content in (*self.shown, self.ever.content(), self.first.content())
-                   if (seen := values(content, metric).get(day)) is not None)
+        person, contents = self.person, [*self.shown, self.ever.content()]
+        if any("personal" not in person.scopes[item] for item in person.sync_days):  # without it a later edit isn't taken
+            contents.append(self.first.content())
+        return any(close(value, seen) for content in contents if (seen := values(content, metric).get(day)) is not None)
 
     def sources(self, metric):
         """The collections a metric is worked out from. Heart-rate days also depend on each night's offset."""
