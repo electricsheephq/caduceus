@@ -419,7 +419,6 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
 
 
-
 def _result_day(when, fhir) -> str:
     """The recorded day. A time given in UTC may fall on another day for the patient, so it is printed as it is."""
     utc = fhir.UTC_TIME.fullmatch(when)

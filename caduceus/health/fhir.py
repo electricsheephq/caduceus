@@ -314,7 +314,6 @@ def _skip(counts, kind, reason):
     counts[key] = counts.get(key, 0) + 1
 
 
-
 def _medications(vault, resource, source_id, name, counts=None, full_url=None):
     """Write only dates provided by the source, with activity status in metadata.
 
