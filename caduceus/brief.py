@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .core.policy import Category, allowed, categorize, text_visible
+from .core.policy import Category, allowed, categorize, text_visible, visible
 from .core.search import medication_text
 
 BRIEF_VERSION = "brief/1"
@@ -26,6 +26,7 @@ TREND_METRICS = (
     ("resting_heart_rate", "Resting heart rate"), ("steps", "Steps per day"),
     ("sleep_hours", "Sleep per night"), ("blood_glucose", "Blood glucose (device readings)"),
 )
+ALLERGY_WORD = re.compile(r"all?[eé]rg|intoleran|anaphyla", re.I)
 LABS = (("HbA1c", "HbA1c"), ("glucose", "Glucose"), ("LDL", "LDL cholesterol"))
 _EVENT = {"start": "start", "dose_change": "dose change", "stop": "stop"}
 _STATUS = {"flag": "You carry the effect allele", "no_flag": "Tested: effect allele not found",
@@ -250,6 +251,20 @@ def _history_section(vault, policy, kind, heading, noun, columns, order, extra=l
             + (_history_table(entries, columns) if entries else "") + extra(entries)), hidden
 
 
+def _journal_allergies(vault, policy) -> str:
+    """The dates of notes that mention an allergy: before 0.11.0 the journal was the only place for one."""
+    if not allowed(policy, Category.RECORDS):
+        return ""
+    days = sorted({row["ts"][:10] for row in vault.execute("SELECT ts,text,category FROM journal")
+                   if ALLERGY_WORD.search(row["text"]) and visible(policy, row["category"], kind="journal")
+                   and text_visible(policy, row["text"])})
+    if not days:
+        return ""
+    more = f" and {len(days) - 3} earlier" if len(days) > 3 else ""
+    return (f"<p class='note'>Your journal mentions an allergy or intolerance on {_e(', '.join(days[-3:]))}{more}. It may be about "
+            "someone or something else. Notes are not read into this list: please check that nothing is missing.</p>")
+
+
 def _allergies_section(vault, policy, meds) -> tuple[str, int]:
     detail = lambda key: lambda e: e["details"].get(key)
     columns = (("Substance", lambda e: e["name"]), ("Type", lambda e: ", ".join(
@@ -257,7 +272,7 @@ def _allergies_section(vault, policy, meds) -> tuple[str, int]:
         ("Reaction", detail("reaction")), ("Criticality", detail("criticality")), ("Status", lambda e: e["status"]))
     return _history_section(vault, policy, "allergy", "Allergies and intolerances", "allergies or intolerances", columns,
                             lambda e: (e["details"].get("criticality") != "high", e["name"].casefold()),
-                            lambda entries: _allergy_matches(entries, meds))
+                            lambda entries: _journal_allergies(vault, policy) + _allergy_matches(entries, meds))
 
 
 def _procedures_section(vault, policy) -> tuple[str, int]:
