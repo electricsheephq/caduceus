@@ -378,9 +378,15 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
                 p["reference_range"] = dict(zip(p["reference_range"], limits))
         others = "; ".join(test["name"] for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
-        converted = Counter(p["converted_from"] for p in points[-12:] if p.get("converted_from"))
-        notes = [f"{_count(n, 'result')} converted from {unit}." for unit, n in converted.items()]
-        notes = f"<p class='note'>{_e(' '.join(notes))}</p>" if notes else ""
+        blank = [p for p in series.get("unplotted_points") or [] if not p.get("value_text")]
+        units = Counter(series.get("other_units") or {})
+        units.subtract(p.get("unit") or "unknown" for p in (*points, *blank) if p.get("unit") != series.get("unit"))
+        left = {"older": len(points) - 12, **{f"in {u}" if u != "unknown" else "with no unit": n for u, n in units.items()},
+                "with no readable value": len(blank)}
+        converted = Counter(f"from {p['converted_from']}" for p in points[-12:] if p.get("converted_from"))
+        for lead, parts in (("converted", converted), ("not shown", left)):
+            text = "; ".join(f"{n} {what}" for what, n in parts.items() if n > 0)
+            others = (f"<p class='note'>Results {lead}: {_e(text)}.</p>" if text else "") + others
         if not points:
             if others:
                 blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{others}</div>")
@@ -396,14 +402,11 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
-                      f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{notes}{others}</div>")
+                      f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{others}</div>")
     if not blocks:
         return "", withheld
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
 
-
-def _count(n, noun) -> str:
-    return f"{n} {noun} was" if n == 1 else f"{n} {noun}s were"
 
 
 def _result_day(when, fhir) -> str:

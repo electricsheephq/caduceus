@@ -63,7 +63,7 @@ def test_the_brief_prints_a_result_and_its_range_as_recorded(chart, value, print
 def test_a_converted_result_is_rounded_and_says_so(chart):
     chart(lab(53, A1C, unit="mmol/mol", name="Hemoglobin A1c"))
     page = chart.page()
-    assert "2025-01-02 7 % " in page and "1 result was converted from mmol/mol" in page
+    assert "2025-01-02 7 % " in page and "Results converted: 1 from mmol/mol." in page
 
 
 def test_no_chart_axis_says_zero_for_a_small_result(chart):
@@ -277,3 +277,94 @@ def test_a_hidden_start_is_counted_and_never_listed(chart):
     chart.ctx.config["hidden_categories"] = ["reproductive"]
     reply = chart.trend(op="compare", metric="weight", drug="warfarin")
     assert (reply["pivot"], reply["withheld"]) == ("2025-02-05", 1) and "2025-01-05" not in json.dumps(reply)
+
+
+# 5. Left out is said
+
+def test_the_brief_says_how_many_results_it_leaves_out(chart):
+    chart(*[lab(100 + i, "13457-7", f"20{i + 10}-01-02", name="LDL", rid=f"o{i}") for i in range(14)],
+          lab(3.1, "13457-7", "2025-01-02", "mmol/L", "LDL", "si1"), lab("<2", "13457-7", "2025-02-02", "mmol/L", "LDL", "si2"),
+          lab(99, "13457-7", "2025-03-02", None, "LDL", "none"), lab(1, "13457-7", "2025-04-02", None, "LDL", "blank", valueQuantity={}))
+    page = chart.page()
+    assert "2023-01-02 113 mg/dL" in page and "2011-01-02" not in page
+    assert "Results not shown: 2 older; 2 in mmol/L; 1 with no unit; 1 with no readable value." in page
+    reply = chart.ask("LDL")
+    assert len(reply["points"]) == 14 and reply["other_units"] == {"mmol/L": 2, "unknown": 2}
+
+
+# 6. The same test under another name
+
+def test_hba1c_without_a_code_is_named_beside_the_coded_one(chart):
+    chart(lab(8, A1C, "2024-01-02", "%", "Hemoglobin A1c"), lab(6.9, None, "2025-01-02", "%", "HEMOGLOBIN A1C", "o2"),
+          lab(13, "718-7", "2025-01-02", "g/dL", "Hemoglobin", "o3"))
+    reply = chart.ask("HbA1c")
+    assert [p["value"] for p in reply["points"]] == [8]
+    assert reply["other_tests"] == [{"name": "HEMOGLOBIN A1C", "query": "HEMOGLOBIN A1C"}]
+    for specialty in ("general", "endocrinology"):
+        assert "Also on file, not shown here: HEMOGLOBIN A1C" in chart.page(specialty=specialty)
+
+
+def test_only_an_uncoded_hba1c_answers_under_its_own_name(chart):
+    chart(lab(6.9, None, "2025-01-02", "%", "Hemoglobin A1c"))
+    reply = chart.ask("HbA1c")
+    assert (reply["name"], reply["asked"], reply["points"][0]["value"]) == ("Hemoglobin A1c", "HbA1c", 6.9)
+
+
+def test_creatinine_under_two_codes_is_named_never_merged(chart):
+    chart(lab(0.9, CREATININE, "2024-01-02", name="Creatinine"), lab(1.4, "38483-4", "2025-01-02", name="Creatinine", rid="o2"))
+    assert {m["query"] for m in chart.ask("creatinine")["matches"]} == {CREATININE, "38483-4"}
+    reply = chart.ask(CREATININE)
+    assert [p["value"] for p in reply["points"]] == [0.9]
+    assert reply["other_tests"] == [{"name": "Creatinine", "query": "38483-4"}]
+    page = chart.page(specialty="nephrology")
+    assert "Also on file, not shown here: Creatinine (38483-4)" in page and "1.4" not in page
+
+
+def test_a_hidden_test_under_another_name_is_not_named(chart):
+    chart(lab(0.9, CREATININE, name="Creatinine"), lab(1.4, "38483-4", name="Creatinine in pregnancy", rid="o2"))
+    chart.ctx.config["hidden_categories"] = ["reproductive"]
+    assert "other_tests" not in chart.ask(CREATININE) and "pregnancy" not in chart.page(specialty="nephrology")
+
+
+# 7. Ranges
+
+def limits(low, high, group=None, **extra):
+    return {"low": {"value": low}, "high": {"value": high}, **({"appliesTo": [{"text": group}]} if group else {}), **extra}
+
+
+@pytest.mark.parametrize(("ranges", "shown"), [
+    ([limits(12, 16, "female"), limits(13.5, 18, "male")], (None, None)),
+    ([limits(12, 16, age={"high": {"value": 12}}), limits(13, 17, age={"low": {"value": 12}})], (None, None)),
+    ([limits(8, 20, type={"coding": [{"code": "therapeutic"}]}), limits(13, 17)], (13, 17)),
+    ([limits(13, 17, type={"coding": [{"code": "normal"}]}), limits(8, 20, type={"coding": [{"code": "critical"}]})], (13, 17)),
+    ([limits(13, 17)], (13, 17)),
+], ids=["sex", "age", "purpose", "normal-first", "plain"])
+def test_a_range_for_another_group_is_not_this_persons_range(chart, ranges, shown):
+    chart(lab(14, "718-7", unit="g/dL", name="Hemoglobin", referenceRange=ranges))
+    point = chart.ask("718-7")["points"][0]
+    assert (point["reference_range"]["low"], point["reference_range"]["high"]) == shown
+    assert point.get("reference_range_by_group", False) is (shown == (None, None))
+    assert len(point["reference_ranges"]) == len(ranges)
+    page = chart.page(specialty="oncology")
+    assert ("differs by group: see the record" if shown == (None, None) else "13 to 17") in page
+    plan = next(a for a in ops.capture_tool(chart.ctx, {"op": "session_plan"})["areas"] if a["key"] == "own_numbers")
+    assert plan["items"][0]["range_flag"] == ("unknown" if shown == (None, None) else "within")
+
+
+def test_a_panels_own_range_is_never_given_to_a_part_without_one(chart):
+    part = {"code": {"coding": [{"system": LOINC, "code": GLUCOSE}], "text": "Glucose"}, "valueQuantity": {"value": 99, "unit": "mg/dL"}}
+    panel = lab(1, "24323-8", name="Metabolic panel", referenceRange=[limits(70, 90)], component=[part])
+    del panel["valueQuantity"]
+    chart(panel)
+    point = chart.ask("glucose")["points"][0]
+    assert point["reference_range"] == {"low": None, "high": None} and point["reference_ranges"] == []
+    assert "70 to 90" not in chart.page()
+
+
+# 8. After a failed import
+
+def test_a_failed_import_that_stored_samples_rebuilds_the_daily_summaries(chart):
+    weigh(chart, "2026-01-01", "2026-01-02")
+    weigh(chart, "2026-01-01", "2026-01-02", "2026-02-01", records=("{cut off",), name="later.zip", status="failed")
+    days = [p["day"] for p in chart.trend(op="series", metric="weight", bucket="day")["points"]]
+    assert days == ["2026-01-01", "2026-01-02", "2026-02-01"]
