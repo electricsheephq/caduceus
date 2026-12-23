@@ -12,7 +12,9 @@ import math
 import os
 import re
 import tempfile
+from collections import Counter
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from .core.policy import Category, allowed, categorize, text_visible
@@ -67,8 +69,8 @@ _SOURCE = {"fhir": "Health records", "apple_health": "Apple Health", "user": "Yo
 _UNIT = {"count/min": "bpm", "count": "steps"}
 
 
-def _value(value) -> str:
-    """A result as it was recorded: 8.1, 168 or 0.95, never 8.10 or 168.00."""
+def _value(value, converted=False) -> str:
+    """A result as it was recorded: 0.004, 8.1 or 168, never 0, 8.10 or 168.00. A *converted* one has two decimals."""
     if value is None:
         return "–"
     try:
@@ -77,7 +79,8 @@ def _value(value) -> str:
         return _e(value)
     if not math.isfinite(number):
         return "–"
-    return f"{number:,.2f}".rstrip("0").rstrip(".")
+    text = f"{number:,.2f}" if converted else f"{Decimal(repr(number)):,f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _medications(vault) -> list[dict]:
@@ -362,16 +365,15 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             continue
         if series.get("asked"):
             label = series["name"]
-        points = [p for p in series.get("points") or []
-                  if p.get("value") is not None or lab_codes is not None]
-        if lab_codes is not None:
-            for point in series.get("unplotted_points") or []:
-                if (point.get("value_text") and point.get("unit") in (None, "", series.get("unit"))
-                        and point not in points):
-                    points.append(point)
-            points.sort(key=lambda p: p["date"])
+        points = [p for p in series.get("points") or [] if p.get("value") is not None or p.get("value_text")]
+        points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
+                   if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
+        points.sort(key=lambda p: p["date"])
         others = "; ".join(test["name"] for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
+        converted = Counter(p["converted_from"] for p in points[-12:] if p.get("converted_from"))
+        notes = [f"{_count(n, 'result')} converted from {unit}." for unit, n in converted.items()]
+        notes = f"<p class='note'>{_e(' '.join(notes))}</p>" if notes else ""
         if not points:
             if others:
                 blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{others}</div>")
@@ -382,30 +384,34 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
         rows = "".join(
             f"<tr><td>{_e(str(p.get('date'))[:10])}</td><td>"
-            f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
+            f"{_value(p['value'], p.get('converted_from')) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
-                      f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{others}</div>")
+                      f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{notes}{others}</div>")
     if not blocks:
         return "", withheld
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
 
 
+def _count(n, noun) -> str:
+    return f"{n} {noun} was" if n == 1 else f"{n} {noun}s were"
+
+
 def _point_range(point) -> str:
     if point.get("reference_range_mismatch"):
         return "not comparable: different units"
-    return _range(point.get("reference_range"))
+    return _range(point.get("reference_range"), point.get("converted_from"))
 
 
-def _range(ref) -> str:
+def _range(ref, converted=False) -> str:
     if not isinstance(ref, dict) or (ref.get("low") is None and ref.get("high") is None):
         return ""
     if ref.get("low") is None:
-        return f"below {_value(ref['high'])}"
+        return f"below {_value(ref['high'], converted)}"
     if ref.get("high") is None:
-        return f"above {_value(ref['low'])}"
-    return f"{_value(ref['low'])} to {_value(ref['high'])}"
+        return f"above {_value(ref['low'], converted)}"
+    return f"{_value(ref['low'], converted)} to {_value(ref['high'], converted)}"
 
 
 def _genes_section(vault, meds, policy, genes=None) -> tuple[str, int]:
