@@ -260,13 +260,26 @@ def test_older_file_never_replaces_the_newer_last_day(samples, vault, tmp_path, 
     assert result.warnings == [KEPT.format(D)]
 
 
-@pytest.mark.parametrize("newer, older", [([_entry("00:00", 9000)], [_entry("00:00", 3000)]),
-                                         (FULL_DAY, FULL_DAY[:4] + [_entry("12:00", 40)])], ids=["day-totals", "hours"])
-@pytest.mark.parametrize("newer_first", [True, False])
-def test_older_file_inside_one_zip_never_wins(samples, vault, tmp_path, newer, older, newer_first):
-    members = [_file(*newer), _file(*older)]
-    _import(samples, vault, tmp_path, *(members if newer_first else members[::-1]))
-    assert _series(samples, "steps") == {D: sum(entry["qty"] for entry in newer)}
+PULSE = {"name": "heart_rate", "units": "bpm", "data": [_entry("09:00", 60, "2026-03-10")]}
+
+
+@pytest.mark.parametrize("first,second,steps", [
+    pytest.param(FULL_DAY, FULL_DAY[:4] + [_entry("12:00", 40)], 1300, id="goes-later-first"),
+    pytest.param(FULL_DAY[:4] + [_entry("12:00", 40)], FULL_DAY, 1300, id="goes-later-second"),
+    pytest.param([_entry("00:00", 3000)], [_entry("00:00", 9000)], 9000, id="tie-corrected-up"),
+    pytest.param([_entry("00:00", 9000)], [_entry("00:00", 3000)], 3000, id="tie-corrected-down"),
+])
+def test_in_one_zip_the_readings_that_go_later_win_and_then_the_later_file(samples, vault, tmp_path, first, second, steps):
+    first = _file(*first)
+    first["data"]["metrics"].append(PULSE)  # another type that goes on for a day says nothing about these steps
+    _import(samples, vault, tmp_path, first, _file(*second))
+    assert _series(samples, "steps") == {D: steps}
+
+
+def test_in_one_zip_each_entry_comes_from_the_latest_file_that_has_it(samples, vault, tmp_path):
+    pieces = [_file(_entry("09:00", 40)), _file(_entry("20:00", 500)), _file(_entry("09:00", 400), _entry("10:00", 1))]
+    _import(samples, vault, tmp_path, *pieces)
+    assert _series(samples, "steps") == {D: 901}
 
 
 def test_older_daily_average_does_not_replace_a_day_the_newer_file_went_past(samples, vault, tmp_path):
@@ -480,3 +493,17 @@ def test_a_corrected_entry_counts_when_the_file_goes_on_after_it(samples, vault,
     _import(samples, vault, tmp_path, _protein(day, at, 300, *first))
     assert not _import(samples, vault, tmp_path, _protein(day, at, 30, *second)).warnings
     assert _series(samples, "protein") == {D: 30}
+
+
+def test_a_kind_that_never_answers_readably_is_told_once_and_asked_again_when_it_does(samples, vault):
+    results, asked = [], []
+    for number in range(9):
+        asked.append([])
+        results.append(_hae_sync(samples, vault, today=TODAY + timedelta(days=number), asked=asked[-1],
+                                 steps={_day(back): 5000 for back in range(-9, 30)},
+                                 unreadable=lambda kind, start: kind == "workouts" and number < 7))
+    calls = [sum(kind == "workouts" for kind, _ in windows) for windows in asked]
+    assert calls[4:8] == [1] * 4 and calls[8] > 1  # only the newest days, until a reply can be read
+    assert [sum("no longer ask" in w for w in result.warnings) for result in results] == [0, 0, 0, 1, 0, 0, 0, 0, 0]
+    assert min(start for kind, start in asked[8] if kind == "workouts") == _day(29)
+    assert results[8].counts["gaps"] == []

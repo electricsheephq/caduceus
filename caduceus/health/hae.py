@@ -280,12 +280,14 @@ def ingest_payload(samples, data: dict, source_id, *, run_state, counts, warning
     if not isinstance(data, dict):
         raise ValueError("payload must be an object")
     cleared = run_state.setdefault("cleared", set())
-    sample_keys = run_state.setdefault("sample_keys", set())
+    sample_keys = run_state.setdefault("sample_keys", {})
     sleep_sources_cleared = run_state.setdefault("sleep_sources_cleared", set())
     sleep_clear_from = run_state.get("sleep_clear_from")
     sleep_keep = run_state.get("sleep_keep", set())
     # Files only: rows a part-day may replace, and where newer stored data starts (see _plan_part_days).
     part_days, stops = run_state.get("part_days", {}), run_state.get("stops", {})
+    # Zips only: how late this file goes per (type, day). An entry two files give comes from the one that goes later.
+    ends = run_state.get("ends", {})
     pending, workouts = [], []
 
     def count_entry(kind, outcome):
@@ -336,7 +338,7 @@ def ingest_payload(samples, data: dict, source_id, *, run_state, counts, warning
         cleared.update(pairs)
         sleep_sources_cleared.update(sleep_sources)
         counts["samples_replaced"] += replaced
-        sample_keys.update(row[10] for row in pending)
+        sample_keys.update((row[10], ends.get((row[1], row[7]), "")) for row in pending)
         counts["samples"] = len(sample_keys)
         counts["workouts"] += added_workouts
         pending.clear()
@@ -367,7 +369,8 @@ def ingest_payload(samples, data: dict, source_id, *, run_state, counts, warning
                 count_skip(kind, exc)
                 continue
             count_entry(kind, "parsed")
-            rows = [row for row in rows if row[4] < stops.get((row[1], row[7]), "~")]
+            rows = [row for row in rows if row[4] < stops.get((row[1], row[7]), "~")
+                    and ends.get((row[1], row[7]), "") >= sample_keys.get(row[10], "")]
             if not rows:
                 continue
             if (name == "sleep_analysis" and "value" in entry
@@ -579,13 +582,6 @@ def _plan_part_days(samples, files, state, warnings):
     return stops
 
 
-def _age(file):
-    """Sort key for the files in one zip: the one that goes later, or has counted further that day, is the newer."""
-    ends = {kind: item["days"][max(item["days"])] for kind, item in file.items()}
-    return (max((day["last"] for day in ends.values()), default=""),
-            sum(_most(day["total"]) for kind, day in ends.items() if kind in _TOTALS))
-
-
 def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportResult:
     run = sources.begin_import(vault, src, "hae_json", PARSER_VERSION)
     if run is None:
@@ -611,12 +607,12 @@ def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportRe
                                 target.setdefault(day, set()).update(names)
                     state.update(_sleep_state(segments, summaries, warnings))
                     stops = _plan_part_days(samples, files, state, warnings)
-                    # Oldest first, so the newest member's figure stays when two give the same entry.
-                    for number in sorted(range(len(members)), key=lambda n: _age(files[n])):
+                    for member, file, stop in zip(members, files, stops):
                         _check_cancel(cancel)
-                        with archive.open(members[number]) as stream:
+                        with archive.open(member) as stream:
                             data = _read_json(stream)
-                        state["stops"] = stops[number]
+                        state.update(stops=stop, ends={(kind, day): figures["last"] for kind, item in file.items()
+                                                       for day, figures in item["days"].items()})
                         ingest_payload(samples, data, src.id, run_state=state, counts=counts, warnings=warnings, cancel=cancel)
                         sources.update_progress(vault, run.id, counts)
             else:
@@ -713,18 +709,24 @@ def _gaps(vault, source_id):
             for kind, first, last, tries in json.loads(row[0] or "[]")] if row else []
 
 
-def _remember_gaps(counts, warnings, gaps, unread, *, silent):
-    """Keep unread windows for the next sync; after GAP_TRIES more tries, say so once and let them go."""
-    found = []
-    for start, end, kind in sorted(unread, key=lambda window: (window[2], window[0])):
-        tries = max((tries + (not silent) for name, first, last, tries in gaps
-                     if name == kind and first <= start and end <= last), default=0)
+def _remember_gaps(counts, warnings, gaps, unread, readable, *, silent):
+    """Keep unread windows for the next sync; after GAP_TRIES more tries, say so once and let them go. If that kind gave no
+    readable reply at all, its windows wait at GAP_TRIES, not asked for, until it gives one."""
+    waiting, tried, found = {kind for kind, *_, tries in gaps if tries == GAP_TRIES}, {}, []
+    for start, end, kind in unread + [(first, last, kind) for kind, first, last, _ in gaps if kind in waiting]:
+        tried[kind, start, end] = 0 if kind in waiting else max(
+            (tries + (not silent) for name, first, last, tries in gaps if name == kind and first <= start and end <= last), default=0)
+    waits = (waiting | {window[0] for window, tries in tried.items() if tries >= GAP_TRIES}) - readable
+    for (kind, start, end), tries in sorted(tried.items()):
+        tries = GAP_TRIES if kind in waits else tries
         if found and found[-1][::3] == [kind, tries] and start <= found[-1][2] + timedelta(days=1):
             found[-1][2] = max(end, found[-1][2])
         else:
             found.append([kind, start, end, tries])
-    counts["gaps"] = [[kind, str(first), str(last), tries] for kind, first, last, tries in found if tries < GAP_TRIES]
-    if dropped := [f"{kind} {first} to {last}" for kind, first, last, tries in found if tries >= GAP_TRIES]:
+    counts["gaps"] = [[kind, str(first), str(last), tries] for kind, first, last, tries in found
+                      if tries < GAP_TRIES or kind in waits]
+    if dropped := [f"{kind} {first} to {last}" for kind, first, last, tries in found
+                   if tries >= GAP_TRIES and kind not in waiting]:
         warnings.append("Health Auto Export never gave a readable reply for these days, so later syncs no longer ask "
                         "for them: " + "; ".join(dropped))
 
@@ -750,7 +752,7 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
             gaps, unread, read = _gaps(vault, src.id), [], []
             for kind, start, stop in [(kind, start, through) for kind, start in starts.items()] + [
                     (kind, max(first, through - timedelta(days=3650)), min(last, since - timedelta(days=1)))
-                    for kind, first, last, _ in gaps]:
+                    for kind, first, last, tries in gaps if tries < GAP_TRIES]:
                 while start <= stop:
                     end = min(stop, start + timedelta(days=sizes[kind] - 1))
                     windows.append((start, end, kind))
@@ -826,7 +828,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
                 # Not one entry in any reply says nothing about these days: ask for all of them again, however often.
                 silent = not counts["metrics_ignored"] and not any(
                     sum(tally.values()) for tally in counts["entries_by_kind"].values())
-                _remember_gaps(counts, warnings, gaps, unread + read if silent else unread, silent=silent)
+                _remember_gaps(counts, warnings, gaps, unread + read if silent else unread,
+                               {kind for *_, kind in read}, silent=silent)
     except _Cancelled:
         status = "cancelled"
     except PermissionError:

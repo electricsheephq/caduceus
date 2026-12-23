@@ -238,7 +238,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   between, and finished days given as one total, are replaced whole. Stored data that goes later, or has the larger total
   when either side is one total for the day (for an average: when its source also has the next day), is newer: it stays,
   the file's overlapping entries are left out (`run_state["stops"]`) and a warning names the type and days. The same goes
-  for a stored night that is longer and ends later than the file's last summary. Zip members are read oldest first.
+  for a stored night that is longer and ends later than the file's last summary. If two zip members give the
+  same entry, the one whose data of that type goes later that day wins, then the later one in the zip.
 - **`sync_hae`:** `call(tool, arguments)` supplies Hermes MCP envelopes. Sleep requests start one day before
   `since`, in seven-day windows, with `sleep_clear_from=since` and no `sleep_keep`. Quantity windows span 14 days,
   workout windows 31 days. A logical window S–E sends plain-date `start=S`, `end=E+1 day`, including after
@@ -254,7 +255,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   "None of Health Auto Export's replies could be read, so nothing was imported. The next sync reads these days again."
   A succeeded run keeps its unreadable windows (all windows, when no reply held an entry) in `counts.gaps` as
   `[kind, first, last, tries]`. The next sync asks for them besides its own range, without moving `since`; after
-  `GAP_TRIES` (3) more unreadable replies one warning names the days and they are dropped. Syncs without entries use no try.
+  `GAP_TRIES` (3) more unreadable replies one warning names the days and they are dropped, or, if that
+  kind gave no readable reply at all, kept unasked (tries = 3) until a sync can read it again. Syncs without entries use no try.
   Succeeded runs store `through=today`; failed runs never advance the successful-sync watermark.
   A first sync starts at `today - (backfill_days - 1)`. Until a run of this source succeeds, the most recent
   earlier `hae_sync` run with a stored `since` preserves that start: takes the earlier of its `since` and the

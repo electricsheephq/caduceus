@@ -152,7 +152,8 @@ defaults to `health-auto-export`. If your server has another name, put that name
 defaults to 90 for the first sync, and a first sync that fails or is interrupted keeps that start for the next try.
 Later syncs start two days before the last day read in full. A day whose reply was too large is read again by the
 next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. If only some
-replies could not be read, later syncs ask for those days up to three more times, then say once that they are missing. A
+replies could not be read, later syncs ask for those days up to three more times, then say once that they are missing.
+If one kind of data was never readable, those days are asked for again as soon as it is. A
 sync whose replies were all empty does not count its days as read. When
 the server answers with an error, Caduceus reports a fixed message and never passes on the server's own text.
 The sync asks for whole days in the phone's own time zone. If no entry of one kind (health metrics, sleep or
