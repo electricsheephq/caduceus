@@ -2,10 +2,12 @@
 from bisect import bisect_right
 from datetime import date
 import json
+import sqlite3
 from statistics import mean
 
+from ..core.paths import vault_path
 from . import oura, trends
-from .oura_ext import DAY, EPOCH, SERIES, read_rows
+from .oura_ext import DAY, EPOCH, SERIES, read_rows, read_samples
 
 
 # Collection: metric, unit, field path. Contributor values are scores, even when
@@ -101,15 +103,61 @@ _FIELDS = {name: (collection, field) for collection, entries in DAY_METRICS.item
            for name, _, field in entries}
 _COLLECTION = {name: collection for collection, entries in OTHER_METRICS.items()
                for name, _, _ in entries}
+CORE_NIGHT_METRICS = frozenset(oura._DAY_FIELDS["sleep"])
 _DAY_US = 86_400_000_000
 
 
+def last_reads(collection, *, minimum=1):
+    """{day: start of the latest core sync that read it}, from syncs that lost no window and skipped no record.
+
+    A sync that returned fewer than *minimum* records of the collection says nothing about what left Oura. If the
+    computer's clock was set back later, the earliest later start stands in, so newer records never look older."""
+    starts = {}
+    if collection not in ("sleep", "workout"):
+        return starts
+    try:
+        with read_samples(vault_path()) as vault:
+            for started, since, through in read_rows(vault,
+                    "SELECT earliest,json_extract(counts_json,'$.since'),json_extract(counts_json,'$.through') "
+                    "FROM (SELECT *,min(started_at) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) "
+                    "AS earliest FROM import_run WHERE parser=?) WHERE status='succeeded' "
+                    "AND json_extract(counts_json,'$.documents_skipped')=0 "
+                    "AND json_extract(counts_json,?)>=? ORDER BY id", (oura.PARSER, f"$.documents.{collection}", minimum)):
+                first = date.fromisoformat(since)
+                for index in range((date.fromisoformat(through) - first).days + 1):
+                    starts[str(first + index * DAY)] = started
+    except sqlite3.Error:
+        return {}  # without the sync history every stored record counts
+    return starts
+
+
+def left_oura(reads, day, fetched_at):
+    """Every sync refreshes fetched_at, so a record older than the last read of its day is no longer in Oura."""
+    return day in reads and fetched_at[:19] < reads[day][:19]  # both UTC; runs are stamped in whole seconds
+
+
+def lost_nights(db):
+    """Days whose stored nights all left Oura. The core sync clears their hours but keeps their other readings."""
+    hours = {day for day, in db.execute("SELECT day FROM daily_rollup WHERE metric='sleep_hours'")}
+    reads, any_reads = last_reads("sleep"), last_reads("sleep", minimum=0)
+    stored, present = set(), set()
+    for day, kind, fetched_at in read_rows(db, "SELECT day,json_extract(record_json,'$.type'),fetched_at "
+                                           "FROM oura_document WHERE collection='sleep' AND day IS NOT NULL"):
+        stored.add(day)
+        if kind in oura._SLEEP_TYPES and not left_oura(reads if day in hours else any_reads, day, fetched_at):
+            present.add(day)
+    return stored - present
+
+
 def _documents(db, collection, first, last, projection="record_json"):
-    table = "oura_ext_document" if collection == "session" else "oura_document"
-    order = "seq DESC" if collection == "session" else "fetched_at DESC,id DESC"
-    for day, raw in read_rows(db, f"SELECT day,{projection} FROM {table} WHERE collection=? "
-                              f"AND day BETWEEN ? AND ? ORDER BY day,{order}", (collection, str(first), str(last))):
-        yield day, json.loads(raw)
+    table, fetched, order = (("oura_ext_document", "NULL", "seq DESC") if collection == "session" else
+                             ("oura_document", "fetched_at", "fetched_at DESC,id DESC"))
+    reads = last_reads(collection)
+    for day, raw, fetched_at in read_rows(db, f"SELECT day,{projection},{fetched} FROM {table} WHERE collection=? "
+                                          f"AND day BETWEEN ? AND ? ORDER BY day,{order}",
+                                          (collection, str(first), str(last))):
+        if not left_oura(reads, day, fetched_at):
+            yield day, json.loads(raw)
 
 
 def _winners(rows, *, nights):

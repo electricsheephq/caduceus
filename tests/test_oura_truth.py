@@ -145,3 +145,78 @@ def test_an_unknown_account_syncs_as_before(ring):
     ring.records = {"daily_sleep": [score(MARCH, 80)]}
     assert ring.sync()["status"] == "succeeded"
     assert ring.values("sleep_score") == {str(MARCH): 80}
+
+
+NIGHT = ("hrv_rmssd_sleep", "lowest_heart_rate_sleep", "breath_rate_sleep")
+
+
+def test_a_deleted_workout_stops_counting(ring):
+    ring.records = {"workout": [workout("gone", MARCH, 30), workout("kept", MARCH, 10)]}
+    ring.sync()
+    ring.records["workout"].pop(0)
+    ring.sync(MARCH + DAY)
+    assert ring.values("workout_minutes") == {str(MARCH): 10}
+    assert ring.values("workout_calories") == {str(MARCH): 100}
+    assert [row["id"] for row in ring.ask("oura", collection="workout")["records"]] == ["kept"]
+
+
+def test_a_rescored_night_replaces_the_old_one(ring):
+    ring.records = {"sleep": [night("old", MARCH, 8, 40)]}
+    ring.sync()
+    ring.records = {"sleep": [night("new", MARCH, 5, 60)]}
+    ring.sync(MARCH + DAY)
+    assert ring.values("night_total_sleep_duration") == {str(MARCH): 300}
+    assert ring.values("sleep_hours") == {str(MARCH): 5}
+    assert all(ring.values(metric) == {str(MARCH): 60} for metric in NIGHT)
+    assert [row["id"] for row in ring.ask("oura", collection="sleep")["records"]] == ["new"]
+    recovery = ring.ask("recovery", days=7)["contributors"]
+    assert next(row["value"] for row in recovery if row["signal"] == "resting_heart_rate") == 60
+
+
+@pytest.mark.parametrize("left", ["other-night", "no-night", "marked-deleted"])
+def test_a_deleted_night_leaves_no_readings(ring, left):
+    ring.records = {"sleep": [night("gone", MARCH, 8, 40)]}
+    ring.sync()
+    ring.records = {"other-night": {"sleep": [night("next", MARCH + DAY, 7, 50)]}, "no-night": {},
+                    "marked-deleted": {"sleep": [night("gone", MARCH, 8, 40, type="deleted")]}}[left]
+    ring.sync(MARCH + DAY)
+    expected = {str(MARCH + DAY): 50} if left == "other-night" else {}
+    assert ring.values("sleep_hours").keys() == expected.keys()
+    assert all(ring.values(metric) == expected for metric in NIGHT)
+
+
+@pytest.mark.parametrize("doubt", ["empty", "failed", "skipped", "unapproved"])
+def test_a_read_in_doubt_hides_nothing(ring, doubt):
+    ring.records = {"workout": [workout("w", MARCH, 30)], "sleep": [night("n", MARCH, 8, 40)]}
+    ring.sync()
+    ring.records = {"workout": [workout("x", MARCH + DAY, 10)], "sleep": [night("m", MARCH + DAY, 7, 50)]}
+    if doubt == "empty":
+        ring.records["workout"] = []
+    elif doubt == "failed":
+        ring.failing = {"daily_spo2": 404}
+    elif doubt == "skipped":
+        ring.records["workout"].append({"day": str(MARCH), "calories": 1})
+    else:
+        ring.connect(scope="personal stress")
+    ring.sync(MARCH + DAY)
+    assert ring.values("workout_minutes")[str(MARCH)] == 30
+    if doubt == "unapproved":
+        assert ring.values("hrv_rmssd_sleep") == {str(MARCH): 40}
+
+
+def test_records_older_than_the_reread_stay(ring):
+    ring.records = {"workout": [workout("old", MARCH, 30)]}
+    ring.sync()
+    ring.sync(MARCH + DAY)
+    ring.records = {"workout": [workout("new", MARCH + 30 * DAY, 10)]}
+    ring.sync(MARCH + 16 * DAY)
+    ring.sync(MARCH + 31 * DAY)
+    assert ring.values("workout_minutes") == {str(MARCH): 30, str(MARCH + 30 * DAY): 10}
+
+
+def test_a_clock_set_back_hides_nothing(ring):
+    ring.records = {"workout": [workout("w", MARCH, 30)]}
+    ring.sync(MARCH + 5 * DAY)
+    ring.failing = {"daily_spo2": 404}
+    ring.sync(MARCH + DAY)
+    assert ring.values("workout_minutes") == {str(MARCH): 30}

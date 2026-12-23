@@ -193,7 +193,7 @@ def _record_rows(db, collection, start, end):
     if collection not in oura.COLLECTIONS:
         yield from _extension_records(db, collection, start, end)
         return
-    sql = "SELECT record_json FROM oura_document WHERE collection=? AND category='wellness'"
+    sql = "SELECT record_json,day,fetched_at FROM oura_document WHERE collection=? AND category='wellness'"
     args = [collection]
     if start:
         sql += " AND (day IS NULL OR day>=?)"
@@ -201,8 +201,10 @@ def _record_rows(db, collection, start, end):
     if end:
         sql += " AND (day IS NULL OR day<=?)"
         args.append(str(end))
-    for raw, in ext.read_rows(db, sql + " ORDER BY day,fetched_at DESC,id DESC", args):
-        yield json.loads(raw)
+    reads = oura_metrics.last_reads(collection)
+    for raw, day, fetched_at in ext.read_rows(db, sql + " ORDER BY day,fetched_at DESC,id DESC", args):
+        if not oura_metrics.left_oura(reads, day, fetched_at):
+            yield json.loads(raw)
 
 
 def _extension_records(db, collection, start, end):

@@ -325,8 +325,9 @@ def _points(samples, metric, start=None, end=None):
             raise ValueError("invalid end date")
         args.append(_bound(end, end=True).isoformat())
     rows = samples.execute(sql + " ORDER BY day", args)
+    lost = oura_metrics.lost_nights(samples) if metric in oura_metrics.CORE_NIGHT_METRICS else ()
     return [{"day": r["day"], "value": r["value"], "n": r["n"],
-             "sources": json.loads(r["source_name"])} for r in rows]
+             "sources": json.loads(r["source_name"])} for r in rows if r["day"] not in lost]
 
 
 def metrics(samples) -> list[dict]:
