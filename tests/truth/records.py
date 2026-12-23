@@ -612,8 +612,11 @@ class Checker:
             self.found[rule] = Violation(SURFACE, self.seed, kind, rule, str(detail)[:900], list(self.person.faults), realism)
 
     def report(self, place, symptom, tag, detail, kind="SILENT_WRONG"):
-        if (place, symptom, tag) == ("labs", "wrong", "retracted") and self.person.has("rewrapped-import"):
+        older = any(self.person.has(name) for name in ("rewrapped-import", "retracted-then-old-copy", "corrected-then-old-copy"))
+        if (place, symptom, tag) == ("labs", "wrong", "retracted") and older:
             tag = "retracted-then-old-copy"  # the older file came again after the withdrawal
+        if (place, symptom, tag) == ("labs", "wrong", "corrected-then-old-copy") and self.person.has("rotating-urn"):
+            tag = "rotating-urn"
         rule = RULES.get((place, symptom, tag)) or RULES.get((place, symptom, None))
         if rule:
             self.add(rule[0], rule[1], (DOCUMENTED if tag in ("rotating-urn", "retracted-then-old-copy") else "") + str(detail), rule[2])
@@ -770,6 +773,8 @@ class Checker:
                 continue
             if named & {(copy.name or "").lower(), str(copy.code).lower(), f"{copy.system}|{copy.code}".lower()}:
                 continue
+            if wanted and "no visible test on file has this name" in answer.get("note", ""):
+                continue  # "WBC" for "Leukocytes": the answer says where the names are listed
             seen[copy.draw] = "missing"
             label = copy.unit or "unknown"
             if others.get(label, 0) > 0:

@@ -1004,7 +1004,8 @@ def other_account(person):
         return False
     person.mode[person.last] = "other-account"
     for collection in CORE:
-        for day in person.span:
+        # The stranger's 30 days can begin before this person's own.
+        for day in {*person.span, *(person.last - n * DAY for n in range(-1, 32))}:
             person.touch(collection, day, "other-account")
     return True
 

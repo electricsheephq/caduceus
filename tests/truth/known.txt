@@ -46,3 +46,6 @@ records corrected-start-date-does-not-replace-old  A start date corrected withou
 records correction-missed-when-export-renames-resources  An exporter that gives a record a new id in every file hides its corrections.
 records search-list-count  Search lists the copies two hospitals sent of one draw; the lab answer shows it once.
 apple hae-running-entry-hides-others  If the next file's first entry was still running at the last export, readings logged during it are taken for deleted.
+records corrected-date-leaves-old-result  A correction that moves a result to another day replaces the old one only if the record has an address or names the patient, or arrives last.
+records labs-other-units-count-uncoded  Asked by code, the answer also counts a result of the same name without a code, in its own spelling of the unit.
+oura extension-failed  Sessions, tags, workouts or heart rate whose request failed are missing until the next sync; the sync's reply says so.
