@@ -121,7 +121,7 @@ class Delivery(NamedTuple):
     last: str
     rows: list             # what it says
     truth: list            # what it would say if it held whole days (differs for since-last exports only)
-    shape: str             # xml, zip, daily, raw, hourly, sync
+    shape: str             # xml, zip, daily, raw or sync
 
 
 # ---------------------------------------------------------------- the person
@@ -230,13 +230,13 @@ def _apple(readings, at, tz, units, shape):
 
 
 def _hae(rng_merge, readings, at, tz, units, first, last, shape):
-    """Health Auto Export of the days first..last: one entry per day (daily, sync), per hour, or every reading (raw)."""
+    """Health Auto Export of the days first..last: one entry per day (daily, sync) or every reading (raw)."""
     rows, lo, hi = [], first.isoformat(), last.isoformat()
     seen = _visible(readings, at)
     if shape == "raw":
         for row in _apple(readings, at, tz, units, shape).rows:
-            day = _morning(row.start) if row.metric == "sleep_hours" else row.day
-            if lo <= day <= hi:
+            nights = (_morning(row.start), _morning(row.end)) if row.metric == "sleep_hours" else (row.day, row.day)
+            if lo <= nights[1] and nights[0] <= hi:
                 rows.append(row)
         return Delivery("hae", at, lo, hi, rows, rows, shape)
     groups = {}
@@ -244,8 +244,8 @@ def _hae(rng_merge, readings, at, tz, units, first, last, shape):
         if r.metric != "sleep_hours":
             start = _local(r.start, tz)
             if lo <= start.date().isoformat() <= hi:
-                groups.setdefault((r.metric, start.date(), start.hour if shape == "hourly" else 0), []).append(r)
-    for (metric, day, hour), group in sorted(groups.items(), key=lambda g: g[0]):
+                groups.setdefault((r.metric, start.date()), []).append(r)
+    for (metric, day), group in sorted(groups.items(), key=lambda g: g[0]):
         totals = {}
         for r in group:
             totals.setdefault(r.source, []).append(r.value)
@@ -256,7 +256,7 @@ def _hae(rng_merge, readings, at, tz, units, first, last, shape):
             value = round(sum(r.value for r in group) / len(group), 4)
         unit, factor, known = units[metric]
         text, value = _number(value, factor)
-        moment = datetime.combine(day, time(hour), tz)
+        moment = datetime.combine(day, time(0), tz)
         rows.append(Row(metric, "|".join(sorted(totals)), "", moment, moment, day.isoformat(), value, text, unit, known))
     for (day, source), (end, hours) in _summaries(seen, tz).items():
         if lo <= day <= hi:
@@ -416,8 +416,9 @@ def _newest(deliveries, pick):
     """Per metric and day, what the most recently exported delivery that covers the day says (absent: deleted)."""
     out = {}
     for delivery in sorted(deliveries, key=lambda d: d.at):
+        said = _days(pick(delivery))
         out = {key: value for key, value in out.items() if not _covers(delivery, *key)}
-        out.update(_days(pick(delivery)))
+        out.update({key: value for key, value in said.items() if _covers(delivery, *key) or key not in out})
     return out
 
 
@@ -473,8 +474,9 @@ def _explanations(deliveries, truth, first, second):
                 kept.setdefault((row.metric, row.source, row.start, row.end, row.text, row.stage), row)
         out.append(("apple-newer-export-only-adds", "SILENT_WRONG", "plausible",
                     merged(_days(kept.values()), second)))
-    out.append(("same-named-devices-added-up", "SILENT_WRONG", "ghost",
-                merged({k: v for d in apple for k, v in _days(d.rows, by_device=False).items()}, second)))
+    if any(row.device for d in apple for row in d.rows):
+        out.append(("same-named-devices-added-up", "SILENT_WRONG", "ghost", merged({k: v for d in apple for k, v in _days(d.rows, by_device=False).items()},
+                                                                                 second)))
     if apple and hae:
         out.append(("apple-half-day-beats-later-hae", "SILENT_WRONG", "common", merged(first, second)))
     if hae:
@@ -502,8 +504,10 @@ class Checker:
         self.seed, self.faults, self.found, self.told = seed, faults, {}, []
 
     def add(self, kind, rule, detail, realism="plausible"):
-        if kind.startswith("SILENT") and self.told:
-            kind, detail = "SYNC_ONLY", f"{detail}; the reply said {self.told[0][:120]!r}"
+        # A warning about an unread window speaks for that window's days only.
+        told = [w for w in self.told if rule.startswith("sync-unreadable") or "no data in the reply" not in w]
+        if kind.startswith("SILENT") and told:
+            kind, detail = "SYNC_ONLY", f"{detail}; the reply said {told[0][:120]!r}"
         self.found.setdefault(rule, Violation("apple", self.seed, kind, rule, detail[:900], list(self.faults), realism))
 
     def reply(self, reply, *, may_fail=False):
@@ -553,7 +557,7 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
         check.add("MISLABELLED", "body-fat-fraction-labelled-percent",
                   f"body_fat {day}: {truth.get((metric, day), [('?',)])[0][0]} % on the phone, answered as "
                   f"{point['value']} with unit '%'", "common")
-    rel = 1e-4 if metric == "blood_glucose" else 1e-6
+    rel = 1e-4 if metric in ("blood_glucose", "sleep_hours") else 1e-6   # rounded factor; hours given to 4 places
     keys = {day for m, day in truth if m == metric}
     for day in sorted(keys | set(points)):
         accepted = truth.get((metric, day), [])
@@ -582,10 +586,11 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
                         break
             else:
                 check.add("SILENT_MISSING" if got is None else "SILENT_WRONG", "unexplained-" + metric, detail)
-        elif match and not (sources == match[1] or (SPECS[metric].kind != "mean" and len(sources) == 1
-                                                   and sources <= match[1])):
-            named = {"Health Auto Export"} if sources == {"Health Auto Export"} else set()
-            if not named:   # the live sync's merged source name is documented as the app's name
+        elif match and sources != {"Health Auto Export"}:   # the live sync's entries carry the app's name (contracts)
+            named = [match[1]] + [p[metric, day][1] for p in (first, second)
+                                  if (metric, day) in p and close(p[metric, day][0], got, rel=rel)]
+            if not any(sources == names or (SPECS[metric].kind != "mean" and len(sources) == 1 and sources <= names)
+                       for names in named):
                 check.add("MISLABELLED", "sources-list", f"{metric} {day}: {sorted(sources)} for {sorted(match[1])}")
     _policy_text(check, metric, answer, points, first, second, scale)
     if answer["coverage"] != _coverage(points):
@@ -706,16 +711,18 @@ def _units(rng, metrics, provider, odd):
     return out
 
 
-def _server(delivery, *, unreadable=(), too_large=None, fail_after=None, inclusive=True):
+def _server(delivery, *, empty=False, unreadable=(), too_large=None, fail_after=None, inclusive=True):
     """Health Auto Export's MCP server over one delivery's daily rows. Returns the call Hermes would make."""
     calls = []
 
     def call(_server_name, tool, args, timeout=None):
-        calls.append(args)
-        if fail_after is not None and len(calls) > fail_after:
+        if fail_after is not None and len(calls) >= fail_after:
             return {"ok": False, "error": "server stopped"}
         if tool == "get_workouts":
             return {"ok": True, "result": json.dumps({"data": {"workouts": []}})}
+        calls.append(args)
+        if empty:
+            return {"ok": True, "result": json.dumps({"data": {"metrics": []}})}
         if len(calls) in unreadable:
             return {"ok": True, "result": "The request timed out."}
         first, last = args["start"], args["end"]
@@ -739,10 +746,12 @@ def _plan(rng):
                     "daily-and-hourly-zip"],
             "hae2": ["older-imported-last", "deleted-reading", "since-last-export", "older-last-in-zip",
                      "imported-again"],
-            "sync": ["unreadable-reply", "reply-too-large", "failed-half-way", "synced-abroad", "deleted-reading",
+            "sync": ["unreadable-reply", "empty-reply", "reply-too-large", "failed-half-way", "synced-abroad", "deleted-reading",
                      "weight-in-stone"],
             "both": ["energy-in-Cal", "older-imported-last", "imported-again"]}[route]
     faults = rng.sample(menu, rng.choices((0, 1, 2), (55, 36, 9))[0])
+    if "empty-reply" in faults:   # nothing is left for another server fault to spoil
+        faults = ["empty-reply"]
     return route, faults
 
 
@@ -848,12 +857,14 @@ def check(seed):
         truth, first, second = _truth(order)
         explanations = _explanations(order, truth, first, second)
         if "daily-and-hourly-zip" in faults:
-            extra = _days(hae(now, first_day, today, "hourly").rows)
             explanations.append(("hae-daily-and-hourly-added-up", "SILENT_WRONG", "plausible",
-                                 {k: v[0] + extra[k][0] for k, v in second.items() if k[0] == "steps" and k in extra}))
+                                 {k: 2 * v[0] for k, v in second.items() if k[0] == "steps"}))
         if "older-last-in-zip" in faults:
             explanations.insert(0, ("hae-zip-older-member-wins", "UNSTABLE", "plausible",
                                     _zip_older_last(order[0])))
+        if "empty-reply" in faults:   # what the server sends while the phone's health data is locked is not known here
+            explanations.insert(0, ("sync-empty-reply-counts-as-read", "SILENT_MISSING", "plausible",
+                                    {key: None for key in truth}))
         if "unreadable-reply" in faults:
             explanations.insert(0, ("sync-unreadable-window-never-read-again", "SILENT_MISSING", "plausible",
                                     {key: None for key in truth}))
@@ -922,7 +933,7 @@ def _deliver(home, checker, rng, order, faults, tz, today):
                 extra += _stages(delivery)
             body, name = json.dumps({"data": _entries(delivery, extra)}), f"HealthAutoExport-{number}.json"
             if "daily-and-hourly-zip" in faults:
-                hourly = _HOURLY(delivery)
+                hourly = _hourly(delivery)
                 body, name = _zip([("daily.json", body), ("hourly.json", json.dumps({"data": hourly}))]), "health.zip"
         if "truncated-file" in faults and rows:
             cut = body[:int(len(body) * 0.7)]
@@ -943,7 +954,7 @@ def _stages(delivery):
             if r.stage == "summary"]
 
 
-def _HOURLY(delivery):
+def _hourly(delivery):
     """The day's steps again as two hourly entries, as a second automation in the same folder writes them."""
     rows = []
     for r in delivery.rows:
@@ -966,6 +977,7 @@ def _sync(home, checker, rng, delivery, faults, number, total, today):
         checker.reply(home.capture(op="sync", source="hae"), may_fail=True)
     if number == 0 and "unreadable-reply" in faults:
         options["unreadable"] = (rng.randint(1, 3),)
+    options["empty"] = number == 0 and "empty-reply" in faults
     home.ctx.call_mcp = _server(delivery, **options)
     reply = checker.reply(home.capture(op="sync", source="hae"), may_fail="unreadable-reply" in faults)
     if reply.get("status") == "failed" and "unreadable-reply" in faults:
