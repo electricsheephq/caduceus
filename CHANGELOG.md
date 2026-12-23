@@ -21,6 +21,11 @@ could leave out last night because nobody had synced, without a warning.
   counts as a question.
 - **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
 
+**Fixed: the daily check took today's steps for a full day.** After two quiet days, the first steps of the morning could
+be reported as an unusually low average. Steps now compare the last three full days. And if something could not be
+checked, for example because today's resting heart rate isn't there yet, the check says why. We found this by letting a
+real model answer questions about invented people.
+
 **Known limits**
 - A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
 - For Oura, Conduit and Health Auto Export only the newest day is checked: if part of today is there, or Oura counts a nap
