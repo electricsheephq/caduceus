@@ -711,10 +711,10 @@ class Run:
                 return "SYNC_ONLY", "failed-last-sync-not-mentioned-in-the-answer", "plausible"
             if self.person.lower_backfill:
                 return silent, "phone-lowered-backfill-skips-failed-window", "ghost"
+            if (self.person.syncs[-1] - day).days > 61:
+                return silent, "data-later-than-62-days", "plausible"
             if tool.path == "conduit":
                 return silent, "conduit-late-data-never-read", "common"
-            if (self.person.syncs[0] - day).days > 61:
-                return silent, "phone-empty-first-sync-loses-older-history", "plausible"
             return silent, tool.path + "-late-data-never-read", "common"
         if cell is None:
             return "SILENT_WRONG", tool.path + "-vanished-metric-keeps-old-value", "plausible"

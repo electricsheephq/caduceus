@@ -39,6 +39,4 @@ phone conduit-drops-a-summary-without-avg  A Conduit summary without an average 
 phone conduit-vanished-metric-keeps-old-value  A value is removed only beside another value of the same request and day.
 phone failed-last-sync-not-mentioned-in-the-answer  A failed sync is not mentioned when its source gave nothing for that question.
 phone refused-value-missing-or-stale-in-the-answer  The sync's reply counts refused values; the answer doesn't.
-phone phone-late-data-never-read  Data that reaches the phone more than 62 days late is not read.
-phone eva01-late-data-never-read  As phone-late-data-never-read.
-phone conduit-late-data-never-read  As phone-late-data-never-read.
+phone data-later-than-62-days  A sync reads the last 62 days again; data that reaches the phone later is not read.
