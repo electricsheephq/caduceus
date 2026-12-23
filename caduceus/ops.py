@@ -731,8 +731,8 @@ def courses(vault, events) -> list[dict]:
 
 
 def _drug_start(vault, drug: str, policy, others=None) -> tuple[date | None, int]:
-    """The day the latest recorded course of *drug* began, and how many matching starts the policy hid. The other
-    visible starts are added to *others*. A start the records give only to the month or year is no pivot."""
+    """The latest recorded start of *drug* (the current course when it was stopped and restarted), and how many
+    matching starts the policy hid. A start the records give only to the month or year is no pivot."""
     rows = [r for r in vault.execute(
         "SELECT * FROM medication_event WHERE event IN ('start','stop') ORDER BY occurred_on,id")
         if same_drug(drug, r["drug"]) or same_drug(drug, r["brand"] or "")]

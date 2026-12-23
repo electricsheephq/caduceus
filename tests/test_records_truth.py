@@ -344,7 +344,7 @@ def test_a_range_for_another_group_is_not_this_persons_range(chart, ranges, show
     assert point.get("reference_range_by_group", False) is (shown == (None, None))
     assert len(point["reference_ranges"]) == len(ranges)
     page = chart.page(specialty="oncology")
-    assert ("differs by group: see the record" if shown == (None, None) else "13 to 17") in page
+    assert ("given per group, such as sex or age" if shown == (None, None) else "13 to 17") in page
     plan = next(a for a in ops.capture_tool(chart.ctx, {"op": "session_plan"})["areas"] if a["key"] == "own_numbers")
     assert plan["items"][0]["range_flag"] == ("unknown" if shown == (None, None) else "within")
 

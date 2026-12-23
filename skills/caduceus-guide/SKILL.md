@@ -86,7 +86,7 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 | Weight, steps, sleep or heart rate over time | `caduceus_trend op=series metric=…`; `op=metrics` lists them |
 | Oura daily scores and what drove them | `caduceus_trend op=scores from=… to=…`, up to 31 days |
 | Muscle, protein or waist on a weight-loss medicine | `caduceus_trend op=compare metric=lean_mass drug=…`, then `metric=weight`, `metric=protein` and `metric=waist` |
-| Before and after a medication | `caduceus_trend op=compare metric=… drug=…` (uses the recorded start date; the after window runs to the latest data, up to a year, unless you pass `after_days`) |
+| Before and after a medication | `caduceus_trend op=compare metric=… drug=…` (uses the recorded start date; mention any `other_starts`; the after window runs to the latest data, up to a year, unless you pass `after_days`) |
 | A lab over time (HbA1c, LDL …) | `caduceus_trend op=labs lab=…`. If it returns `matches`, several tests share that name: ask again with the right `query`. Name the test as `name` gives it, and mention `other_tests` |
 | Anything else in the vault | `caduceus_search query=…`, then `ref=…` for the full record |
 | Every recorded medication (or condition, note…) | `caduceus_search kinds=["medication"]` with no query. A search with words returns only matches, never the full list |

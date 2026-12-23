@@ -372,10 +372,9 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
                    if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
         points.sort(key=lambda p: fhir._instant(p["date"]))
-        for p in points:
-            if p.get("converted_from"):  # only a converted number is rounded, never a recorded one
-                p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
-                p["reference_range"] = dict(zip(p["reference_range"], limits))
+        for p in (p for p in points if p.get("converted_from")):  # only these are rounded, never a recorded number
+            p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
+            p["reference_range"] = dict(zip(p["reference_range"], limits))
         if lab_codes is not None:  # the same name under another code, or with none
             same = "HbA1c" if lab in fhir.ALIASES["hba1c"] else label
             series["other_tests"] = [t for t in _lab_matches(vault, same, policy)[0] if t["query"] not in selected
@@ -423,6 +422,8 @@ def _result_day(when, fhir) -> str:
 def _point_range(point) -> str:
     if point.get("reference_range_mismatch"):
         return "not comparable: different units"
+    if point.get("reference_range_by_group"):
+        return "given per group, such as sex or age"
     return _range(point.get("reference_range"))
 
 

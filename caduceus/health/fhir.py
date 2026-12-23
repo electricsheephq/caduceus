@@ -27,6 +27,7 @@ REPORT_TYPES = ("DiagnosticReport", "DocumentReference", "Composition", "Imaging
 MAX_ATTACHMENT = 2 << 20
 MAX_NARRATIVE = 200_000
 LOINC = "http://loinc.org"
+UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*(?:Z|[+-]00:00)")
 ALIASES = {"hba1c": ("4548-4", "17856-6", "59261-8"),
            "glucose": ("2345-7", "2339-0", "1558-6"),
            "ldl": ("13457-7", "18262-6", "2089-1")}
@@ -247,8 +248,7 @@ def _order(new, old):
     """Above 0 when document *new* is the newer version: by status (preliminary, final, corrected), then by
     ``meta.lastUpdated`` or ``issued`` where both give it."""
     times = [[_instant(v) for v in (_report_object(d.get("meta")).get("lastUpdated"), d.get("issued"))] for d in (new, old)]
-    return _report_rank(new) - _report_rank(old) or next(
-        ((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
+    return _report_rank(new) - _report_rank(old) or next(((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
 
 
 def _replaces(new, old, identity):
@@ -264,9 +264,6 @@ def _replaces(new, old, identity):
     if _report_rank(document) == 2 and row["id"] > old_row["id"]:
         return order >= 0
     return order > 0 and (":" in identity or None not in patients)
-
-
-UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*(?:Z|[+-]00:00)")
 
 
 def current_results(rows):
@@ -316,11 +313,6 @@ def _skip(counts, kind, reason):
     key = f"skipped:{kind}:{reason}"
     counts[key] = counts.get(key, 0) + 1
 
-
-def _medication_name(resource):
-    """The drug's name, from its concept or from a reference that carries only a display name."""
-    named = _report_object(resource.get("medicationReference")).get("display")
-    return _display(resource.get("medicationCodeableConcept")) or (named if isinstance(named, str) else None)
 
 
 def _medications(vault, resource, source_id, name, counts=None, full_url=None):
@@ -556,7 +548,7 @@ def _retract(vault, resource, kind, counts, full_url=None):
     if identity is None:
         return
     if kind.startswith("Medication"):
-        name = _medication_name(resource)
+        name = _display(resource.get("medicationCodeableConcept"))
         period = resource.get("effectivePeriod") or {}
         start, _ = _date_value(period.get("start") or resource.get("effectiveDateTime") or resource.get("authoredOn"))
         _retract_medications(vault, identity, counts, drug=name.strip().lower() if name else None, start=start)
@@ -1175,7 +1167,7 @@ def _retract_report(vault, resource, counts, full_url=None, resolver=None):
 
 
 def ingest(vault, document, source_id, *, cancel=None, run_id=None):
-    """Shared local ingestion. One malformed record is skipped and counted; the rest of the file is read."""
+    """Shared local ingestion; each resource and its index rows commit together."""
     counts = {"observation": 0, "condition": 0, "medication": 0, "report": 0, "ignored": 0,
               "ignored_by_type": {}, "observation_by_category": {}}
     resources, current = [(document, None)], {}
@@ -1192,7 +1184,7 @@ def ingest(vault, document, source_id, *, cancel=None, run_id=None):
 
 
 def _ingest(vault, resources, current, counts, source_id, cancel, run_id):
-    """Each resource and its index rows commit together. *current* holds the one being read, for the caller."""
+    """*current* names the record being read, so that a malformed one is skipped and counted and the rest is read."""
     processed = 0
     resolver = None
     while resources:
@@ -1249,7 +1241,8 @@ def _ingest(vault, resources, current, counts, source_id, cancel, run_id):
             if status not in allowed and status != "stopped":
                 _skip(counts, kind, "status")
                 continue
-            name = _medication_name(resource)
+            name = _display(resource.get("medicationCodeableConcept") or {
+                "text": _report_object(resource.get("medicationReference")).get("display")})
             if not name or not name.strip():
                 _skip(counts, kind, "name")
                 continue
@@ -1476,7 +1469,8 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "reference_ranges": _reference_ranges(document),
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
-               "_quantity": _stored_quantity(document), "_system": r["code_system"]})
+               "_quantity": _stored_quantity(document), "_system": r["code_system"],
+               "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):
         raise ValueError("invalid series date bound")
@@ -1493,7 +1487,13 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         quantity = point.pop("_quantity")
         system = point.pop("_system")
         original_units = {quantity.get("unit"), quantity.get("code"), point["unit"]} - {None, ""}
-        first_range = next(iter(point["reference_ranges"]), {})
+        ranges = point.pop("_ranges")
+        if len(ranges) > 1:  # the one meant for anyone, or none when each is for a sex, an age or a purpose
+            ranges = [_read_bounds(x) for x in ranges if not (x.get("appliesTo") or x.get("age"))
+                      and "normal" in json.dumps(x.get("type") or "normal").lower()]
+            point["reference_range"] = {k: _number(ranges[0].get(k, {}).get("value")) if ranges else None for k in ("low", "high")}
+            point.update({} if ranges else {"reference_range_by_group": True})
+        first_range = _read_bounds(ranges)
         if any(bound.get(key) and bound[key] not in original_units
                for bound in (first_range.get("low", {}), first_range.get("high", {})) for key in ("unit", "code")):
             point["reference_range_mismatch"] = True

@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import zipfile
+from contextlib import suppress
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -207,6 +208,7 @@ def import_apple_health(samples, vault, src, *, preference=None, cancel=None) ->
         return ImportResult("skipped", source_id=src.id)
     counts = {"records": 0, "samples": 0, "workouts": 0, "activity_summaries": 0, "me_skipped": 0, "skipped": 0}
     status, errors, warnings = "succeeded", [], []
+    before = samples.total_changes
     try:
         if cancel is not None and cancel.is_set():
             status = "cancelled"
@@ -258,6 +260,9 @@ def import_apple_health(samples, vault, src, *, preference=None, cancel=None) ->
         errors = [f"{type(exc).__name__}: Apple Health import failed"]
         if isinstance(exc, ValueError) and str(exc) == EXPORT_XML_ERROR:
             errors = [EXPORT_XML_ERROR]  # Fixed selection error, with no input excerpts.
+        if samples.total_changes != before:  # the samples stored before the failure count in trends too
+            with suppress(Exception):
+                recompute_rollups(samples, preference)
     warnings += fhir.warning_messages(counts) + errors
     sources.finish_import(vault, run.id, counts=counts, status=status, errors=warnings)
     return ImportResult(status, run.id, src.id, counts, warnings)
