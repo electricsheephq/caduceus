@@ -12,7 +12,9 @@ import math
 import os
 import re
 import tempfile
+from collections import Counter
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from .core.policy import Category, allowed, categorize, text_visible
@@ -68,7 +70,7 @@ _UNIT = {"count/min": "bpm", "count": "steps"}
 
 
 def _value(value) -> str:
-    """A result as it was recorded: 8.1, 168 or 0.95, never 8.10 or 168.00."""
+    """A result as it was recorded: 0.004, 8.1 or 168, never 0, 8.10 or 168.00."""
     if value is None:
         return "–"
     try:
@@ -77,7 +79,7 @@ def _value(value) -> str:
         return _e(value)
     if not math.isfinite(number):
         return "–"
-    return f"{number:,.2f}".rstrip("0").rstrip(".")
+    return f"{Decimal(repr(number)):,f}".removesuffix(".0")
 
 
 def _medications(vault) -> list[dict]:
@@ -106,8 +108,9 @@ def _not_current(m) -> bool:
 
 def _current(meds) -> list[str]:
     last = {}
-    for m in meds:
-        last[m["drug"]] = m
+    # Every event in order: a row of the table can hold a prescription written after the next row's day.
+    for m in sorted((e for m in meds for e in (m, *m["renewed"])), key=lambda e: (e["occurred_on"] or "", e["id"])):
+        last[m["drug"]] = {**m, "note": m["own_note"]}
     return [drug for drug, m in last.items() if m["event"] != "stop" and not _not_current(m)]
 
 
@@ -139,7 +142,10 @@ def _meds_section(meds, hidden) -> tuple[str, int]:
     brand, dose = any(m["brand"] for m in meds), any(m["dose"] for m in meds)  # no empty columns
 
     def row(m):
-        event = _EVENT.get(m["event"], m["event"]) + (" (no longer taken; stop date unknown)" if _not_current(m) else "")
+        event, again = _EVENT.get(m["event"], m["event"]), m["renewed"]
+        if again:
+            event += f"; prescribed again {len(again)} time{'s'[:len(again) - 1]}, last on {again[-1]['occurred_on']}"
+        event += " (no longer taken; stop date unknown)" if _not_current(m) else ""
         cells = [display_drug(m["drug"])] + ([m["brand"] or ""] if brand else []) + [event]
         cells += ([m["dose"] or ""] if dose else []) + [(m["occurred_on"] or "")[:10] or "date unknown",
                                                         _SOURCE.get(m["source"], m["source"])]
@@ -285,6 +291,28 @@ def _pivot_start(starts):
     return (chosen or starts)[-1]
 
 
+def _medicine(name) -> str:
+    """A medication's name without its strength: "24 HR metformin 500 mg tablet" -> "metformin"."""
+    name = re.sub(r"^\d+ hr ", "", " ".join(name.casefold().split()))
+    return re.split(r"\s+\d[\d.,]*\s*(?:mg|mcg|ug|g|ml|iu|units?|meq|mmol|%)", name)[0]
+
+
+def _course_day(vault, meds, latest) -> str | None:
+    """The day the chat compares around for this medicine: the first of its course, whatever the strength."""
+    from .ops import canonical_drug, course_starts, same_drug
+
+    name = _medicine(latest["drug"])
+    asked = canonical_drug(latest["drug"]) or name
+
+    def alike(other):  # "levothyroxine" and "levothyroxine sodium", never "insulin glargine" and "insulin lispro"
+        return f"{name} ".startswith(f"{other} ") or f"{other} ".startswith(f"{name} ")
+
+    events = [e for m in meds for e in (m, *m["renewed"])
+              if alike(_medicine(e["drug"])) or any(same_drug(asked, n) for n in (e["drug"], e["brand"]) if n)]
+    days = [course["date"] for course in course_starts(vault, events) if _is_day(course["date"])]
+    return days[-1][:10] if days else None
+
+
 def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
     trends_mod = _module("health.trends")
     if trends_mod is None:
@@ -294,6 +322,7 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
     blocks, start = [], today - timedelta(days=365)
     starts = [m for m in meds if m["event"] == "start" and _is_day(m["occurred_on"])]
     latest = _pivot_start(starts)
+    begun = latest and _course_day(vault, meds, latest)
     markers = _markers(starts)
     daily = {metric: trends_mod._points(samples, metric, start, today) for metric, _label in TREND_METRICS}
     for metric, label in TREND_METRICS:
@@ -305,15 +334,16 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
                                    markers=markers)
         cov = series.get("coverage") or {}
         text = ""
-        if latest and metric in ("weight", "lean_mass"):
-            pivot = date.fromisoformat(latest["occurred_on"][:10])
-            from .ops import default_after_days, short_drug
+        if begun and metric in ("weight", "lean_mass"):
+            from .ops import canonical_drug, default_after_days, display_drug, short_drug
 
+            pivot = date.fromisoformat(begun)
             # The same window as caduceus_trend op=compare, so the brief and the chat give the same numbers.
             cmp, _err = _try(_lane(trends_mod.compare_windows), samples, metric, pivot=pivot, before_days=28,
                              after_days=default_after_days(samples, metric, pivot, today))
             if cmp:
-                text = _compare_text(cmp, unit, short_drug(latest["drug"]))
+                known = canonical_drug(latest["drug"])
+                text = _compare_text(cmp, unit, short_drug(latest["drug"]) if known else display_drug(_medicine(latest["drug"])))
         first_day, last_day = str(cov.get("first_day") or ""), str(cov.get("last_day") or "")
         gaps = sum(1 for g in cov.get("gaps") or []  # only gaps inside the data, not the months before it began
                    if first_day <= str(g.get("start", "")) and str(g.get("end", "")) <= last_day)
@@ -334,9 +364,10 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
 
 
 def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
-    from .ops import lab_series
+    from .ops import _lab_matches, lab_series
 
-    if _module("health.fhir") is None:
+    fhir = _module("health.fhir")
+    if fhir is None:
         return "", 0
     if not allowed(policy, Category.RECORDS):
         return "", 1
@@ -346,7 +377,6 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     if lab_codes is not None:
         # Read only the requested codes, without the discovery list's 300-series cap. U3b's query and
         # series helpers retain code-system boundaries, conversions, privacy and recorded ranges.
-        fhir = _module("health.fhir")
         selected = {}
         for row in vault.execute(
                 "SELECT code_system,code,name,value_text,raw_json,category,interpretation,unit FROM observation "
@@ -369,26 +399,42 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             continue
         if series.get("asked"):
             label = series["name"]
-        points = [p for p in series.get("points") or []
-                  if p.get("value") is not None or lab_codes is not None]
-        if lab_codes is not None:
-            for point in series.get("unplotted_points") or []:
-                if (point.get("value_text") and point.get("unit") in (None, "", series.get("unit"))
-                        and point not in points):
-                    points.append(point)
-            points.sort(key=lambda p: p["date"])
-        others = "; ".join(test["name"] for test in series.get("other_tests") or [])
+        points = [p for p in series.get("points") or [] if p.get("value") is not None or p.get("value_text")]
+        points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
+                   if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
+        points.sort(key=lambda p: fhir._instant(p["date"]))
+        for p in (p for p in points if p.get("converted_from")):  # only these are rounded, never a recorded number
+            p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
+            p["reference_range"] = dict(zip(p["reference_range"], limits))
+        if lab_codes is not None:  # the same name under another code, or with none
+            same = "HbA1c" if lab in fhir.ALIASES["hba1c"] else label
+            series["other_tests"] = [t for t in _lab_matches(vault, same, policy)[0] if t["query"] not in selected
+                                     and (t["rank"] == 0 or same == "HbA1c")]
+        others = "; ".join(test["name"] + (f" ({test['query']})" if test["name"] == label else "")
+                           for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
+        blank = [p for p in series.get("unplotted_points") or [] if not p.get("value_text")]
+        units = Counter(series.get("other_units") or {})
+        units.subtract(p.get("unit") or "unknown" for p in (*points, *blank) if p.get("unit") != series.get("unit"))
+        left = {"older": len(points) - 12, **{f"in {u}" if u != "unknown" else "with no unit": n for u, n in units.items()},
+                "with no readable value": len(blank)}
+        converted = Counter(f"from {p['converted_from']}" for p in points[-12:] if p.get("converted_from"))
+        for lead, parts in (("converted", converted), ("not shown", left)):
+            text = "; ".join(f"{n} {what}" for what, n in parts.items() if n > 0)
+            others = (f"<p class='note'>Results {lead}: {_e(text)}.</p>" if text else "") + others
         if not points:
             if others:
                 blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{others}</div>")
             continue
         unit = series.get("unit") if isinstance(series.get("unit"), str) else ""
         chart = ""
-        if trends_mod is not None and unit and len(points) > 1:
+        numbers = [abs(p["value"]) for p in points if p.get("value") is not None]
+        if trends_mod is not None and unit and len(numbers) > 1 and max(numbers) >= 0.1:  # its axis has two decimals
             chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
+            if words := len(points) - len(numbers):
+                chart += f"<p class='note'>Not in the chart: {words} recorded with a sign or in words.</p>"
         rows = "".join(
-            f"<tr><td>{_e(str(p.get('date'))[:10])}</td><td>"
+            f"<tr><td>{_e(_result_day(p['date'], fhir))}</td><td>"
             f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
@@ -399,9 +445,17 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld
 
 
+def _result_day(when, fhir) -> str:
+    """The recorded day. A time given in UTC may fall on another day for the patient, so it is printed as it is."""
+    utc = fhir.UTC_TIME.fullmatch(when)
+    return f"{utc[1]} {utc[2]} UTC" if utc else when[:10]
+
+
 def _point_range(point) -> str:
     if point.get("reference_range_mismatch"):
         return "not comparable: different units"
+    if point.get("reference_range_by_group"):
+        return "given per group, such as sex or age"
     return _range(point.get("reference_range"))
 
 
@@ -482,7 +536,7 @@ def _lane(fn):
 
 
 def write_brief(vault, samples, out_dir, *, policy, today=None, specialty="general", questions=None) -> Path:
-    from .ops import medication_visible
+    from .ops import courses, medication_visible
     from .tools import ToolError
 
     specialties = json.loads((Path(__file__).parent / "knowledge" / "data" / "specialties.json").read_text(encoding="utf-8"))
@@ -498,7 +552,7 @@ def write_brief(vault, samples, out_dir, *, policy, today=None, specialty="gener
     # Each medication passes the policy on its own category (a contraceptive is reproductive), once, here: every
     # section below sees only the medications the policy shows.
     meds = [m for m in recorded if medication_visible(policy, m["category"], text=medication_text(vault, m))]
-    hidden_meds = len(recorded) - len(meds)
+    hidden_meds, meds = len(recorded) - len(meds), courses(vault, meds)
     sections, withheld = [], 0
     for build in (lambda: _allergies_section(vault, policy, meds), lambda: _meds_section(meds, hidden_meds),
                   lambda: _procedures_section(vault, policy), lambda: _trend_section(vault, samples, meds, policy, today),

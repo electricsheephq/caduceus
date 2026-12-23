@@ -709,21 +709,93 @@ def same_drug(asked: str, recorded: str) -> bool:
     return asked_l == recorded_l or (len(asked_l) >= 4 and (asked_l in words or (canonical or "") in words))
 
 
-def _drug_start(vault, drug: str, policy) -> tuple[date | None, int]:
+def _written(vault) -> set[str]:
+    """The medication rows whose day is only when a prescription was written (``authoredOn``), not when it was first taken."""
+    return {row[0] for row in vault.execute(
+        "SELECT ref FROM search_doc WHERE kind='medication' AND ref NOT LIKE 'user:%' AND json_extract(body,'$.authoredOn') "
+        "NOT NULL AND coalesce(json_extract(body,'$.effectivePeriod.start'),json_extract(body,'$.effectiveDateTime')) IS NULL")}
+
+
+def _stopped(event) -> bool:
+    return event["source"] == "fhir" and '"status": "stopped"' in (event.get("own_note", event["note"]) or "")
+
+
+def _ended(event, events) -> bool:
+    """A prescription the record calls stopped, without saying when."""
+    return (_stopped(event) and
+            not any(e["event"] == "stop" and e["drug"] == event["drug"] and e["occurred_on"] >= event["occurred_on"] for e in events))
+
+
+def courses(vault, events) -> list[dict]:
+    """The events in order, with repeat prescriptions of one name in one row: under ``renewed`` of the first, which takes
+    the last one's status. Another strength or combination is another name, so no medicine is ever left out."""
+    written, begun, found = _written(vault), {}, []
+    for event in ({**event, "renewed": [], "own_note": event["note"]} for event in events):
+        name = " ".join(event["drug"].casefold().split())
+        first = begun.get(name)
+        # A record that says "no longer taken" is not hidden under a start the user recorded.
+        joins = first and (first["source"] == "fhir" or '"current": false' not in (event["note"] or ""))
+        if event["event"] == "start" and joins and event["source"] == "fhir" and str(event["id"]) in written:
+            first["renewed"].append(event)
+            if first["source"] == "fhir":  # what the user said about their own start stays
+                first["note"] = event["note"]
+        else:
+            found.append(event)
+            if event["event"] == "start":
+                begun[name] = event
+        if event["event"] == "stop":  # the user stops a medicine, a record only its own prescription
+            for other in [n for n in begun if n == name or event["source"] == "user" and same_drug(event["drug"], n)]:
+                del begun[other]
+        elif event["event"] == "start" and _ended(event, events):
+            del begun[name]
+    return found
+
+
+def course_starts(vault, events) -> list[dict]:
+    """When the courses of one medicine began, from its start and stop events: {"date", "renewals"}. A prescription written
+    while another of any strength still runs continues the course."""
+    written, taking, found = _written(vault), {}, []  # taking: name -> since when
+    for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop", e["id"])):
+        name = " ".join(event["drug"].casefold().split())
+        if event["event"] == "stop":
+            again = taking.get(name, event["occurred_on"]) < event["occurred_on"] and any(
+                e["event"] == "start" and e["drug"] == event["drug"] and e["occurred_on"] == event["occurred_on"] and
+                str(e["id"]) in written and not _stopped(e) for e in events)  # one ended the day the next was written
+            if event["source"] != "fhir":
+                taking = {}
+            elif not again:
+                taking.pop(name, None)
+        elif event["event"] == "start":
+            if taking and event["source"] == "fhir" and str(event["id"]) in written:
+                found[-1]["renewals"].append(event["occurred_on"])
+            else:
+                found.append({"date": event["occurred_on"], "renewals": []})
+            if _ended(event, events):
+                taking.pop(name, None)
+            else:
+                taking.setdefault(name, event["occurred_on"])
+    return found
+
+
+def _drug_start(vault, drug: str, policy, others=None) -> tuple[date | None, int]:
     """The latest recorded start of *drug* (the current course when it was stopped and restarted), and how many
     matching starts the policy hid. A start the records give only to the month or year is no pivot."""
     rows = [r for r in vault.execute(
-        "SELECT * FROM medication_event WHERE event='start' ORDER BY occurred_on")
+        "SELECT * FROM medication_event WHERE event IN ('start','stop') ORDER BY occurred_on,id")
         if same_drug(drug, r["drug"]) or same_drug(drug, r["brand"] or "")]
-    shown = [r for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
-    starts = [r["occurred_on"] for r in shown if r["occurred_on"] and _ISO_DAY.match(r["occurred_on"])]
-    hidden = len(rows) - len(shown)
+    seen = [dict(r) for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
+    shown = course_starts(vault, seen)
+    starts = [c["date"] for c in shown if c["date"] and _ISO_DAY.match(c["date"])]
+    hidden = sum(r["event"] == "start" for r in rows) - sum(r["event"] == "start" for r in seen)
+    if starts and others is not None:
+        others += [{"date": day, "renewal": i > 0} for c in shown for i, day in enumerate((c["date"], *c["renewals"]))
+                   if day != starts[-1]]
     if starts:
         return date.fromisoformat(starts[-1][:10]), hidden
     if hidden:
         return None, hidden
     if shown:
-        raise ToolError(f"the recorded start of {drug} has no day (only {shown[-1]['occurred_on']}): give a pivot date")
+        raise ToolError(f"the recorded start of {drug} has no day (only {shown[-1]['date']}): give a pivot date")
     raise ToolError(f"no start date recorded for {drug}: record it with caduceus_capture op=medication")
 
 
@@ -927,7 +999,7 @@ def trend_tool(ctx, args: dict) -> dict:
             if drug_pivot:
                 if not args.get("drug"):
                     raise ToolError("give a pivot date or a drug whose start date is recorded")
-                pivot, hidden = _drug_start(store.vault, drug, policy)
+                pivot, hidden = _drug_start(store.vault, drug, policy, other_starts := [])
                 if pivot is None:  # the drug's start is hidden: nothing about it, not even its date
                     result = {"metric": metric, **_withheld(hidden)}
                     if note:
@@ -947,6 +1019,8 @@ def trend_tool(ctx, args: dict) -> dict:
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
+                if other_starts:
+                    result["other_starts"] = other_starts
             start, end = pivot - timedelta(days=before_days), pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
@@ -1068,7 +1142,9 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
     Closest: the same name, then names with words that start with the typed ones ("platelet" in "Platelets"), then parts
     of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
-    words, asked = re.findall(r"\w+", lab.casefold()), " ".join(lab.casefold().split())
+    asked = " ".join(lab.casefold().split())
+    lab = "A1c" if asked == "hba1c" else lab  # most laboratories write "Hemoglobin A1c"
+    words = re.findall(r"\w+", lab.casefold())
     if not words:
         return [], 0
     # LIKE ignores case for ASCII only, so any other letter is a wildcard here and compared below.
@@ -1085,7 +1161,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
             day = str(row["effective_at"])[:10]
             withheld += (not start or day >= str(start)) and (not end or day <= str(end))
             continue
-        rank = 0 if name == asked else 1 if all(any(n.startswith(w) for n in name_words) for w in words) else 2
+        rank = 0 if name == asked else 1 if asked == "hba1c" or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
         test.update(name=row["name"], query=query, rank=min(rank, test["rank"]))
