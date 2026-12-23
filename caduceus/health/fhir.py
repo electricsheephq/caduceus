@@ -252,25 +252,26 @@ def _order(new, old):
 
 
 def _replaces(new, old, identity):
-    """Whether *new* is a newer version of *old*: (row, document) pairs of one test, both sent by *identity*. At another
-    time that must be certain: the identity is a URL, the patient agrees, or a correction arrived later."""
+    """Whether *new* is a newer version of *old*: (row, document) pairs of one test, both sent by *identity*, never of two
+    patients. At another time it must be certain: the identity is a URL, the patient agrees, or a correction arrived later."""
     (row, document), (old_row, old_document) = new, old
     order = _order(document, old_document)
-    if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):
-        return order > 0
     patients = {_report_object(d.get("subject")).get("reference") for d in (document, old_document)}
     if len(patients - {None}) > 1:
         return False
+    if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):
+        return order > 0
     if _report_rank(document) == 2 and row["id"] > old_row["id"]:
         return order >= 0
     return order > 0 and (":" in identity or None not in patients)
 
 
-def current_results(rows):
+def current_results(rows, hidden=None):
     """(row, document) pairs by instant, without replaced versions, and with one draw written two ways only once.
 
-    Rows stored by earlier versions are read the same way as new ones."""
-    pairs, sent, seen, result = [(row, json.loads(row["raw_json"] or "{}")) for row in rows], {}, set(), []
+    Rows stored by earlier versions are read the same way as new ones. A copy that *hidden* (the caller's privacy check)
+    keeps back doesn't stand in for another copy."""
+    pairs, sent, seen, result = [(row, json.loads(row["raw_json"] or "{}")) for row in rows], {}, {}, []
     test = lambda row: (row["code_system"], row["code"]) if row["code"] else (None, _normalized_name(row["name"]))
     for pair in pairs:
         for identity in _resource_ids(pair[1]):
@@ -282,9 +283,9 @@ def current_results(rows):
         if ids and all(any(_replaces(new, (row, document), identity) for new in sent[test(row), identity]) for identity in ids):
             continue
         mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
-        if "T" in str(row["effective_at"]) and mark in seen:
+        if "T" in str(row["effective_at"]) and mark in seen and not (hidden and hidden(*seen[mark])):
             continue
-        seen.add(mark)
+        seen[mark] = row, document
         result.append((row, document))
     return result
 
@@ -1377,12 +1378,14 @@ def clinical_series(vault, *, allow=None, policy=None):
     """Discover visible observations before aggregation; no hidden metadata enters a group."""
     groups, withheld = {}, 0
     check_text = text_checker(policy) if policy is not None else None
-    for row, document in current_results(vault.execute("SELECT * FROM observation")):
-        if ((allow is not None and not allow(row["category"]))
-                or (policy is not None and not visible(policy, row["category"], kind="observation"))):
-            withheld += 1
-            continue
-        if check_text is not None and not all(map(check_text, _observation_texts(row, document))):
+
+    def hidden(row, document):
+        return ((allow is not None and not allow(row["category"]))
+                or (policy is not None and not visible(policy, row["category"], kind="observation"))
+                or (check_text is not None and not all(map(check_text, _observation_texts(row, document)))))
+
+    for row, document in current_results(vault.execute("SELECT * FROM observation"), hidden):
+        if hidden(row, document):
             withheld += 1
             continue
         code, system = row["code"], row["code_system"]
@@ -1454,10 +1457,13 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         where = "((code IN (" + ",".join("?" for _ in codes) + ") AND (code_system IS NULL OR code_system='' OR code_system=?)) OR (code IS NULL OR code=''))"
         rows = [r for r in vault.execute("SELECT * FROM observation WHERE " + where + " ORDER BY effective_at,id",
                                         [*codes, LOINC]) if r["code"] or _normalized_name(r["name"]) == _normalized_name(name)]
+
+    def hidden(row, _document):
+        return (allow is not None and not allow(row["category"])) or (policy is not None and not observation_visible(policy, row))
+
     points = []
-    for r, document in current_results(rows):
-        if ((allow is not None and not allow(r["category"]))
-                or (policy is not None and not observation_visible(policy, r))):
+    for r, document in current_results(rows, hidden):
+        if hidden(r, document):
             # Retain only what is needed to count hidden rows within the requested date window.
             points.append({"date": r["effective_at"], "category": r["category"], "_hidden": True})
             continue

@@ -132,10 +132,22 @@ def test_a_correction_that_moves_the_date_leaves_no_old_result(chart, base, orde
     assert chart.ask("glucose")["points"] == []  # and the old one doesn't return
 
 
-def test_a_bare_id_used_by_two_hospitals_keeps_both_results(chart):
-    chart(lab(99, when="2025-01-02", subject={"reference": "Patient/a"}, **OLD))
-    chart(lab(120, when="2025-01-12", status="corrected", subject={"reference": "Patient/b"}, **NEW))
+@pytest.mark.parametrize(("when", "first"), [("2025-01-12", "final"), ("2025-01-02", "preliminary")])
+def test_a_bare_id_used_by_two_hospitals_keeps_both_results(chart, when, first):
+    chart(lab(99, when="2025-01-02", status=first, subject={"reference": "Patient/a"}, **OLD))
+    chart(lab(120, when=when, status="corrected" if first == "final" else "final", subject={"reference": "Patient/b"}, **NEW))
     assert chart.values("glucose") == [99, 120]
+
+
+def test_a_hidden_copy_does_not_take_the_place_of_a_visible_one(chart):
+    chart(lab(99, when="2025-01-02T05:00:00-05:00", note=[{"text": "pregnancy"}]), base=A)
+    chart(lab(99, when="2025-01-02T10:00:00Z"), base=B)
+    chart.ctx.config["hidden_categories"] = ["reproductive"]
+    reply = chart.ask("glucose")
+    assert [(p["value"], p["date"]) for p in reply["points"]] == [(99, "2025-01-02T10:00:00Z")]
+    assert reply["withheld"] == 1 and "pregnancy" not in json.dumps(reply)
+    assert ops.trend_tool(chart.ctx, {"op": "metrics"})["clinical_series"][0]["count"] == 1
+    assert "2025-01-02 10:00 UTC 99 mg/dL" in chart.page()
 
 
 def test_records_stored_before_this_version_are_read_the_same_way(chart, vault):
