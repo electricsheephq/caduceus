@@ -187,6 +187,17 @@ def test_the_note_counts_every_workout_left_out(ring):
         f"3 workouts between {MARCH - 3 * DAY} and {MARCH - DAY} left out: Oura's latest sync no longer returned them."]
 
 
+def test_the_note_does_not_mention_a_hidden_workout(ring):
+    ring.records = {"workout": [{**workout("w0", MARCH - DAY, 30), "label": "for my anxiety"}, workout("w1", MARCH, 30)]}
+    ring.sync()
+    del ring.records["workout"][0]
+    ring.sync(MARCH + DAY)
+    assert str(MARCH - DAY) in ring.ask("oura", collection="workout")["notes"][0]
+    ring.ctx.config["hidden_categories"] = ["mental_health"]
+    listed = ring.ask("oura", collection="workout")
+    assert "notes" not in listed and str(MARCH - DAY) not in str(listed)
+
+
 def test_a_night_marked_deleted_leaves_no_readings(ring):
     ring.records = {"sleep": [night("gone", MARCH, 8, 40)]}
     ring.sync()

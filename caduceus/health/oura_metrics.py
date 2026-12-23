@@ -138,14 +138,15 @@ def left_oura(reads, day, fetched_at):
     return day in reads and fetched_at[:19] < reads[day]
 
 
-def answer_notes(db, collection, start=None, end=None):
-    """What an answer from this collection must say about data that is missing from it."""
+def answer_notes(db, collection, start=None, end=None, *, shown=lambda record: True):
+    """What an answer from this collection must say about data that is missing from it. Workouts that are not *shown*
+    to the reader are not mentioned."""
     if collection != "workout":
         return failed_notes(db, collection)
     reads = workout_reads(db)
-    days = [day for day, fetched_at in read_rows(db, "SELECT day,fetched_at FROM oura_document WHERE collection='workout' "
-                                                 "AND day BETWEEN ? AND ? ORDER BY day", (str(start or date.min), str(end or date.max)))
-            if left_oura(reads, day, fetched_at)]
+    rows = read_rows(db, "SELECT day,fetched_at,record_json FROM oura_document WHERE collection='workout' "
+                         "AND day BETWEEN ? AND ? ORDER BY day", (str(start or date.min), str(end or date.max)))
+    days = [day for day, fetched_at, raw in rows if left_oura(reads, day, fetched_at) and shown(json.loads(raw))]
     if not days:
         return []
     when = f"on {days[0]}" if days[0] == days[-1] else f"between {days[0]} and {days[-1]}"

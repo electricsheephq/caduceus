@@ -257,7 +257,7 @@ def records(db, collection, *, policy, start=None, end=None, show_comments=False
         raise ValueError("Give an Oura collection name from op=oura.")
     visible = _VisibleText(policy)
     page = {"collection": collection, "records": [], "next_offset": None}
-    if notes := oura_metrics.answer_notes(db, collection, start, end):
+    if notes := oura_metrics.answer_notes(db, collection, start, end, shown=visible._all_allowed):
         page["notes"] = notes
     if collection in _INTERVAL_METRICS:
         page["intervals_note"] = f"Raw intervals omitted. Related op=series metrics: {_INTERVAL_METRICS[collection]}."
