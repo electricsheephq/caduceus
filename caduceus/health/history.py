@@ -9,7 +9,7 @@ import json
 import re
 
 from ..core import search, sources
-from ..core.policy import (Category, SENSITIVE, categorize, hidden_sensitive, medication_category, medication_topics,
+from ..core.policy import (Category, SENSITIVE, _readings, categorize, hidden_sensitive, medication_category, medication_topics,
                            sensitive_categories, visible)
 from . import fhir
 
@@ -172,24 +172,32 @@ def _topics(entry, resource, *, among=SENSITIVE):
     found = {fhir._code_category(c.get("system"), str(c.get("code") or "").strip().upper())
              for concept in concepts for c in concept["coding"]}
     found.update((resource.get("_caduceus") or {}).get("topics", ()))  # from merged or replaced copies of the record
-    text = "\n".join(texts)
-    found.update(medication_topics(text), _procedure_topics(text, concepts))
+    found.update(_procedure_topics("", concepts))
     for words in texts:
         found |= sensitive_categories(words, among=among)
+        for reading in _readings(words):  # line breaks and look-alike characters don't hide a name
+            found.update(medication_topics(reading), _procedure_topics(reading, ()))
     return among & {Category(topic) for topic in found if topic is not None}
 
 
-def merge_topics(vault, other):
-    """Keep the topics of a record that a replay leaves out because the same entry is already stored."""
+def merge_stored(vault, other):
+    """Keep what a replay leaves out because the entry is already stored: the record's topics and, when both say the
+    same, its id. Without the id, taking back one record would delete an entry the other still states."""
     entry, document = entry_of(other), json.loads(other["raw_json"])
-    topics = _topics(entry, document)
-    for row in vault.execute("SELECT * FROM health_history WHERE source='fhir' AND kind=?", (other["kind"],)).fetchall() if topics else ():
+    topics, ids, key = _topics(entry, document), fhir._resource_ids(document), other["dedupe_key"]
+    rows = vault.execute("SELECT * FROM health_history WHERE source='fhir' AND kind=?" + ("" if topics else " AND dedupe_key=?"),
+                         (other["kind"], *(() if topics else (key,)))).fetchall()
+    for row in rows:
         kept = json.loads(row["raw_json"])
-        if row["dedupe_key"] == other["dedupe_key"] or (
-                fhir._resource_ids(kept) & fhir._resource_ids(document) and _same(row, entry)):
-            kept["_caduceus"]["topics"] = sorted(topics | set(kept["_caduceus"].get("topics", ())))
-            vault.execute("UPDATE health_history SET raw_json=? WHERE id=?",
-                          (json.dumps(kept, sort_keys=True, separators=(",", ":")), row["id"]))
+        own, mine = kept["_caduceus"], fhir._resource_ids(kept)
+        if row["dedupe_key"] == key:
+            own["resource_ids"] = sorted(mine | ids)
+        elif not (mine & ids and _same(row, entry)):
+            continue
+        if topics:
+            own["topics"] = sorted(topics | set(own.get("topics", ())))
+        vault.execute("UPDATE health_history SET raw_json=? WHERE id=?",
+                      (json.dumps(kept, sort_keys=True, separators=(",", ":")), row["id"]))
 
 
 def _category(entry, concepts=()):

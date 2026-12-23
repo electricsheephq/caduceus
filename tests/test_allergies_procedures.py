@@ -507,6 +507,8 @@ def test_hiding_any_topic_of_an_entry_hides_it(load, find, vault, tmp_path, fake
     (_allergy(name="Latex", note=[{"text": "Hives during my C section"}]), "reproductive"),
     (_procedure(name="Medication review", note=[{"text": "on sertraline"}]), "mental_health"),
     (_procedure(name="Wound care", reasonCode=[_coded("Cesarean wound")]), "reproductive"),
+    (_procedure(name="Dressing change", note=[{"text": "Following tubal\nligation"}]), "reproductive"),
+    (_allergy(name="Nickel plate", note=[{"text": "electroconvulsive\u00a0therapy, transcranial\n magnetic"}]), "mental_health"),
     (_procedure(code={"text": "Delivery", "coding": [{"code": "x1", "display": "Cesarean section"}]}), "reproductive")])
 def test_an_operation_or_drug_named_anywhere_counts(load, find, vault, tmp_path, fake_ctx, resource, topic):
     load(resource, _allergy("ok", "Nickel"), _procedure("ok2", "Appendectomy"))
@@ -674,6 +676,21 @@ def test_replay_keeps_the_topics_of_a_record_already_stored(vault, load, find, f
     assert replay.replay(vault)["status"] == "done" and len(_entries(vault, "procedure")) == 1
     fake_ctx.config["hidden_categories"] = ["mental_health"]
     assert find(kinds=["procedure"])["withheld"] == 1
+
+
+def test_replay_keeps_every_record_that_states_an_entry(vault, load, monkeypatch, old_version):
+    with monkeypatch.context() as patch:
+        old_version(patch)
+        load(_allergy("a"))
+    with db.write_txn(vault):
+        vault.execute("DELETE FROM settings WHERE key='clinical_replay'")
+        vault.execute("UPDATE import_run SET started_at='2020-01-01T00:00:00Z',finished_at='2020-01-01T00:00:01Z'")
+    load(_allergy("b"))
+    assert replay.replay(vault)["status"] == "done" and len(_entries(vault)) == 1
+    load(_allergy("b", verificationStatus=_state("entered-in-error")))
+    assert [e["name"] for e in _entries(vault)] == ["Penicillin"]  # record a still states it
+    load(_allergy("a", verificationStatus=_state("entered-in-error")))
+    assert _entries(vault) == []
 
 
 def test_a_fresh_export_works_when_replay_is_blocked(vault, load, monkeypatch, old_version):
