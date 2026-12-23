@@ -27,7 +27,7 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
 - **A second Apple Health export:** each day answers with the newest export that has data for it. Before, corrected or
   deleted readings were added to the old ones.
 - **The last day of an Apple Health export** is usually half a day. For daily totals and sleep, the source with the
-  fullest day now answers for it, unless you ranked another source above Apple Health.
+  fullest day now answers for it, unless another source ranks above Apple Health (for sleep, Oura does by default).
 - **Body fat** is answered in percent. Before, 22 % came back as `0.22 %`.
 - **Units:** calories written `Cal` and weights in stone are read. Readings in a unit Caduceus can't convert are left
   out, and the answer says how many.
@@ -50,7 +50,7 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
 - Without Oura's "personal info" permission, or if Oura rejects a login before it expires, the account can't be checked.
 - Data that arrives very late isn't read: after 14 days for Oura (7 for daytime heart rate, tags and sessions), 62 days
   for Conduit, EVA01 Connect and phone apps (less if you set a shorter first sync), and about 2 days for the Health Auto
-  Export sync. Importing a Health Auto Export file fills such a gap.
+  Export sync. Importing a Health Auto Export file fills a gap left by that sync.
 - A night that Health Auto Export sends as single sleep stages is still split at noon.
 - Two short cures of the same medicine less than 400 days apart count as one course; the other start is listed.
 - A lab result that was withdrawn returns if you import an older file afterwards. Two final versions with the same id
