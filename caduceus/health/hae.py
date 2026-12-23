@@ -740,7 +740,7 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
             starts = {kind: since - timedelta(days=kind == "sleep") for kind in sizes}
             gaps, unread, read = _gaps(vault, src.id), [], []
             for kind, start, stop in [(kind, start, through) for kind, start in starts.items()] + [
-                    (kind, max(first, through - timedelta(days=3650)), min(last, starts[kind] - timedelta(days=1)))
+                    (kind, max(first, through - timedelta(days=3650)), min(last, since - timedelta(days=1)))
                     for kind, first, last, _ in gaps]:
                 while start <= stop:
                     end = min(stop, start + timedelta(days=sizes[kind] - 1))
@@ -751,7 +751,13 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
             while windows:
                 _check_cancel(cancel)
                 start, end, kind = windows.pop(0)
-                args = {"start": start.isoformat(), "end": (end + timedelta(days=1)).isoformat()}
+                # A night starts the evening before. So a sleep gap is asked from one day earlier, replaces the nights
+                # dated inside it, and only adds to the night after it, whose morning was read separately.
+                again = kind == "sleep" and end < since
+                before, after = (start - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
+                state.update(sleep_clear_from=start if again else since, sleep_keep={after} if again else set(),
+                             stops={(_SLEEP, before): ""} if again else {})
+                args = {"start": before if again else start.isoformat(), "end": after}
                 if kind == "workouts":
                     tool = "get_workouts"
                     args.update(includeMetadata=False, includeRoutes=False)
