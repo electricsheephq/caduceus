@@ -223,8 +223,12 @@ def test_default_and_override_for_oura_overlap(samples, vault, fake_ctx):
             samples.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
                             "local_day,value,dedupe_key) VALUES (1,?,?,?,'count',?,?,0,?,?,?)",
                             (provider, trends.type_id("steps"), provider, DAY, DAY, DAY, value, provider))
+        # The ranking decides every day but Apple's last one, so give Apple a later day.
+        samples.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
+                        "local_day,value,dedupe_key) SELECT 1,provider,type,source_name,unit,start_utc,end_utc,0,"
+                        "date(local_day,'+1 day'),1,'later' FROM sample WHERE dedupe_key='apple'")
     trends.recompute_rollups(samples)
-    assert values(samples)["steps"] == 1000
+    assert trends.trend(samples, "steps", bucket="day")["points"][0]["value"] == 1000
     fake_ctx.config["source_preference"] = ["steps:oura,apple,conduit,hae"]
     result = ops.trend_tool(fake_ctx, {"op": "series", "metric": "steps", "bucket": "day"})
     assert result["points"][0]["value"] == 1200

@@ -766,6 +766,76 @@ def _refresh_rollups(store, ctx=None) -> str | None:
     return _REBUILDING if outcome["state"] in ("running", "busy") else None
 
 
+def answer_notes(vault, samples, points, start, end, today) -> list[str]:
+    """What a reader must know about the days and sources behind trend answers (shared with the brief). *points* maps
+    each metric to its daily points from *start* to *end*."""
+    from .health import trends
+
+    unfinished, future, recent = set(), set(), {}
+    tomorrow = (today + timedelta(days=1)).isoformat()  # may already be today where the user is
+    for metric, rows in points.items():
+        days = {row["day"] for row in rows if row["day"] >= today.isoformat()}
+        if "sleep" in metric and datetime.now().hour >= 12:
+            days.discard(today.isoformat())  # that night ended this morning
+        future |= {day for day in days if day > tomorrow}
+        unfinished |= days - future
+        # A source is in use if it answered in the window or the 30 days before it; without a start, in the last 30 days.
+        low = start or _date(max((row["day"] for row in rows if row["day"] <= tomorrow), default=str(today)), "day")
+        low -= timedelta(days=min(30, low.toordinal() - 1))
+        recent[metric] = str(low), trends._points(samples, metric, low, end)
+    notes = [f"{day} is not over: its values are unfinished and can still change." for day in sorted(unfinished)]
+    if future:
+        notes.append(f"{len(future)} day{'s are' if len(future) > 1 else ' is'} dated after today, from {min(future)}: "
+                     "the date in the source is probably wrong.")
+    left_out, source_ids, apple = {}, set(), {}
+    if any(metric in oura_metrics.NEW_METRICS and recent[metric][1] for metric in points):  # their documents are not in the sample table
+        source_ids.update(row[0] for row in vault.execute("SELECT source_id FROM import_run WHERE parser='oura_sync'"))
+    for metric, source_id, name, unit, last, apple_last, count in trends.stored_readings(
+            samples, [metric for metric in points if metric in trends.METRICS], start, end):
+        apple.setdefault(metric, {})[name] = apple_last or ""
+        low, rows = recent[metric]
+        if last >= low and any(name in row["sources"] and row["day"] > (apple_last or "") for row in rows):
+            source_ids.add(source_id)  # up to apple_last, Apple Health may have answered under the same name
+        if count:
+            left_out[metric, unit] = left_out.get((metric, unit), 0) + count
+    notes += [f"{count} {metric} reading{'s' if count > 1 else ''} left out: Caduceus cannot convert the unit "
+              f"{(unit or '(none)')[:20]}." for (metric, unit), count in left_out.items()]
+    for metric, names in apple.items():
+        last = max(names.values())
+        if last <= tomorrow and trends.METRICS[metric][2] != "mean" and any(
+                row["day"] == last and any(names.get(name) == last for name in row["sources"]) for row in points[metric]):
+            notes.append(f"Apple Health data for {metric} ends on {last}: the export may stop during that day.")
+    kinds = {"sleep" if metric == "sleep_hours" else "metrics" for metric in points}
+    return notes + _sync_notes(vault, source_ids, kinds, end)
+
+
+def _sync_notes(vault, source_ids, kinds, end) -> list[str]:
+    """One line per source whose latest sync failed or could not read everything. A sync that failed before it knew
+    its device is stored under another source, so the newest sync of the same kind counts too."""
+    marks = ",".join("?" * len(source_ids))
+    rows = vault.execute(
+        "WITH run AS (SELECT * FROM import_run WHERE parser GLOB '*_sync' AND status<>'running') "
+        "SELECT r.parser,r.status,r.finished_at,r.counts_json,s.original_name FROM run r JOIN source_artifact s ON s.id=r.source_id "
+        f"WHERE r.id IN (SELECT max(id) FROM run WHERE source_id IN ({marks}) GROUP BY source_id UNION "
+        f"SELECT max(id) FROM run WHERE parser IN (SELECT parser FROM run WHERE source_id IN ({marks})) GROUP BY parser) "
+        "ORDER BY r.id", (*source_ids, *source_ids))
+    notes = []
+    for parser, status, finished, counts, label in rows:
+        counts = json.loads(counts or "{}")
+        since = counts.get("since")
+        unread = sum(counts.get(key, 0) for key in ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped"))
+        unreadable = set(counts.get("unreadable_kinds", ()))
+        if unreadable and not unreadable & kinds and not (parser == "hae_sync" and unread):  # HAE windows name no kind
+            status, unread = "succeeded", 0
+        unread += sum(sum(counts.get("skip_reasons", {}).get(kind, {}).values()) for kind in kinds)
+        if (status == "succeeded" and not unread) or (since and end and str(end) < since):
+            continue
+        outcome = {"succeeded": "could not read everything", "failed": "failed"}.get(status, "did not finish")
+        notes.append(f"The last sync of {label} ({str(finished)[:10]}) {outcome}: days "
+                     + (f"from {since} " if since else "") + "may be missing or out of date.")
+    return notes
+
+
 def trend_tool(ctx, args: dict) -> dict:
     op = args.get("op")
     if op not in _TREND_OPS:
@@ -817,7 +887,13 @@ def trend_tool(ctx, args: dict) -> dict:
         extended = metric in oura_metrics.NEW_METRICS
         note = None if extended else _refresh_rollups(store, ctx)
         if op == "check":
-            return _lane(_need("health.trends", "daily_check"), store.samples)
+            result = _lane(_need("health.trends", "daily_check"), store.samples)
+            today = date.today()
+            first = today - timedelta(days=30)
+            points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
+                      for row in result["checked"]}
+            notes = answer_notes(store.vault, store.samples, points, first, today, today)
+            return {**result, "notes": notes} if notes else result
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")
         if extended:
@@ -869,10 +945,14 @@ def trend_tool(ctx, args: dict) -> dict:
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
-            end = pivot + timedelta(days=after_days - 1)
+            start, end = pivot - timedelta(days=before_days), pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
                                        f"call caduceus_genome op=pgx drug={drug}.")
+        points = _need("health.trends", "_points")(extension if extended else store.samples, metric, start, end)
+        notes = answer_notes(store.vault, extension if extended else store.samples, {metric: points}, start, end, date.today())
+        if notes:
+            result["notes"] = notes
         if op == "compare" or drug:
             result["guidance"] = GUIDANCE
         if extended:
