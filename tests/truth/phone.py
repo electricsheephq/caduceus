@@ -14,8 +14,7 @@ Assumptions where the docs are silent:
 * A day that a source covers only until its export or last upload is unfinished. An answer that uses it instead of
   another stored source's finished day, more than 10 % away, should say so.
 * ``unit: "%"`` means 0-100, as in the phone contract.
-* ``op=check``: ``recent`` is the mean of the last three days when all are there (weight: at least two of them;
-  steps: the last three full days, if today has steps too),
+* ``op=check``: ``recent`` is the mean of the last three days when all are there (weight: at least two of them),
   ``baseline`` the mean of the earlier days of the 31-day window (weight: seven to nine days ago).
 * A daily total below zero is unusable, and a body fat under 1 % sent on the 0-100 scale is a fraction.
 Databases run without disk flushes and apply their schema once per file; nothing else about them is changed.
@@ -895,11 +894,8 @@ class Run:
         for item in answer.get("checked", ()):
             name = item["metric"]
             values = {day: p["value"] for day, p in daily.get(name, (None, {}))[1].items()}
-            last = today - DAY if name == "steps" else today
-            recent = [values[d] for d in values if last - 2 * DAY <= d <= last]
-            earlier = [values[d] for d in values if today - 30 * DAY <= d < last - 2 * DAY]
-            if name == "steps" and today not in values:
-                recent = []
+            recent = [values[d] for d in values if today - 2 * DAY <= d <= today]
+            earlier = [values[d] for d in values if today - 30 * DAY <= d < today - 2 * DAY]
             if name == "weight":
                 earlier = [values[d] for d in values if today - 9 * DAY <= d <= today - 7 * DAY]
                 now = mean(recent) if len(recent) >= 2 else None

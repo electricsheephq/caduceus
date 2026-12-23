@@ -62,8 +62,7 @@ F = {
         '_slope': '1acee824afdaf3d8f72855d78ee7c1c4eac29a6606d6c9ac6486a45b863f3387',
         '_window': '4f28c5009e9ea98b5a4e73825d1460bdaa40047df52f112851a3169bcf0b73a0',
         'compare_windows': 'c8c372ae98a52fb18e8326d9e0ffc90a04af1b7737a54aca49e0d08ad3bb512c',
-        # Steps compare the last three full days, not today's half day; says why a metric was not checked (tests/test_trends.py).
-        'daily_check': '60ddd100f7ab5eae5bf87ff2c69444766a58a7172304162d9aa1036d9b777585',
+        'daily_check': 'ab2d69f37ddde152058b0cbe38d485f38f18f14f80ffd795d1b3717cc9fb7145',
         '_tick': '7826648fef53941b7265323c1e2bf9368467d53617c7415a11aae065b5cad0d2',
         '_when': '2cfe401c9d72bc31170673daca5025c843e9a297a598a15b8d32b8ad31e6d50c',
         # Labels of medicines under a chart no longer overlap (tests/test_records_truth.py).

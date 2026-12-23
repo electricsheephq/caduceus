@@ -456,9 +456,7 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
     """Only signal when each recent calendar window has all required days.
 
     Threshold overrides: resting_heart_rate (bpm), sleep_hours (h), weight (kg),
-    steps (fraction of baseline). Baselines exclude the recent three days. For steps
-    those are the last three full days, since today's count is only as far as the day has come. Steps
-    from today must be there all the same: they show that yesterday arrived in full.
+    steps (fraction of baseline). Baselines exclude the recent three days.
     """
     limits = {"resting_heart_rate": 10, "sleep_hours": 5, "weight": 2, "steps": 0.4}
     limits.update(thresholds or {})
@@ -471,17 +469,15 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
             raise ValueError("unknown daily-check threshold: " + metric)
         points = _points(samples, metric, now-timedelta(days=30), now)
         item = _metadata(metric, points, now-timedelta(days=30), now)
-        last = now - timedelta(days=metric == "steps")
-        first = last - timedelta(days=2)
-        recent = [p for p in points if _day(p["day"]) is not None and first <= _day(p["day"]) <= last]
-        baseline = [p for p in points if _day(p["day"]) is not None and _day(p["day"]) < first]
+        recent = [p for p in points if _day(p["day"]) is not None and _day(p["day"]) >= now-timedelta(days=2)]
+        baseline = [p for p in points if _day(p["day"]) is not None and _day(p["day"]) < now-timedelta(days=2)]
         value, reference, triggered = None, None, False
         if metric == "weight":
             earlier = [p for p in baseline if now-timedelta(days=9) <= _day(p["day"]) <= now-timedelta(days=7)]
             value = mean(p["value"] for p in recent) if len(recent) >= 2 else None
             reference = mean(p["value"] for p in earlier) if len(earlier) >= 2 else None
             triggered = value is not None and reference is not None and abs(value-reference) > limits[metric]
-        elif len(recent) == 3 and (metric != "steps" or any(_day(p["day"]) == now for p in points)):
+        elif len(recent) == 3:
             value = mean(p["value"] for p in recent)
             reference = mean(p["value"] for p in baseline) if baseline else None
             if metric == "sleep_hours":
@@ -489,15 +485,7 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
             elif reference is not None and len(baseline) >= 7:
                 triggered = (value-reference > limits[metric] if metric == "resting_heart_rate"
                              else value < limits[metric]*reference)
-        item.update({"recent": value, "baseline": reference, "threshold": limits[metric],
-                     "recent_days": f"{first.isoformat()} to {last.isoformat()}"})
-        if metric == "weight" and None in (value, reference):
-            item["not_checked"] = "needs values on 2 of the last 3 days and on 2 of the days 7 to 9 days ago"
-        elif metric != "weight" and value is None:
-            item["not_checked"] = ("needs steps on each of the last 3 full days, and first steps from today to show that yesterday is complete"
-                                   if metric == "steps" else "needs a value on each of the last 3 days, today included")
-        elif metric in ("resting_heart_rate", "steps") and len(baseline) < 7:
-            item["not_checked"] = "needs values on at least 7 earlier days to compare with"
+        item.update({"recent": value, "baseline": reference, "threshold": limits[metric]})
         checked.append(item)
         if triggered:
             signals.append({**item, "message": "Outside the configured descriptive threshold; data may be incomplete."})
