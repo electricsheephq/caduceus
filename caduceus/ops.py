@@ -21,7 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .core import jobs, search as search_index, sources
-from .core.contracts import SourceKind
+from .core.contracts import ImportResult, SourceKind
 from .core.db import open_samples, open_vault, write_txn
 from .core.paths import check_user_path, data_dir, reports_dir, samples_path, vault_path
 from .core.policy import (DEFAULTS, MARKER_CATEGORY, SENSITIVE, Category, Policy, allowed, categorize,
@@ -862,6 +862,8 @@ def trend_tool(ctx, args: dict) -> dict:
                 result["metrics"] = [row for row in result["metrics"] if row["metric"] not in oura_metrics.NEW_METRICS]
                 with oura_ext.read_samples() as extension:
                     result["metrics"].extend(_lane(oura_metrics.metrics, extension))
+                    if notes := oura_metrics.answer_notes(extension, "workout"):
+                        result["notes"] = notes
             else:
                 result["metrics"] = []
                 withheld += 1
@@ -957,9 +959,11 @@ def trend_tool(ctx, args: dict) -> dict:
             result["guidance"] = GUIDANCE
         if extended:
             first, last = oura_metrics.data_range(extension, metric)
+            if notes := oura_metrics.answer_notes(extension, oura_metrics.collection_of(metric), start, end):
+                result.setdefault("notes", []).extend(notes)
         else:
-            first, last = store.samples.execute(
-                "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
+            days = [point["day"] for point in _need("health.trends", "_points")(store.samples, metric)]
+            first, last = (days[0], days[-1]) if days else (None, None)
         if first is not None:
             result["data_range"] = {"first_day": first, "last_day": last}
             if end is not None and end.isoformat() < last:
@@ -1345,6 +1349,15 @@ def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     return results
 
 
+_OURA_ACCOUNT_PROBLEMS = {
+    "mismatch": "This is a different Oura account from the one stored here. Nothing was changed. Run /caduceus oura "
+                "connect and approve the first account again. To switch accounts for good, /caduceus erase removes the "
+                "stored Oura data, together with everything else Caduceus stored on this machine.",
+    "unverified": "Oura did not answer, so the connected account could not be checked against the one stored here. "
+                  "Nothing was changed. Try again later.",
+}
+
+
 def _sync_oura(ctx, preference, _session_id):
     from .health import oura
 
@@ -1356,9 +1369,28 @@ def _sync_oura(ctx, preference, _session_id):
     backfill = _backfill_days(ctx, "oura")
 
     def run(samples, vault):
+        problem = oura_ext.check_account(oura_ext.stored_account(samples), lambda **kw: oura_auth.access_token(ctx, **kw))
+        if problem:
+            problem = _OURA_ACCOUNT_PROBLEMS.get(problem, problem)
+            failed = sources.begin_run(vault, oura.source_for(vault), oura.PARSER, oura.PARSER_VERSION)
+            sources.finish_import(vault, failed.id, counts={}, status="failed", errors=[problem])
+            return ImportResult("failed", failed.id, failed.source_id, warnings=[problem])
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
+        today, early, read = date.today(), set(), client.list
+
+        def listed(collection, *dates):
+            docs = read(collection, *dates)
+            early.update((collection, str(doc.get("id"))) for doc in docs
+                         if isinstance(doc, dict) and (oura._day(doc) or today) > today)
+            return docs
+
+        client.list = listed  # the core sync leaves out records dated after today without counting them
         result = oura.sync_oura(client, samples, vault, backfill_days=backfill, today=date.today(),
-                              preference=preference, scopes=status["scopes"])
+                              preference=preference, scopes=status["scopes"], reread_days=14)
+        oura_ext.record_early(samples, today, len(early))
+        if early:
+            result.warnings.append(f"Oura records dated after today by this computer's date ({today}): {len(early)}. "
+                                   "They are not stored yet. Sync again once that day starts here.")
         oura_ext.start_extension(result.status, status["scopes"], backfill, date.today())
         return result
 

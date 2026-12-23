@@ -8,7 +8,7 @@ from statistics import mean, median
 
 from ..core.policy import text_visible, visible
 from . import oura, trends
-from .oura_ext import DAY, read_rows, timestamp_us
+from .oura_ext import DAY, early_records, read_rows, timestamp_us
 from .oura_metrics import DAY_METRICS, _documents, _winners, day_boundaries
 
 
@@ -317,6 +317,9 @@ def checkin(db, now, enabled):
         return {"enabled": False}
     day, ends, nights = _finalized_night(db, now)
     if day is None or now - ends[day] > DAY:
+        if early := early_records(db, date.today()):
+            return {"flag": False, "reason": f"Oura records dated after today by this computer's date: {early}. "
+                                             "They are not stored yet. Sync again once that day starts here."}
         return {"flag": False, "reason": "no fresh night"}
     result = _strain(db, day, nights, ends)
     return {"flag": result["unusual"], "night": day.isoformat(), "observed_at": ends[day].isoformat(),
