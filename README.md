@@ -135,7 +135,8 @@ arrives only when you or your agent call `caduceus_capture op=sync`, or from a s
 from the main conversation, never a schedule); exported files arrive with `caduceus_capture op=import`. Answers read what is already stored, so ask for a sync before a morning summary or check-in.
 
 **Sync when I ask** (off by default): set `refresh_after_hours`, for example to 3. A question about recent days (sleep,
-steps, heart rate and other trends, the daily check, the brief) then first syncs each source whose last good sync is older than that.
+steps, heart rate and other trends, the daily check, the brief, the session plan) then first syncs each source
+whose last good sync is older than that.
 - **What it reads:** Oura, Conduit, Health Auto Export and, in the main conversation, EVA01 Connect, once you have
   synced them yourself. If `sync_sources` doesn't contain `auto`, only the sources it lists are synced; for the others
   the answer still says how old the data is. Listed phone apps are not included.

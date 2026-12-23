@@ -263,13 +263,15 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
     def pending(name):
         return jobs.is_active(keys[name]) or (name == "oura" and extension and jobs.is_active("oura-ext"))
 
-    states = look()
+    states, running = look(), set()
     for _ in range(2):  # a second time for a source that another conversation's job could not read
+        started = set()  # such a job may be over before the next line runs
         for name, source in states.items():
             if due(name, source) and not jobs.is_active(keys[name]):
+                started.add(name)
                 _began[keys[name]] = time.monotonic()
                 jobs.submit(keys[name], lambda name=name: _sync(ctx, home, name, session_id), wait_s=0)
-        waited = [name for name in states if pending(name)]
+        waited = [name for name in states if name in started or pending(name)]
         for name in waited:
             end = min(until, _began.get(keys[name], time.monotonic()) + WAIT_S)
             jobs.join(keys[name], max(0.0, end - time.monotonic()))
@@ -277,9 +279,10 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
                 jobs.join("oura-ext", max(0.0, end - time.monotonic()))
         if not waited:
             break
+        running = {name for name in waited if pending(name)}  # before the states: they must not be older
         states = look()
     return [note for name, source in states.items()
-            if (note := _note(home, name, source, hours, session_id, pending(name), name == "oura" and reconnect, nights,
+            if (note := _note(home, name, source, hours, session_id, name in running, name == "oura" and reconnect, nights,
                                           "auto" in chosen or name in chosen))]
 
 

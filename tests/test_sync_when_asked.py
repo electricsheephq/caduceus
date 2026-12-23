@@ -647,3 +647,16 @@ def test_a_failed_source_that_is_left_out_promises_no_new_try(world):
     world.ctx.config["sync_sources"] = ["oura"]
     notes = world.ask("steps")[1]
     assert "A newer sync failed." in notes and "tries again" not in notes
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_a_sync_that_is_over_at_once_still_counts(world, monkeypatch, down):
+    """The job may be done before the question looks whether it runs."""
+    world.age(10)
+    world.nights.append(night(TODAY, 8))
+    world.down = down
+    submit = jobs.submit
+    monkeypatch.setattr(jobs, "submit", lambda key, fn, *, wait_s=45: submit(
+        key, fn, wait_s=30 if key.startswith("refresh:") else wait_s))
+    notes = world.ask("sleep_score")[1]
+    assert ("A newer sync failed" in notes) == down and ("Oura: the data here is from" in notes) == down
