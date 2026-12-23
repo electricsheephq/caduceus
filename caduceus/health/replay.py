@@ -12,7 +12,7 @@ from ..core.db import open_vault, write_txn
 from . import apple, fhir
 
 # Raise whenever a parser change must be applied to history. PARSER_VERSION alone is not enough.
-REPLAY_VERSION = "1"
+REPLAY_VERSION = "2"  # 2: allergies and procedures
 
 
 def inventory(vault):
@@ -56,7 +56,7 @@ def _no_effect(run):
     if not isinstance(counts, dict) or not required <= counts.keys():
         return False
     # Sparse update/retraction counters are omitted when zero by the existing importers.
-    mutations = required | {'observation', 'condition', 'medication', 'report'}
+    mutations = required | {'report', 'allergy', 'procedure', 'no_known_allergies'}
     return all(type(value) is int and value == 0 for key, value in counts.items()
                if key in mutations or key.endswith(('_updated', '_retracted', '_superseded')))
 
@@ -183,23 +183,32 @@ def _condition_identity(row):
     return row['code_system'], row['code'], fhir._normalized_name(row['name'])
 
 
+def _group(kind, row):
+    """What must agree, besides a resource id, for a stored row to be the same record."""
+    if kind == 'report':
+        return row['resource_type']
+    if kind == 'condition':
+        return _condition_identity(row)
+    return row['kind'], fhir._normalized_name(row['name'])
+
+
 def _publish(vault, scratch, cancel):
     added = {'condition': 0, 'observation': 0, 'report': 0}
     for table, kind, where in (('condition', 'condition', ''),
                               ('observation', 'observation', ' WHERE code_system IS NULL AND code IS NULL'),
-                              ('clinical_report', 'report', '')):
+                              ('clinical_report', 'report', ''),
+                              ('health_history', 'allergy', " WHERE kind='allergy'"),
+                              ('health_history', 'procedure', " WHERE kind='procedure'")):
         live = vault.execute(f'SELECT * FROM {table}').fetchall()
         keys = {(r['resource_type'], r['dedupe_key']) if kind == 'report' else r['dedupe_key'] for r in live}
         identities = set()
-        if kind in ('condition', 'report'):
+        if kind != 'observation':
             for row in live:
-                group = row['resource_type'] if kind == 'report' else _condition_identity(row)
-                identities.update((group, rid) for rid in _ids(row))
+                identities.update((_group(kind, row), rid) for rid in _ids(row))
         for row in scratch.execute(f'SELECT * FROM {table}{where} ORDER BY id'):
             _check_cancel(cancel)
             key = (row['resource_type'], row['dedupe_key']) if kind == 'report' else row['dedupe_key']
-            group = row['resource_type'] if kind == 'report' else _condition_identity(row) if kind == 'condition' else None
-            aliases = {(group, rid) for rid in _ids(row)} if group is not None else set()
+            aliases = {(_group(kind, row), rid) for rid in _ids(row)} if kind != 'observation' else set()
             if key in keys or aliases & identities:
                 continue
             document = json.loads(row['raw_json'])
@@ -213,7 +222,9 @@ def _publish(vault, scratch, cancel):
             if indexed is None:
                 raise ValueError('scratch row has no search document')
             search.index_doc(vault, kind=kind, ref=str(cur.lastrowid), **dict(indexed))
-            added[kind] += 1
+            none_known = kind == 'allergy' and json.loads(row['details_json']).get('none_known')
+            name = 'no_known_allergies' if none_known else kind
+            added[name] = added.get(name, 0) + 1
             keys.add(key)
             identities.update(aliases)
     return added

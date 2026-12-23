@@ -153,7 +153,8 @@ MARKER_CATEGORY = {
 }
 # The base category of each kind of record: hiding "medication" hides every medication, whatever else it is.
 _KIND_BASE = {"observation": Category.RECORDS, "condition": Category.RECORDS, "medication": Category.MEDICATION,
-              "research": Category.RESEARCH, "pgx": Category.PGX}
+              "allergy": Category.RECORDS, "procedure": Category.RECORDS, "research": Category.RESEARCH,
+              "pgx": Category.PGX}
 
 
 def visible(policy: Policy, category: object, *, kind: str | None = None) -> bool:

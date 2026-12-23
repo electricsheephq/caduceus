@@ -13,7 +13,8 @@ from contextlib import contextmanager
 from .policy import Category, Policy, hidden_sensitive, text_checker, text_visible, visible
 
 _TOKEN = re.compile(r"[\w][\w.'*-]*", re.UNICODE)
-KINDS = ("annotation", "assertion", "research", "observation", "condition", "medication", "report", "journal", "finding", "pgx", "phenotype")
+KINDS = ("annotation", "assertion", "research", "observation", "condition", "medication", "report", "journal", "finding", "pgx", "phenotype",
+         "allergy", "procedure")
 
 
 def _strings(value) -> list[str]:
@@ -71,6 +72,11 @@ def _visible(conn, policy, row, resolver, check_observation_text):
     kind = row["kind"]
     if not visible(policy, row["category"], kind="observation" if kind == "report" else kind):
         return False
+    if kind in ("allergy", "procedure"):
+        from ..health.history import shown
+
+        entry = conn.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (row["ref"], kind)).fetchone()
+        return entry is not None and shown(policy, entry)
     if kind == "condition" and hidden_sensitive(policy):
         return text_visible(policy, row["title"], *_document_strings(row["body"]))
     if kind == "observation" and check_observation_text is not None:

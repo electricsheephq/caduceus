@@ -1,0 +1,481 @@
+"""Allergies, intolerances and past operations (#29): import, chat, search, brief, privacy, upgrade. Invented data."""
+import json
+import shutil
+import sqlite3
+import zipfile
+from datetime import date
+
+import pytest
+
+from caduceus import ops
+from caduceus.brief import write_brief
+from caduceus.core import db, search, sources
+from caduceus.core.policy import Policy
+from caduceus.health import apple, fhir, history, replay
+from caduceus.tools import ToolError
+
+TODAY = date(2026, 12, 1)
+STANDARD = Policy(level="standard")
+
+
+def _coded(text, code=None, system="http://snomed.info/sct"):
+    return {"text": text, **({"coding": [{"system": system, "code": code, "display": text}]} if code else {})}
+
+
+def _state(code):
+    return {"coding": [{"code": code}]}
+
+
+def _allergy(rid="a1", name="Penicillin", **extra):
+    return {"resourceType": "AllergyIntolerance", "id": rid, "code": _coded(name), "clinicalStatus": _state("active"),
+            "verificationStatus": _state("confirmed"), **extra}
+
+
+def _procedure(rid="p1", name="Hernia repair", status="completed", **extra):
+    return {"resourceType": "Procedure", "id": rid, "code": _coded(name), "status": status, **extra}
+
+
+def _bundle(*resources):
+    return {"resourceType": "Bundle", "entry": [{"resource": r} for r in resources]}
+
+
+@pytest.fixture
+def load(vault, tmp_path):
+    def run(*resources):
+        path = tmp_path / f"records-{vault.execute('SELECT count(*) FROM source_artifact').fetchone()[0]}.json"
+        path.write_text(json.dumps(_bundle(*resources)))
+        result = fhir.import_fhir(vault, sources.store_source(vault, path, "fhir")[0])
+        assert result.status == "succeeded", result.errors
+        return result
+    return run
+
+
+@pytest.fixture
+def capture(fake_ctx):
+    return lambda **args: ops.capture_tool(fake_ctx, args)
+
+
+@pytest.fixture
+def find(fake_ctx):
+    return lambda **args: ops.search_tool(fake_ctx, args)
+
+
+def _entries(vault, kind="allergy"):
+    return [history.entry_of(r) for r in vault.execute("SELECT * FROM health_history WHERE kind=? ORDER BY id", (kind,))]
+
+
+def _page(vault, tmp_path, policy=Policy()):
+    return write_brief(vault, None, tmp_path / "out", policy=policy, today=TODAY).read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _no_samples(monkeypatch):
+    monkeypatch.setattr("caduceus.brief._trend_section", lambda *a: ("", 0))
+
+
+# ---------------------------------------------------------------- import
+
+def test_allergy_fields_are_searchable_with_source_and_date(load, vault, find):
+    result = load(_allergy(type="allergy", category=["medication"], criticality="high", onsetDateTime="2012-05",
+                           recordedDate="2020-03-04T09:00:00Z", note=[{"text": "Seen in clinic"}],
+                           reaction=[{"manifestation": [_coded("Hives"), _coded("Wheezing")], "severity": "severe"}]))
+    assert result.counts["allergy"] == 1 and result.counts["ignored"] == 0
+    hit, = find(query="penicillin allergies", kinds=["allergy"])["results"]
+    assert (hit["title"], hit["date"], hit["source"], hit["source_id"]) == ("Penicillin", "2012-05", "fhir", result.source_id)
+    record = find(ref=hit["ref"])
+    assert record["source"] == "fhir"
+    assert record["body"].splitlines() == [
+        "Allergy: Penicillin", "Category: medication", "Reaction: Hives, Wheezing (severe)", "Criticality: high",
+        "Status: active, confirmed", "Onset: 2012-05", "Recorded: 2020-03-04", "Note: Seen in clinic"]
+    assert find(kinds=["allergy"])["results"][0]["ref"] == hit["ref"]
+
+
+@pytest.mark.parametrize("when,shown,ts", [
+    ({"performedDateTime": "2019"}, "2019", "2019"),
+    ({"performedDateTime": "2019-05"}, "2019-05", "2019-05"),
+    ({"performedDateTime": "2019-05-03T23:30:00-05:00"}, "2019-05-03", "2019-05-03"),
+    ({"performedPeriod": {"start": "2019-05-03", "end": "2019-05-06"}}, "2019-05-03 to 2019-05-06", "2019-05-03"),
+    ({"performedPeriod": {"end": "2019-06"}}, "until 2019-06", "2019-06"),
+    ({"performedString": "in early childhood"}, "in early childhood", None),
+    ({"performedAge": {"value": 7, "code": "a"}}, "at age 7 years", None),
+    ({"performedDateTime": "2019-13-40"}, "", None),
+    ({}, "", None),
+])
+def test_procedure_dates_keep_their_precision_and_undated_ones_are_kept(load, vault, find, when, shown, ts):
+    load(_procedure(bodySite=[_coded("Left groin")], note=[{"text": "Mesh placed"}], **when))
+    entry, = _entries(vault, "procedure")
+    assert history.when_text(entry) == shown
+    hit, = find(query="hernia", kinds=["procedure"])["results"]
+    assert hit["date"] == ts
+    text = find(ref=hit["ref"])["body"]
+    assert "Body site: Left groin" in text and "Note: Mesh placed" in text
+
+
+def test_apple_health_clinical_records(vault, samples, tmp_path):
+    path = tmp_path / "export.zip"
+    old_style = {"resourceType": "AllergyIntolerance", "id": "d1", "substance": _coded("Peanut"), "status": "active",
+                 "category": "food", "criticality": "CRITH", "recordedDate": "2015-02-03", "note": {"text": "Avoids it"},
+                 "onset": "2004"}
+    not_performed = {"resourceType": "Procedure", "id": "d2", "code": _coded("Tonsillectomy"), "status": "completed",
+                     "notPerformed": True}
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("apple_health_export/export.xml", "<HealthData></HealthData>")
+        for n, resource in enumerate((old_style, not_performed, _procedure(performedDateTime="2019"))):
+            archive.writestr(f"apple_health_export/clinical-records/{n}.json", json.dumps(resource))
+    result = apple.import_apple_health(samples, vault, sources.store_source(vault, path, "apple_health")[0])
+    assert result.status == "succeeded" and result.counts["allergy"] == result.counts["procedure"] == 1
+    peanut, = _entries(vault)
+    assert peanut["name"] == "Peanut" and peanut["occurred"] == "2004" and peanut["recorded"] == "2015-02-03"
+    assert peanut["details"] == {"allergens": ["food"], "clinical": "active", "criticality": "CRITH", "note": "Avoids it"}
+    assert [e["name"] for e in _entries(vault, "procedure")] == ["Hernia repair"]
+
+
+@pytest.mark.parametrize("resource", [
+    _allergy(verificationStatus=_state("entered-in-error")), _allergy(verificationStatus=_state("refuted")),
+    _allergy(verificationStatus="entered-in-error"), _procedure(status="entered-in-error"),
+    _procedure(status="not-done"), _procedure(notDone=True)])
+def test_withdrawn_and_not_done_never_stored_and_retract_an_earlier_copy(load, vault, find, resource):
+    kind = history.KINDS[resource["resourceType"]]
+    first = _allergy() if kind == "allergy" else _procedure(status="in-progress")
+    assert load(resource).counts == {**load(_bundle()).counts, f"skipped:{resource['resourceType']}:status": 1}
+    load(first)
+    assert find(kinds=[kind])["results"]
+    minimal = {k: v for k, v in resource.items() if k != "code"}
+    minimal["note"] = [{"text": "sent again"}]
+    assert load(minimal).counts[f"{kind}_retracted"] == 1
+    assert find(kinds=[kind])["results"] == [] and _entries(vault, kind) == []
+
+
+def test_retraction_keeps_another_providers_copy_and_a_reused_id(load, vault):
+    load(_allergy("a1"), _allergy("b1"), _allergy("a1", "Latex"))
+    assert [e["name"] for e in _entries(vault)] == ["Penicillin", "Latex"]
+    load(_allergy("a1", verificationStatus=_state("entered-in-error")))  # names Penicillin, so Latex stays
+    assert [e["name"] for e in _entries(vault)] == ["Penicillin", "Latex"]
+    load(_allergy("b1", verificationStatus=_state("entered-in-error")))
+    assert [e["name"] for e in _entries(vault)] == ["Latex"]
+
+
+def test_unfinished_procedure_is_labelled(load, vault, find, tmp_path):
+    load(_procedure(status="preparation"))
+    assert find(kinds=["procedure"])["results"][0]["title"] == "Hernia repair [preparation: not recorded as done]"
+    assert "preparation: not recorded as done" in _page(vault, tmp_path)
+
+
+def test_duplicate_import_and_a_changed_record(load, vault, find):
+    records = (_allergy(recordedDate="2020-01-02"), _procedure(performedDateTime="2019"))
+    load(*records)
+    ref = find(kinds=["allergy"])["results"][0]["ref"]
+    again = load(*records, _allergy("zz", "Latex"))  # another file with the same records
+    assert (again.counts["allergy"], "procedure" in again.counts) == (1, False)
+    changed = load(_allergy(recordedDate="2020-01-02", clinicalStatus=_state("resolved")))
+    assert changed.counts["allergy_updated"] == 1 and "allergy" not in changed.counts
+    assert [e["name"] for e in _entries(vault)] == ["Penicillin", "Latex"]
+    assert find(ref=ref)["title"] == "Penicillin [not current: resolved]"
+
+
+def test_two_providers_different_reactions_both_stay(load, vault):
+    load(_allergy("a", reaction=[{"manifestation": [_coded("Anaphylaxis")]}]), _allergy("b"))
+    assert [e["details"].get("reaction") for e in _entries(vault)] == ["Anaphylaxis", None]
+
+
+@pytest.mark.parametrize("code,name", [
+    (_coded("No Known Allergies"), "No Known Allergies"), (_coded("NKDA"), "NKDA"),
+    (_coded("Aucune allergie connue", "716186003"), "Aucune allergie connue"),
+    ({"coding": [{"system": "http://snomed.info/sct", "code": "409137002"}]}, "No known drug allergies")])
+def test_no_known_allergies_is_kept_as_a_statement(load, vault, tmp_path, capture, code, name):
+    result = load({**_allergy(recordedDate="2023-04-05"), "code": code})
+    assert result.counts["no_known_allergies"] == 1 and "allergy" not in result.counts
+    assert _entries(vault)[0]["details"]["none_known"] is True
+    assert capture(op="settings")["counts"]["allergies"] == 0
+    page = _page(vault, tmp_path)
+    assert f"Your health records say “{name}” (recorded 2023-04-05)." in page
+    assert "<th>Substance" not in page and "No allergies or intolerances are recorded" not in page
+
+
+def test_an_exception_names_an_allergy(load, vault):
+    load({**_allergy(), "code": _coded("No known drug allergies except penicillin")})
+    assert "none_known" not in _entries(vault)[0]["details"]
+
+
+def test_malformed_resources_never_fail_an_import(load, vault):
+    odd = [{"resourceType": t, "id": 5, field: value} for t in history.KINDS for value in ("x", 7, [], [None, 3], {"a": 1}, True)
+           for field in ("code", "status", "category", "reaction", "note", "bodySite", "clinicalStatus", "onsetPeriod",
+                         "performedPeriod", "performedDateTime", "onsetAge", "criticality", "type", "reasonCode")]
+    result = load(*odd, _allergy(category=7, reaction=[{"severity": 3, "manifestation": "x"}], note="x"), _procedure(bodySite=4))
+    assert [e["name"] for e in _entries(vault) if e["name"] == "Penicillin"] == ["Penicillin"]
+    assert any("no readable name" in warning for warning in result.warnings)
+
+
+# ---------------------------------------------------------------- chat
+
+def test_capture_asks_first_then_records(capture, find, vault):
+    said = dict(op="allergy", name="penicillin", allergy_type="allergy", allergen="medication", reaction="rash")
+    preview = capture(**said)
+    assert preview["needs_confirmation"] and preview["preview"]["reaction"] == "rash" and _entries(vault) == []
+    saved = capture(**said, confirm=True)
+    assert saved["recorded"] and saved["ref"].startswith("allergy:")
+    assert capture(**said, confirm=True)["already_recorded"]
+    hit, = find(kinds=["allergy"])["results"]
+    assert hit["source"] == "user" and hit["ref"] == saved["ref"]
+    more = capture(op="allergy", name="Penicillin", text="as a child", confirm=True)
+    assert more["updated"] and more["reaction"] == "rash" and more["note"] == "as a child" and len(_entries(vault)) == 1
+
+
+@pytest.mark.parametrize("given,approximate,shown", [
+    ("2019", False, "2019"), ("2019-05", False, "2019-05"), ("2019-05-03", False, "2019-05-03"),
+    ("2019", True, "about 2019"), (None, False, "")])
+def test_capture_operation_dates(capture, vault, given, approximate, shown):
+    capture(op="procedure", name="hernia repair", confirm=True, approximate=approximate, **({"date": given} if given else {}))
+    entry, = _entries(vault, "procedure")
+    assert entry["occurred"] == given and history.when_text(entry) == shown
+
+
+@pytest.mark.parametrize("args,message", [
+    ({"date": "around 2019"}, "approximate=true"), ({"date": "2999"}, "in the future"), ({"name": ""}, "give the name"),
+    ({"name": "x" * 201}, "at most 200"), ({"name": "", "remove": True}, "give the ref"),
+    ({"ref": "procedure:999"}, "no procedure entry"), ({"ref": "allergy:1"}, "no procedure entry")])
+def test_capture_refuses_unclear_input(capture, vault, args, message):
+    capture(op="allergy", name="latex", confirm=True)
+    with pytest.raises(ToolError, match=message):
+        capture(**{"op": "procedure", "name": "hernia repair", "confirm": True, **args})
+    assert _entries(vault, "procedure") == []
+
+
+def test_correct_and_remove_own_entry(capture, find, vault):
+    ref = capture(op="procedure", name="hernia repair", date="2018", approximate=True, body_site="left", confirm=True)["ref"]
+    asked = capture(op="procedure", ref=ref, date="2019")
+    assert asked["action"] == "correct" and asked["stored"]["date"] == "2018" and asked["preview"]["date"] == "2019"
+    assert history.when_text(_entries(vault, "procedure")[0]) == "about 2018"
+    fixed = capture(op="procedure", ref=ref, date="2019", confirm=True)
+    assert fixed["updated"] and fixed["ref"] == ref and fixed["body_site"] == "left" and "approximate" not in fixed
+    assert find(kinds=["procedure"])["results"][0]["date"] == "2019"
+    assert capture(op="procedure", ref=ref, remove=True)["needs_confirmation"] and _entries(vault, "procedure")
+    assert capture(op="procedure", ref=ref, remove=True, confirm=True) == {"removed": True, "ref": ref}
+    assert find(query="hernia")["results"] == [] and _entries(vault, "procedure") == []
+    assert "hernia" not in str([tuple(r) for r in vault.execute("SELECT * FROM audit_event")])
+
+
+def test_correction_never_merges_two_entries(capture, vault):
+    capture(op="allergy", name="latex", confirm=True)
+    ref = capture(op="allergy", name="nickel", confirm=True)["ref"]
+    with pytest.raises(ToolError, match="already has this name"):
+        capture(op="allergy", ref=ref, name="Latex", confirm=True)
+    assert [e["name"] for e in _entries(vault)] == ["latex", "nickel"]
+
+
+def test_imported_entries_cannot_be_changed_in_chat(load, capture, find):
+    load(_allergy())
+    for change in ({"name": "x"}, {"remove": True}):
+        with pytest.raises(ToolError, match="imported records"):
+            capture(op="allergy", ref=find(kinds=["allergy"])["results"][0]["ref"], confirm=True, **change)
+
+
+def test_user_says_no_known_allergies(capture, vault, tmp_path):
+    capture(op="allergy", name="no known allergies", confirm=True)
+    assert "You said “no known allergies” (recorded " in _page(vault, tmp_path)
+
+
+# ---------------------------------------------------------------- brief
+
+def test_brief_with_nothing_recorded_says_so(vault, tmp_path, capture):
+    def check(page):
+        assert "No allergies or intolerances are recorded in Caduceus. That doesn't mean there are none." in page
+        assert "No operations or procedures are recorded in Caduceus. That doesn't mean there are none." in page
+    check(_page(vault, tmp_path))
+    capture(op="medication", drug="metformin", event="start", date="2026-01-02", confirm=True)
+    check(_page(vault, tmp_path))
+
+
+def test_brief_sections_and_matching_medication(load, capture, vault, tmp_path):
+    load(_allergy("a", category=["medication"], reaction=[{"manifestation": [_coded("Hives")]}]),
+         _allergy("b", category=["medication"], reaction=[{"manifestation": [_coded("Hives")]}], recordedDate="2020-01-01"),
+         _allergy("c", "Egg", category=["food"]), _procedure(performedDateTime="2019-05"),
+         _procedure("p2", "Knee arthroscopy", performedDateTime="2021"))
+    for drug in ("penicillin v potassium 500 mg", "egg extract", "metformin"):
+        capture(op="medication", drug=drug, event="start", date="2026-01-02", confirm=True)
+    page = _page(vault, tmp_path)
+    heads = ["Allergies and intolerances", "Medications", "Operations and procedures"]
+    assert sorted(heads, key=page.index) == heads
+    allergies = page[page.index(heads[0]):page.index("<h2>Medications")]
+    table, both = allergies.split("On both lists")
+    assert table.count("Penicillin") == 1 and "date not known; recorded 2020-01-01" in table and "Health records" in table
+    assert "Penicillin (Hives; active, confirmed)</td><td>Penicillin v potassium 500 mg" in both
+    assert "Egg" not in both and "Metformin" not in both
+    assert page.index("Knee arthroscopy") < page.index("Hernia repair")
+    for advice in ("should", "avoid", "do not take", "stop taking"):
+        assert advice not in allergies.lower()
+
+
+def test_stopped_medication_is_not_matched(load, capture, vault, tmp_path):
+    load(_allergy())
+    capture(op="medication", drug="penicillin v", event="start", date="2026-01-02", confirm=True)
+    capture(op="medication", drug="penicillin v", event="stop", date="2026-01-12", confirm=True)
+    assert "On both lists" not in _page(vault, tmp_path)
+
+
+def test_brief_escapes_text(load, vault, tmp_path):
+    load(_allergy(name="<script>x</script>", note=[{"text": "<b>n</b>"}]), {**_allergy("n"), "code": _coded("None <i>")})
+    page = _page(vault, tmp_path)
+    assert "<script>" not in page and "<b>n" not in page and "<i>" not in page
+
+
+# ---------------------------------------------------------------- privacy
+
+SENSITIVE = [
+    _procedure("s1", "Cesarean section"), _procedure("s2", "Laparotomy", reasonCode=[_coded("Endometriosis")]),
+    _procedure("s3", "Counselling", reasonCode=[{"coding": [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "F32.1"}]}]),
+    {**_procedure("s4"), "code": {"coding": [{"system": "http://www.ama-assn.org/go/cpt", "code": "59510"}]}},
+    _allergy("s5", "Sertraline"), _allergy("s6", "Latex", note=[{"text": "found during pregnancy"}])]
+
+
+def test_standard_level_hides_sensitive_entries_everywhere(load, vault, tmp_path, fake_ctx, find):
+    load(*SENSITIVE, _allergy("ok", "Nickel"), _procedure("ok2", "Appendectomy"))
+    assert len(find(kinds=["allergy", "procedure"])["results"]) == 8
+    fake_ctx.config["privacy_level"] = "standard"
+    listed = find(kinds=["allergy", "procedure"])
+    assert {r["title"] for r in listed["results"]} == {"Nickel", "Appendectomy"} and listed["withheld"] == 6
+    for word in ("cesarean", "sertraline", "59510"):
+        assert find(query=word)["results"] == []
+    for row in vault.execute("SELECT kind, id FROM health_history WHERE category<>'records'").fetchall():
+        assert find(ref=f"{row['kind']}:{row['id']}")["withheld"] is True
+    page = _page(vault, tmp_path, STANDARD)
+    assert "6 items hidden by your privacy settings" in page and "Nickel" in page and "Appendectomy" in page
+    assert not any(word in page for word in ("Cesarean", "Laparotomy", "Counselling", "59510", "Sertraline", "Latex"))
+
+
+@pytest.mark.parametrize("hidden", ["records", "reproductive"])
+def test_hidden_category_never_reads_as_none_recorded(load, vault, tmp_path, find, fake_ctx, hidden):
+    load(_procedure("s1", "Cesarean section"))
+    fake_ctx.config["hidden_categories"] = [hidden]
+    assert find(kinds=["procedure"]) | {"scope_note": 0, "note": 0} == {
+        "query": "", "results": [], "match": "browse", "withheld": 1, "withheld_note": "hidden by your privacy settings",
+        "scope_note": 0, "note": 0}
+    page = _page(vault, tmp_path, ops.policy_for(fake_ctx))
+    assert "Operations and procedures" not in page and "No operations" not in page and "Cesarean" not in page
+    # With records hidden, the lab section counts once too, as before.
+    assert f"{'2 items' if hidden == 'records' else '1 item'} hidden by your privacy settings" in page
+
+
+def test_second_topic_in_the_words_is_checked_on_read(load, find, fake_ctx):
+    load(_procedure(name="Cesarean section", note=[{"text": "Panic disorder noted"}]))
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    assert find(kinds=["procedure"])["withheld"] == 1
+
+
+def test_hidden_capture_says_nothing_back(capture, fake_ctx, vault):
+    ref = capture(op="procedure", name="vasectomy", confirm=True)["ref"]
+    fake_ctx.config["privacy_level"] = "standard"
+    for args in ({"name": "vasectomy"}, {"name": "tubal ligation"}):
+        reply = capture(op="procedure", confirm=True, **args)
+        assert set(reply) == {"saved", "note"} and args["name"] not in str(reply)
+    for args in ({"remove": True}, {"name": "x"}, {"confirm": True, "remove": True}):
+        assert capture(op="procedure", ref=ref, **args) == {"withheld": True, "reason": "hidden by your privacy settings"}
+    assert len(_entries(vault, "procedure")) == 2
+
+
+def test_a_changed_record_stays_sensitive(load, vault):
+    load(_procedure(reasonCode=[_coded("Pregnancy")]))
+    load(_procedure(performedDateTime="2020"))
+    assert [r["category"] for r in vault.execute("SELECT category FROM health_history")] == ["reproductive"]
+
+
+def test_hidden_medication_is_never_named_beside_an_allergy(load, capture, vault, tmp_path):
+    load(_allergy(category=["medication"]))
+    capture(op="medication", drug="penicillin v", event="start", date="2026-01-02", confirm=True)
+    page = _page(vault, tmp_path, Policy(hidden=frozenset({"medication"})))
+    assert "On both lists" not in page and "enicillin v" not in page and "Penicillin" in page
+
+
+# ---------------------------------------------------------------- erase, demo, upgrade, replay, rollback
+
+def test_counts_erase_and_demo(load, capture, fake_ctx, vault, data_dir):
+    capture(op="allergy", name="latex", confirm=True)
+    assert "1 allergy or operation entries" in ops.command(fake_ctx, "demo")
+    load(_procedure())
+    preview = ops.command(fake_ctx, "erase")
+    assert "1 allergies or intolerances, 1 operations or procedures" in preview
+    vault.close()
+    assert ops.command(fake_ctx, "erase confirm").startswith("Erased") and not (data_dir / "vault.db").exists()
+
+
+@pytest.fixture
+def old_version(tmp_path, monkeypatch):
+    """What 0.10.0 differs in here: no table, no kinds, both resource types ignored, replay version 1."""
+    schema = tmp_path / "old-schema"
+    shutil.copytree(db.SCHEMA, schema)
+    (schema / "vault" / "50_history.sql").unlink()
+
+    def apply(patch):
+        patch.setattr(db, "SCHEMA", schema)
+        patch.setattr(search, "KINDS", search.KINDS[:-2])
+        patch.setattr(replay, "REPLAY_VERSION", "1")
+        ingest = fhir.ingest
+
+        def ignoring(vault, document, *args, **kwargs):
+            entries = [e for e in document["entry"] if e["resource"]["resourceType"] not in history.KINDS]
+            return ingest(vault, {**document, "entry": entries}, *args, **kwargs)
+        patch.setattr(fhir, "ingest", ignoring)
+    return apply
+
+
+def test_upgrade_in_place_replay_and_rollback(tmp_path, monkeypatch, fake_ctx, old_version, data_dir):
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(_bundle(_allergy(), _procedure(performedDateTime="2019"), _allergy("nka", "No known food allergies"),
+                                       {"resourceType": "Condition", "id": "c", "code": _coded("Asthma"), "onsetDateTime": "2010"})))
+    with monkeypatch.context() as patch:
+        old_version(patch)
+        vault = db.open_vault(data_dir / "vault.db")
+        src = sources.store_source(vault, path, "fhir")[0]
+        assert fhir.import_fhir(vault, src).status == "succeeded"
+        assert not vault.execute("SELECT 1 FROM sqlite_master WHERE name='health_history'").fetchone()
+        vault.close()
+    capture = lambda **args: ops.capture_tool(fake_ctx, args)
+    settings = capture(op="settings")  # the first open after the update adds the table
+    assert settings["clinical_replay"] == {"needed": True} and settings["counts"]["allergies"] == 0
+    assert capture(op="replay")["added"] == {"condition": 0, "observation": 0, "report": 0, "allergy": 1, "procedure": 1,
+                                             "no_known_allergies": 1}
+    assert capture(op="replay")["status"] == "nothing_to_replay"
+    assert ops.search_tool(fake_ctx, {"kinds": ["procedure"]})["results"][0]["date"] == "2019"
+    vault = db.open_vault(data_dir / "vault.db")
+    before = [tuple(r) for r in vault.execute("SELECT * FROM health_history")]
+    assert fhir.import_fhir(vault, src).status == "skipped"
+    vault.close()
+    with monkeypatch.context() as patch:
+        old_version(patch)
+        vault = db.open_vault(data_dir / "vault.db")
+        assert search.search(vault, "asthma", policy=Policy())["results"]
+        assert vault.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        vault.close()
+    vault = db.open_vault(data_dir / "vault.db")
+    assert [tuple(r) for r in vault.execute("SELECT * FROM health_history")] == before
+    vault.close()
+
+
+def test_replay_respects_later_retraction_and_existing_rows(vault, load, monkeypatch, old_version):
+    with monkeypatch.context() as patch:
+        old_version(patch)
+        load(_allergy(), _allergy("b", "Latex"), _procedure())
+    with db.write_txn(vault):
+        vault.execute("DELETE FROM settings WHERE key='clinical_replay'")
+        vault.execute("UPDATE import_run SET started_at='2020-01-01T00:00:00Z',finished_at='2020-01-01T00:00:01Z'")
+    load(_allergy(verificationStatus=_state("entered-in-error")), _procedure(status="not-done"), _allergy("b", "Latex"))
+    before = [tuple(r) for r in vault.execute("SELECT * FROM health_history")]
+    result = replay.replay(vault)
+    assert result["status"] == "done" and result["added"] == {"condition": 0, "observation": 0, "report": 0}
+    assert [tuple(r) for r in vault.execute("SELECT * FROM health_history")] == before and len(before) == 1
+
+
+def test_a_fresh_export_works_when_replay_is_blocked(vault, load, monkeypatch, old_version):
+    with monkeypatch.context() as patch:
+        old_version(patch)
+        old = load(_allergy())
+    sources.source_file(vault, sources.get_source(vault, old.source_id)).unlink()
+    with db.write_txn(vault):
+        vault.execute("DELETE FROM settings WHERE key='clinical_replay'")
+    assert replay.replay(vault)["status"] == "blocked"
+    assert load(_allergy(), _procedure()).counts["allergy"] == 1
+
+
+def test_schema_is_plain_sqlite(vault):
+    with pytest.raises(sqlite3.IntegrityError):
+        vault.execute("INSERT INTO health_history(kind,name,source,dedupe_key,created_at) VALUES ('x','n','user','k','t')")
