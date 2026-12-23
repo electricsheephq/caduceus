@@ -17,9 +17,9 @@ duplicates.
 | `sources.update_progress(conn, run_id, dict)` | Call about every 10k–50k rows. |
 | `sources.finish_import(conn, run_id, *, counts, status, errors=())` | `status` is one of `succeeded`, `failed`, `cancelled`. Stores at most 50 errors: when over the cap, keeps the first 49 and the last error. |
 | `search.index_doc(conn, *, kind, ref, title, body, category, ts=None)` | Upsert into the search index. `kind` is in `search.KINDS`; `category` is a `policy.Category`. |
-| `search.browse(conn, *, policy, kinds, limit=8, allow=None) -> dict` | Same hit shape as search, newest first, limited to visible records of the given kinds; `withheld` counts hidden records. Search, browse and fetch accept an optional `allow(row)` predicate in addition to policy filtering, applied before returning or limiting visible hits; the tools use it to recheck phenotype markers and stored medication notes. |
+| `search.browse(conn, *, policy, kinds, limit=8, allow=None) -> dict` | Same hit shape as search, newest first, limited to visible records of the given kinds; `withheld` counts hidden records, and `not_listed` (search and browse, when nonzero) the matches the limit left out; a search over many matches may count hidden ones it did not read. Search, browse and fetch accept an optional `allow(row)` predicate in addition to policy filtering, applied before returning or limiting visible hits; the tools use it to recheck phenotype markers and stored medication notes. |
 | `policy.Category`, `policy.Policy`, `policy.allowed(policy, category)`, `policy.categorize(genes=…, text=…, markers=…, default=…)` | Categorize every record you index or store. `markers` applies the fixed categories in `policy.MARKER_CATEGORY` (APOE and the BRCA founder variants), whatever the text says. |
-| `policy.visible(policy, category, *, kind=None)` | What the tools show: the item's own category **and** the base category of its kind (`observation` and `condition` → records, `medication` → medication, `research` → research). Hiding `medication` hides a contraceptive too. |
+| `policy.visible(policy, category, *, kind=None)` | What the tools show: the item's own category **and** the base category of its kind (`observation`, `condition`, `allergy` and `procedure` → records, `medication` → medication, `research` → research). Hiding `medication` hides a contraceptive too. |
 | `policy.sensitive_categories(text, *, among=SENSITIVE) -> frozenset[Category]` | Every sensitive category matched by `categorize`'s gene-word and text patterns within `among`. Only those categories' patterns are evaluated. Does not change `categorize`'s first-match result or stored categories. |
 | `policy.text_visible(policy, *texts) -> bool` | Checks each field for sensitive categories hidden by explicit hides or standard-level locks. With none hidden it returns true without scanning text. |
 | `search.medication_text(conn, row) -> str` | Medication drug/brand/note plus its indexed body, keyed by `user:<id>` for user rows and `<id>` for imports. The body preserves FHIR `note`/`reasonCode` words absent from the medication row's metadata-only note. Read-only; no index changes. |
@@ -143,12 +143,12 @@ def trend_svg(points, *, unit, title, markers=()) -> str
   precedence; otherwise exactly one non-`export_cda.xml` XML must contain `<!DOCTYPE HealthData` or `<HealthData`
   in its first 4096 bytes. Localized names are supported; size limits and entity guards apply to both paths.
 - **Lone XML:** warns that clinical records require the export zip.
-- **Clinical records:** `clinical-records/*.json` inside the zip go through the same FHIR code into `observation`, `condition`, `medication_event` and `clinical_report`.
+- **Clinical records:** `clinical-records/*.json` inside the zip go through the same FHIR code into `observation`, `condition`, `medication_event`, `clinical_report` and `health_history`.
 
 **Clinical history recovery (`health/replay.py`, #31):**
 
 ```python
-REPLAY_VERSION = "1"
+REPLAY_VERSION = "2"
 def inventory(vault) -> list  # every source with any fhir/apple_health run, before opening files
 def settings(vault) -> dict  # needed and, when blocked, reason keys only
 def replay(vault, *, cancel=None, progress=None) -> dict
@@ -173,7 +173,10 @@ def replay(vault, *, cancel=None, progress=None) -> dict
 - Replay copies original subject/source ids into a full-schema in-memory vault, then uses current `fhir.ingest`
   on whole stored files. `fhir.read_document(path)` shares the FHIR JSON limit; Apple import and replay share
   `apple.clinical_documents(archive, members, *, cancel=None)` after `_safe_members`. Replay never reads samples.
-- Publication adds only missing Conditions, uncoded Observations and reports, preserving every existing row.
+- Publication adds only missing Conditions, uncoded Observations, reports, allergies and procedures, preserving every
+  existing row. Allergies and procedures match by dedupe key, or by identity plus kind and normalized name. `added`
+  always has `condition`, `observation` and `report`; `allergy`, `procedure`, `no_known_allergies` and `no_known_procedures` appear when nonzero.
+  Version 2 (#29) recovers the AllergyIntolerance and Procedure resources earlier versions ignored.
   Conditions match by dedupe key or identity plus normalized name and code/system; uncoded Observations use
   only their key; reports match by key or identity within the same resource type. Columns, provenance and search
   documents come from scratch ingest; added raw JSON gains `_caduceus.recovered_by="clinical_replay"`.
@@ -479,6 +482,29 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
   using the shared `observation_categories` helper, including component rows. Standard observation-category
   codes alone are literal, other codes become `other`, and missing readable categories become `unspecified`.
   These aggregate receipts are independent of visibility. Re-reading a deduplicated row adds no count.
+- **Allergies and procedures (#29, `health/history.py`, `core/schema/vault/50_history.sql`).** AllergyIntolerance and
+  Procedure go to one table, `health_history` (`kind` `allergy` or `procedure`), with search kinds of the same names. The
+  displayed fields besides name and dates are in `details_json`: `type`, `allergens`, `reaction`, `criticality`,
+  `clinical`, `verification`, `body_site`, `status`, `note`, `until`, `when` (an age or wording instead of a date),
+  `approximate`, `none_known`.
+  - `occurred` is the onset or operation date as precise as given (a timestamp keeps its own calendar day). A resource
+    with no date is kept, undated; one with no readable name or code is skipped as `unnamed`. String statuses,
+    `substance`, `notPerformed` and `notDone` from older FHIR exports are read; an unreadable field never fails the import.
+  - The key covers every displayed field, so providers that disagree keep separate rows and identical copies share one,
+    listing each identity (`_report_identity`). A changed resource replaces its earlier copy and keeps its ref when it was the
+    only one asserting it (`allergy_updated`, `procedure_updated`).
+  - `entered-in-error` and `refuted` allergies, and `entered-in-error`, `not-done` and `cancelled` procedures, are skipped
+    and withdraw the identity's earlier copy (`allergy_retracted`, `procedure_retracted`). A bare id must also match by
+    code or name when the resource gives one. Any other status than `completed` is shown as "not recorded as done".
+  - A statement such as "No known allergies" or "Not on File" is `none_known`: by code, or when every word is in the closed
+    list `_NONE_WORDS` with a negation, one allergy or surgery noun per negation unless joined by "or". "Unknown" counts alone
+    or next to such a noun. Any other text is an ordinary entry with its full words. A statement is kept word for word, counted
+    as `no_known_allergies` (or `no_known_procedures`) on import, and never as an entry in `op=settings` or the brief.
+  - Category: codes and words of the resource, `medication_category` for an allergy, and a short list of operations and
+    code ranges for a procedure (`_SENSITIVE_PROCEDURES`); a replaced sensitive row passes its category on. `shown(policy,
+    row)` checks the stored category, the records base category and every stored word, including fields not displayed.
+  - `save_user(vault, entry, row=None) -> (row, outcome)`: the user's own allergy is keyed by name; an operation by name,
+    date and body site.
 - **Repeated corrections.** A file that re-sends an already stored corrected/amended observation with the same
   content key upserts it without deleting it or counting another insertion or supersession; its superseded-copy
   references remain intact. Its reference-range low/high bounds and interpretation refresh from its incoming
@@ -643,6 +669,8 @@ markers supplied by the pack or derived definitions that have no report row. APO
 - `caduceus_capture op=consent category=<sensitive category> answer=yes|no|ask_later|clear` records only an answer the user gave in the conversation, never an inferred answer. The five `SENSITIVE` categories are accepted. `settings['consent:<category>']` holds JSON `{answer, at}`; clear deletes it. Without answer, return every recorded answer under `consent`. Every response explains that **consent never changes visibility**; only the user's privacy settings do.
 - `op=phenotype marker=<rs/i/gs id, known pack gene or derived-call name> trait=<up to 200 characters> stance=confirms|refutes|unsure text=<the user's words, up to 2,000 characters>` needs marker or trait. `phenotype_note(id, subject_id DEFAULT 1, marker, trait, stance, text, category, created_at)` is added on open, including existing vaults. Markers are lowercased. Check the marker and its lookup-resolved alias at write time: a sensitive category from either takes precedence and is never replaced by the trait/text category. Otherwise sensitive trait/text wins, then PGX for markers with pack or derived genes, then the marker category (TRAIT for a trait-only note). The row and search document (`kind=phenotype`) share that category; the search document's title is `<Stance>: <trait or marker>` (for example `Refutes: lactose intolerance`), so search and fetch keep the stance. Hidden capture replies return only `saved` and a fixed note, without stored details. An identical normalized marker, trait, stance and exact text on the same UTC day reuses the existing row and search document and replies that it was already saved; a later day or changed content records a new note.
 - Lookup and gene results attach visible `phenotype_notes: [{id, stance, trait, text, date}]` to matching markers, newest first (id breaks timestamp ties); hidden notes add to `withheld`. Search query/browse/fetch and lookup/gene check the stored category, every sensitive category named in the note's own trait and text (a marker's sensitive category is stored, so the words are re-checked on every read), AND current `_marker_visible` for the note marker and its resolved alias. A lookup of a marker also attaches notes recorded against any alias of it. Without a complete callset, known alias targets are still checked; ambiguous aliases require every candidate to be visible. Hidden notes contribute only to `withheld`, never text, marker or date, even when the marker category changed after capture. Trait-only notes use their stored category and every sensitive category in their words. Gene-name or derived-name notes attach to the gene reply under top-level `phenotype_notes`, using the same checks. Browse stays newest first.
+- `caduceus_capture op=allergy|procedure name=…` (#29) previews, and writes only with `confirm=true`: `date` (year, month or day, never in the future), `approximate`, `text` (note), and `allergy_type`, `allergen`, `reaction` or `body_site`. Adding an allergy the user already recorded (or an operation with the same name, date and body site) previews `action: correct` with the `stored` entry, unless it is hidden. `ref` corrects an entry the user added, keeping the fields not given; `ref` with `remove=true` deletes the entry and its search document. Imported entries are refused. A hidden entry gives the usual withheld reply, and a hidden capture returns only `saved` and a note. Audit events hold the ref, no text. Search hits and records of both kinds add `source` (`fhir` or `user`) and `source_id`.
+- The brief has "Allergies and intolerances", then Medications, then "Operations and procedures", in every specialty. With no rows a section says none are recorded in Caduceus and that this doesn't mean there are none; hidden rows are counted in the section and in the page's total. While `replay.pending(vault)`, both sections, and searches for these kinds or without results, add `replay.UNREAD`. `none_known` statements are quoted with their source, date, status and note. An allergy (medication, biologic or uncategorized) whose name matches a visible current medication's name or brand is listed beside it under "On both lists": names only, no drug families, no advice.
 - `brief.write_brief(vault, samples, out_dir, *, policy, today=None, specialty="general", questions=None) -> Path`: specialty definitions and display titles live in `knowledge/data/specialties.json`. General and primary care retain the default sections; other specialties use the stored clinical codes and the lab-series readers and reference ranges (#21, #24) and filter gene–drug entries by specialty genes. Specialty lab tables also include visible text-valued `unplotted_points`, once each; points with a different known unit remain excluded. Medications, supplements and Apple Health trends retain their policy. Non-general briefs show `Prepared for: <title>` and use `health-brief-<date>-<specialty>.html`; general keeps its original filename. Unknown specialties raise `ToolError` listing valid names. Up to ten questions of at most 500 characters each appear HTML-escaped at the end; hidden-category questions are omitted and counted. All output remains local.
 
 The tools call the functions above and run imports through `core.jobs.submit`. They filter every result through the policy.

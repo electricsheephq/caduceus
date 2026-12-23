@@ -371,10 +371,15 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
                     tup = tuple(row)
                     if table == "daily_rollup":
                         return tuple("trend/3+<default>" if v in _defaults else v for v in tup)
+                    if table == "settings" and tup[0] == "clinical_replay":
+                        return tup[0], tup[1].replace('"version": "2"', '"version": "1"'), *tup[2:]
                     return tup
                 objects = [_norm_obj(row) for row in conn.execute(
                     "SELECT type,name,tbl_name,rootpage,sql FROM sqlite_master ORDER BY name")
-                    if not row["tbl_name"].startswith("oura_ext_")]
+                    if not row["tbl_name"].startswith("oura_ext_") and row["tbl_name"] != "health_history"]
+                # The one table newer than the reference; an Oura sync must never write to it.
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='health_history'").fetchone():
+                    assert conn.execute("SELECT count(*) FROM health_history").fetchone()[0] == 0
                 state[name] = {
                     "sqlite_master": objects, "user_version": conn.execute("PRAGMA user_version").fetchone()[0],
                     **{table: sorted((_norm_row(table, row) for row in conn.execute('SELECT * FROM "' + table + '"')),

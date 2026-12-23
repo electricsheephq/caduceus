@@ -13,7 +13,8 @@ from contextlib import contextmanager
 from .policy import Category, Policy, hidden_sensitive, text_checker, text_visible, visible
 
 _TOKEN = re.compile(r"[\w][\w.'*-]*", re.UNICODE)
-KINDS = ("annotation", "assertion", "research", "observation", "condition", "medication", "report", "journal", "finding", "pgx", "phenotype")
+KINDS = ("annotation", "assertion", "research", "observation", "condition", "medication", "report", "journal", "finding", "pgx", "phenotype",
+         "allergy", "procedure")
 
 
 def _strings(value) -> list[str]:
@@ -71,6 +72,11 @@ def _visible(conn, policy, row, resolver, check_observation_text):
     kind = row["kind"]
     if not visible(policy, row["category"], kind="observation" if kind == "report" else kind):
         return False
+    if kind in ("allergy", "procedure"):
+        from ..health.history import shown
+
+        entry = conn.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (row["ref"], kind)).fetchone()
+        return entry is not None and shown(policy, entry)
     if kind == "condition" and hidden_sensitive(policy):
         return text_visible(policy, row["title"], *_document_strings(row["body"]))
     if kind == "observation" and check_observation_text is not None:
@@ -161,6 +167,11 @@ def _query(conn, match: str, kinds, limit: int):
     return conn.execute(sql, params).fetchall()
 
 
+def _not_listed(count):
+    """Matches left out by the limit, so a cut list never reads as a complete one."""
+    return {"not_listed": count} if count else {}
+
+
 @contextmanager
 def _snapshot(conn):
     """One read snapshot for a check and the rows it guards; a caller's open transaction is reused, never ended."""
@@ -195,7 +206,8 @@ def _search(conn: sqlite3.Connection, query: object, *, policy: Policy, kinds=No
     rows = _query(conn, match, kinds, limit * 5)
     mode = "all_terms"
     if not rows and " " in match:
-        rows = _query(conn, " OR ".join(match.split(" ")), kinds, limit * 5)
+        match = " OR ".join(match.split(" "))
+        rows = _query(conn, match, kinds, limit * 5)
         mode = "any_term"
     results, withheld = [], 0
     check_observation_text = text_checker(policy)
@@ -208,7 +220,12 @@ def _search(conn: sqlite3.Connection, query: object, *, policy: Policy, kinds=No
                 "ref": f"{row['kind']}:{row['ref']}", "kind": row["kind"], "title": row["title"],
                 "snippet": row["snip"], "category": row["category"], "date": row["ts"],
             })
-    return {"results": results, "withheld": withheld, "match": mode}
+    total = len(rows)
+    if total == limit * 5:  # more rows may match than were read
+        total = conn.execute("SELECT count(*) FROM search_fts JOIN search_doc d ON d.id = search_fts.rowid WHERE search_fts "
+                             "MATCH ?" + (f" AND d.kind IN ({','.join('?' * len(kinds))})" if kinds else ""),
+                             [match, *kinds]).fetchone()[0]
+    return {"results": results, "withheld": withheld, "match": mode, **_not_listed(total - withheld - len(results))}
 
 
 def browse(conn: sqlite3.Connection, *, policy: Policy, kinds, limit: int = 8, allow=None) -> dict:
@@ -226,12 +243,12 @@ def _browse(conn: sqlite3.Connection, *, policy: Policy, kinds, limit: int = 8, 
         kinds = [kinds]
     kinds = [k for k in (kinds or []) if k in KINDS]
     limit = max(1, min(int(limit or 8), 25))
-    results, withheld = [], 0
+    results, withheld, rows = [], 0, []
     if kinds:
         check_observation_text = text_checker(policy) if "observation" in kinds else None
         rows = conn.execute(
             "SELECT kind, ref, title, body, category, ts FROM search_doc "
-            f"WHERE kind IN ({','.join('?' * len(kinds))}) ORDER BY ts DESC, id DESC", kinds)
+            f"WHERE kind IN ({','.join('?' * len(kinds))}) ORDER BY ts DESC, id DESC", kinds).fetchall()
         for row in rows:
             if not _visible(conn, policy, row, resolver, check_observation_text) or (allow is not None and not allow(row)):
                 withheld += 1
@@ -241,7 +258,8 @@ def _browse(conn: sqlite3.Connection, *, policy: Policy, kinds, limit: int = 8, 
                     "ref": f"{row['kind']}:{row['ref']}", "kind": row["kind"], "title": row["title"],
                     "snippet": row["body"][:240], "category": row["category"], "date": row["ts"],
                 })
-    return {"results": results, "withheld": withheld, "match": "browse"}
+    return {"results": results, "withheld": withheld, "match": "browse",
+            **_not_listed(len(rows) - withheld - len(results))}
 
 
 def _linked_rows(conn, references, *, source_ids, full_url, resource_type, policy, resolver):

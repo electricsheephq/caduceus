@@ -238,6 +238,14 @@ def _bound_sync(ctx, args, session_id=None):
 
 # ---------------------------------------------------------------- caduceus_search
 
+def _history_source(vault, kind, ref) -> dict:
+    """Where an allergy or operation came from: ``fhir`` (imported records) or ``user``."""
+    if kind not in ("allergy", "procedure"):
+        return {}
+    row = vault.execute("SELECT source, source_id FROM health_history WHERE id=?", (ref.partition(":")[2],)).fetchone()
+    return dict(row) if row is not None else {}
+
+
 def search_tool(ctx, args: dict) -> dict:
     policy = policy_for(ctx)
     limit = _int(args, "limit", 8, 1, 25)
@@ -261,6 +269,7 @@ def search_tool(ctx, args: dict) -> dict:
                 raise ToolError("no record with that ref")
             if record.get("kind") == "medication":
                 record["guidance"] = GUIDANCE
+            record.update(_history_source(store.vault, record.get("kind"), record["ref"]))
             return record
         query = str(args.get("query") or "").strip()
         listed = [k for k in kinds if k in search_index.KINDS]
@@ -272,6 +281,10 @@ def search_tool(ctx, args: dict) -> dict:
             raise ToolError("unknown kinds; use one of: " + ", ".join(search_index.KINDS))
         else:
             raise ToolError("give a query, or a ref to fetch")
+        for item in found["results"]:
+            item.update(_history_source(store.vault, item["kind"], item["ref"]))
+        unread = ((not listed and not found["results"] or {"allergy", "procedure"} & set(listed))
+                  and _need("health.replay", "pending")(store.vault))
     out = {"query": query, "results": found["results"], "match": found.get("match")}
     out.update(_withheld(found["withheld"]))
     if not query:
@@ -281,8 +294,13 @@ def search_tool(ctx, args: dict) -> dict:
                              'call caduceus_search with kinds=["medication"] and no query.')
     if any(item["kind"] == "medication" for item in found["results"]):
         out["guidance"] = GUIDANCE
+    if found.get("not_listed"):
+        out["not_listed"] = found["not_listed"]
     if not found["results"]:
         out["note"] = "Nothing matched. Try fewer or different words, or import more data."
+    if unread:
+        out["note"] = " ".join(filter(None, (out.get("note"), _need("health.replay", "UNREAD"),
+                                            "Offer caduceus_capture op=replay to read them.")))
     return out
 
 
@@ -1611,6 +1629,112 @@ def _journal(ctx, args: dict) -> dict:
     return {"saved": True, "date": when.isoformat(), "category": category.value}
 
 
+def _words(args: dict, key: str, limit: int) -> str | None:
+    value = args.get(key)
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise ToolError(f"{key} must be text of at most {limit:,} characters")
+    return value.strip() or None
+
+
+def _choice(args: dict, key: str, choices) -> str | None:
+    value = args.get(key)
+    if value in (None, ""):
+        return None
+    if value not in choices:
+        raise ToolError(f"{key} must be one of: " + ", ".join(choices))
+    return value
+
+
+def _history_entry(kind, name, occurred, details) -> dict:
+    return {"kind": kind, "name": name, "date": occurred, **details}
+
+
+def _history(ctx, kind: str, args: dict) -> dict:
+    """The user's own allergies and operations: add, correct (ref) or remove (ref, remove=true), once confirmed."""
+    from .health import fhir, history
+
+    policy = policy_for(ctx)
+    removing = args.get("remove") is True
+    name, when = _words(args, "name", 200), _words(args, "date", 40)
+    details = {"note": _words(args, "text", 2000)}
+    if kind == "allergy":
+        allergen = _choice(args, "allergen", ("food", "medication", "environment"))
+        details.update(type=_choice(args, "allergy_type", ("allergy", "intolerance")),
+                       allergens=[allergen] if allergen else None, reaction=_words(args, "reaction", 200))
+    else:
+        details["body_site"] = _words(args, "body_site", 200)
+    details = {k: v for k, v in details.items() if v}
+    if when is not None:
+        when = fhir._date_value(when)[0]
+        if when is None or len(when) > 10:
+            raise ToolError("date must be a year, a month or a day (2019, 2019-05 or 2019-05-03); add approximate=true "
+                            "when the user is not sure, or leave it out when they don't know")
+        if when > date.today().isoformat()[:len(when)]:
+            raise ToolError("that date is in the future: this records what already happened (op=journal keeps plans)")
+        details["approximate"] = args.get("approximate") is True  # a new date replaces the old one's precision
+    elif args.get("approximate") is True:
+        details["approximate"] = True
+    with _Store() as store, write_txn(store.vault):
+        vault, row = store.vault, None
+        if args.get("ref"):
+            asked, _, key = str(args["ref"]).partition(":")
+            row = vault.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (key, asked)).fetchone()
+            if row is None or asked != kind:
+                raise ToolError(f"no {kind} entry with that ref")
+            if not history.shown(policy, row):
+                return {"withheld": True, "reason": "hidden by your privacy settings"}
+            if row["source"] != "user":
+                raise ToolError("that entry came from imported records; only entries the user added can be corrected "
+                                "or removed here")
+        elif removing:
+            raise ToolError("give the ref of the entry to remove, from caduceus_search")
+        elif not name:
+            raise ToolError("give the name of the " + ("substance" if kind == "allergy" else "operation or procedure"))
+        stored = None
+        if row is None:
+            row = history.user_row(vault, kind, name, when, details)
+            if row is not None and args.get("confirm") is not True and not history.shown(policy, row):
+                row = None  # a hidden entry takes the new details on saving, and is never mentioned before that
+            elif row is not None:
+                name = row["name"]
+        if row is not None:
+            stored = history.entry_of(row)
+            name, when = name or row["name"], when or row["occurred"]
+            details = {**stored["details"], **details}
+            stored = _history_entry(kind, row["name"], row["occurred"], stored["details"])
+        details = {k: v for k, v in details.items() if v and k != "none_known"}  # read again from the name on saving
+        if args.get("confirm") is not True:
+            action = "remove" if removing else "correct" if row is not None else "add"
+            return {"needs_confirmation": True, "action": action,
+                    "preview": stored if removing else _history_entry(kind, name, when, details),
+                    **({"stored": stored} if action == "correct" else {}),
+                    "instruction": "Show these details to the user. Call again with confirm=true only after they agree."}
+        if removing:
+            history.remove(vault, row)
+            saved, outcome = row, "removed"
+        else:
+            try:
+                saved, outcome = history.save_user(vault, {"kind": kind, "name": name, "occurred": when,
+                                                           "details": details}, row)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+        ref = f"{kind}:{saved['id']}"
+        if outcome != "already_recorded":
+            vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                          (sources.now_iso(), "agent", f"{kind}_{outcome}", json.dumps({"ref": ref})))
+        if outcome == "removed":
+            return {"removed": True, "ref": ref}
+        if not history.shown(policy, saved):
+            return {"saved": True, "note": "Recorded. Your privacy settings hide this entry; only the user can change "
+                    "visibility with /caduceus."}
+        entry = history.entry_of(saved)
+    return {"recorded": outcome == "recorded", "already_recorded": outcome == "already_recorded",
+            "updated": outcome == "updated", "ref": ref,
+            **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
+
+
 def _consent(args: dict) -> dict:
     note = ("Consent memory records your answer and never changes visibility. Only the user changes what is "
             "shown or hidden with /caduceus privacy, hide, show, unlock or lock.")
@@ -1813,6 +1937,10 @@ def _settings(ctx) -> dict:
             **_lane(_need("health.fhir", "observation_counts"), v),
             "conditions": _count(v, "SELECT count(*) FROM condition"),
             "medications": _count(v, "SELECT count(*) FROM medication_event"),
+            # A "no known allergies" statement is not an allergy.
+            **{name: _count(v, f"SELECT count(*) FROM health_history WHERE kind='{kind}' "
+                               "AND json_extract(details_json,'$.none_known') IS NULL")
+               for name, kind in (("allergies", "allergy"), ("procedures", "procedure"))},
             "notes": _count(v, "SELECT count(*) FROM journal"),
             "research_items": _count(v, "SELECT count(*) FROM research_item"),
         }
@@ -1828,7 +1956,7 @@ def _settings(ctx) -> dict:
 
 
 _CAPTURE_OPS = ("import", "sync", "status", "medication", "journal", "watch_run", "settings", "brief", "sources")
-_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay")
+_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay", "allergy", "procedure")
 
 
 def capture_tool(ctx, args: dict) -> dict:
@@ -1847,6 +1975,8 @@ def capture_tool(ctx, args: dict) -> dict:
         return _medication(ctx, args)
     if op == "journal":
         return _journal(ctx, args)
+    if op in ("allergy", "procedure"):
+        return _history(ctx, op, args)
     if op == "consent":
         return _consent(args)
     if op == "phenotype":
@@ -1954,10 +2084,12 @@ def _start_demo(ctx) -> str:
             else:
                 medications = store.vault.execute("SELECT count(*) FROM medication_event").fetchone()[0]
                 notes = store.vault.execute("SELECT count(*) FROM journal").fetchone()[0]
-                if medications or notes:
+                history = store.vault.execute("SELECT count(*) FROM health_history").fetchone()[0]
+                if medications or notes or history:
                     med_word = "medication" if medications == 1 else "medications"
                     note_word = "note" if notes == 1 else "notes"
-                    return (f"Your vault already holds records you added ({medications} {med_word}, {notes} {note_word}), "
+                    return (f"Your vault already holds records you added ({medications} {med_word}, {notes} {note_word}"
+                            f"{f', {history} allergy or operation entries' if history else ''}), "
                             f"so the demo persona would mix with your data. {separate}")
                 files = write_persona(data_dir() / "demo-files", markers=DEMO_MARKERS)
                 artifacts = [sources.store_source(store.vault, path, sources.sniff_kind(path))[0]
@@ -2047,7 +2179,8 @@ def _erase_preview(ctx, root: Path) -> str:
             n = {key: value or 0 for key, value in c.items()}  # a missing table counts as none
             what = (f"{n['files']} imported files with their copies, {n['dna_callsets']} DNA callsets, "
                     f"{n['variant_report_records']} variant report records, {_observation_counts_text(n)}, "
-                    f"{n['medications']} medications, {n['notes']} notes, {n['research_items']} research items, "
+                    f"{n['medications']} medications, {n['allergies']} allergies or intolerances, "
+                    f"{n['procedures']} operations or procedures, {n['notes']} notes, {n['research_items']} research items, "
                     "every health sample, the reports and the demo files")
     return (f"This deletes everything Caduceus stored on this machine: {what} ({size} in {root}). "
             f"This also removes your Oura connection. Your Caduceus settings stay. {_erase_schedules(ctx)} "

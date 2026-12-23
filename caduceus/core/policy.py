@@ -153,7 +153,8 @@ MARKER_CATEGORY = {
 }
 # The base category of each kind of record: hiding "medication" hides every medication, whatever else it is.
 _KIND_BASE = {"observation": Category.RECORDS, "condition": Category.RECORDS, "medication": Category.MEDICATION,
-              "research": Category.RESEARCH, "pgx": Category.PGX}
+              "allergy": Category.RECORDS, "procedure": Category.RECORDS, "research": Category.RESEARCH,
+              "pgx": Category.PGX}
 
 
 def visible(policy: Policy, category: object, *, kind: str | None = None) -> bool:
@@ -276,6 +277,11 @@ _MEDICATION_DRUGS = (
                 r"|depo-provera|nuvaring|annovera|xulane|yaz|yasmin|viagra|cialis|levitra|clomid)\b", re.I),
      Category.REPRODUCTIVE),
 )
+
+
+def medication_topics(text: str) -> frozenset[Category]:
+    """Every sensitive topic the drug names in *text* point to."""
+    return frozenset(cat for pattern, cat in _MEDICATION_DRUGS if pattern.search(text or ""))
 
 
 def medication_category(text: str) -> Category:
