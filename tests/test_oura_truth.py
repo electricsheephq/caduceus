@@ -344,6 +344,18 @@ def test_rest_mode_longer_than_a_week_ends(ring):
     assert [row["day"] for row in days if row.get("rest_mode")] == [str(MARCH + index * DAY) for index in range(10)]
 
 
+def test_a_tag_that_ends_weeks_later_gets_its_end(ring):
+    tag = {"id": "sick", "tag_type_code": "tag_generic_sick", "start_day": str(MARCH), "end_day": None,
+           "start_time": f"{MARCH}T08:00:00+00:00", "end_time": None, "custom_name": None, "comment": None}
+    ring.records = {"enhanced_tag": [tag]}
+    for day in range(14):
+        if day == 12:
+            tag["end_day"], tag["end_time"] = str(MARCH + 11 * DAY), f"{MARCH + 11 * DAY}T20:00:00+00:00"
+        ring.sync(MARCH + day * DAY)
+    tags = ring.ask(op="tags", **{"from": str(MARCH), "to": str(MARCH + 13 * DAY)})["tags"]
+    assert [(row["start_day"], row["end_day"]) for row in tags] == [(str(MARCH), str(MARCH + 11 * DAY))]
+
+
 def test_records_dated_tomorrow_are_counted_and_named(ring):
     ring.ctx.config["checkin_signal"] = True
     ring.records = {"sleep": [night("n", MARCH + DAY, 7, 50)], "daily_sleep": [score(MARCH + DAY, 80)]}
