@@ -3,6 +3,7 @@ import io
 import json
 import time as clock
 from datetime import date, datetime, timedelta, timezone
+from threading import Event, Thread
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
@@ -36,7 +37,7 @@ class Oura:
 
     def __init__(self, ctx, monkeypatch):
         self.ctx, self.today, self.minutes, self.person = ctx, MARCH, 0, "person-a"
-        self.records, self.failing, self.requests, self.accepted = {}, {}, [], None
+        self.records, self.failing, self.requests, self.rejected = {}, {}, [], "none"
         service = self
 
         class Day(date):
@@ -71,6 +72,10 @@ class Oura:
         self.requests.append((name, query))
         if name == "token":
             return io.BytesIO(json.dumps({"access_token": "new", "refresh_token": "refresh", "expires_in": 86400}).encode())
+        if request.get_header("Authorization") == self.rejected:
+            raise HTTPError(request.full_url, 401, "stand-in", {}, None)
+        if self.failing.get(name) == "timeout":
+            raise TimeoutError
         if name in self.failing:
             status = self.failing[name] if isinstance(self.failing[name], int) else self.failing[name].pop(0)
             if status != 200:
@@ -369,3 +374,28 @@ def test_collections_the_pass_never_reached_are_named(ring, monkeypatch, stop):
     for metric in ("heart_rate_oura", "session_minutes"):
         assert "could not read" in ring.ask("series", metric=metric)["notes"][0]
     assert "notes" not in ring.ask("oura", collection="tag")  # not approved, so never asked for
+
+
+def test_erase_waits_for_the_account_check(ring, monkeypatch):
+    monkeypatch.setenv("OURA_CLIENT_SECRET", "fixture-secret")
+    ring.ctx.config["oura_client_id"] = "app"
+    ring.sync()
+    ring.connect(expires_at=0)
+    refreshing, release, reply = Event(), Event(), ring.reply
+
+    def slow_refresh(request, *, timeout=None):
+        if request.full_url.endswith("/token"):
+            refreshing.set()
+            release.wait(10)
+        return reply(request, timeout=timeout)
+
+    oura_auth.open_request = slow_refresh  # the fixture restores it
+    sync = Thread(target=ring.sync)
+    sync.start()
+    try:
+        assert refreshing.wait(10)
+        assert "still running" in ops._erase(ring.ctx, True)
+    finally:
+        release.set()
+        sync.join(20)
+    assert oura_auth.load_token()["access_token"] == "new"

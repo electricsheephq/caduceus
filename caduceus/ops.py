@@ -1266,10 +1266,11 @@ def _sync_oura(ctx, preference, _session_id):
     if status["needs_reconnect"]:
         raise ToolError(oura_auth.RECONNECT)
     backfill = _backfill_days(ctx, "oura")
-    with _Store(include_vault=False) as store:
-        recorded = oura_ext.stored_account(store.samples)
-    if oura_ext.other_account(recorded, lambda: oura_auth.access_token(ctx)):
-        return {"status": "failed", "error": _OTHER_OURA_ACCOUNT}
+    with jobs.preparing():  # the check can save a refreshed token, so erase must not run meanwhile
+        with _Store(include_vault=False) as store:
+            recorded = oura_ext.stored_account(store.samples)
+        if oura_ext.other_account(recorded, lambda: oura_auth.access_token(ctx)):
+            return {"status": "failed", "error": _OTHER_OURA_ACCOUNT}
 
     def run(samples, vault):
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
