@@ -895,7 +895,9 @@ class Checker:
                                             for k in self.found)
         if clean and len(listed) != min(25, len(draws)):
             fewer = len(listed) < min(25, len(draws))
-            self.add("SILENT_MISSING" if fewer else "SILENT_WRONG", "search-list-misses-results" if fewer else "search-list-count",
+            sent = sum(c.true and not c.draw.gone for c in self.every_copy())  # each copy may be listed, none twice
+            self.add("SILENT_MISSING" if fewer else "SILENT_WRONG", "search-list-misses-results" if fewer else
+                     "search-list-count" if len(listed) <= min(25, sent) else "search-list-too-long",
                      [len(listed), len(draws)])
         if listed:
             item = self.home.call("caduceus_search", ref=self.person.rng.choice(listed)["ref"])
@@ -976,7 +978,7 @@ class Checker:
             detail = f"pivot {answer['pivot']}, the course began {truth}; the answer does not say other starts exist"
             if person.med_tag == "refills":
                 self.add("SILENT_WRONG", "renewed-prescription-taken-as-start", detail, "common")
-            elif person.med_tag == "start-date-corrected":
+            elif person.med_tag == "start-date-corrected" and answer["pivot"] == person.user_meds[0][1].isoformat():
                 self.add("SILENT_WRONG", "corrected-start-date-does-not-replace-old", detail, "plausible")
             else:
                 self.add("SILENT_WRONG", "drug-pivot-wrong", detail, "common")
@@ -1162,7 +1164,7 @@ class Checker:
             return
         if person.med_tag == "refills":
             self.add("SILENT_WRONG", "renewed-prescription-taken-as-start", f"brief lists {got}; truth {want}", "common")
-        elif person.med_tag == "start-date-corrected":
+        elif person.med_tag == "start-date-corrected" and got == sorted(("start", day.isoformat()) for _, day, _ in person.user_meds):
             self.add("SILENT_WRONG", "corrected-start-date-does-not-replace-old", f"brief lists {got}; truth {want}", "plausible")
         else:
             self.add("SILENT_WRONG", "brief-medicines-wrong", [got, want], "common")

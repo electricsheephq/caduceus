@@ -1066,6 +1066,7 @@ class Run:
         self.person, self.home, self.state = person, home, state
         self.known, self.found, self.reply = Delivered(), {}, {}
         self.shown, self.ever = [], Delivered()  # what Oura showed at each sync; every record it ever sent, nothing removed
+        self.first, self.fitting = Delivered(), Delivered()  # the first version of each record; the replies without oversized records
 
     def sync(self, day, *, reverse=False):
         from caduceus.core import jobs
@@ -1098,6 +1099,8 @@ class Run:
                 self.ever.take([(name, _first, _last, records)])
             else:
                 self.ever.documents[name].update({record["id"]: record for record in records if record.get("id")})
+                for record in records:
+                    self.first.documents[name].setdefault(record.get("id"), record)
         if not stranger:
             self.shown.append(oura_now(service))
         if mode == "other-account":
@@ -1105,7 +1108,9 @@ class Run:
             person.service.now = self.now
             return
         self.known.take(service.delivered)
-        self.shown.append(self.known.content())
+        self.fitting.take([(name, first, last, [r for r in records if name in READINGS or len(json.dumps(r)) < 250_000])
+                           for name, first, last, records in service.delivered])
+        self.shown += [self.known.content(), self.fitting.content()]
         for name, first, _last, _records in service.delivered:
             if name in CORE:
                 first += (name == "sleep") * DAY  # asked a day early for a period that starts after noon
@@ -1260,7 +1265,7 @@ class Run:
 
     def once_right(self, metric, day, value):
         """Whether Oura itself once gave this number for the day: only then can an old or a deleted record explain it."""
-        return any(close(value, seen) for content in (*self.shown, self.ever.content())
+        return any(close(value, seen) for content in (*self.shown, self.ever.content(), self.first.content())
                    if (seen := values(content, metric).get(day)) is not None)
 
     def sources(self, metric):
@@ -1448,10 +1453,11 @@ class Run:
             self.nights_wrong(problem, "sleep-timing")
 
     def _rows_differ(self, rows, wanted):
+        rows = [row for row in rows if row["source"] == "oura"]
+        if sorted(row["signal"] for row in rows) != sorted(wanted):
+            return f"signals {[row['signal'] for row in rows]}, expected {[*wanted]}"
         for row in rows:
-            want = wanted.get(row["signal"])
-            if want is None or row["source"] != "oura":
-                continue
+            want = wanted[row["signal"]]
             for key in ("value", "baseline_median", "z"):
                 if (row[key] is None) != (want[key] is None) or row[key] is not None and not close(
                         row[key], want[key], rel=1e-6, abs_=1e-6):
@@ -1557,9 +1563,12 @@ class Run:
             return json.dumps([self.ask(op="metrics"), self.ask(op="scores"), self.ask(op="series", metric="night_total_sleep_duration"),
                                self.ask(op="series", metric="hrv_rmssd_sleep")], sort_keys=True)
         before = look()
+        self.sync(self.person.last)
+        if (same := look()) != before:
+            self.report("UNSTABLE", "resync-changes-answer", "the same Oura data, synced again")
         self.sync(self.person.last, reverse=True)
-        if look() != before:
-            self.report("UNSTABLE", "resync-changes-answer", "the same Oura data, synced again in reverse order")
+        if look() != same:
+            self.report("UNSTABLE", "record-order-changes-answer", "the same Oura data, synced again in reverse order")
 
 
 def examine(person, *, files=False):

@@ -508,7 +508,8 @@ def _explanations(deliveries, truth, first, second):
                         {k: v[0] for k, v in whole.items() if k not in first and _covers(new, *k)}))
         evening = [d._replace(rows=[r for r in d.rows if r.stage == "summary" and r.end.hour >= 12]) for d in hae]
         out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible",  # its stages belong to the next day by the noon rule
-                    {k: v[0] for d in evening for k, v in _days(_stages(d)).items()}))
+                    {k: v[0] for d in evening for k, v in _days(_stages(d)).items()
+                     if k[1] in {str(date.fromisoformat(r.day) + DAY) for r in d.rows}}))
         for one, two in zip(hae, hae[1:]):  # an entry that was running at the first export makes the next file start earlier
             begin = min((r.start for r in two.rows if not r.stage), default=None)
             if begin and any(r.start == begin and not r.stage and r.end > one.at > r.start for r in two.rows):
