@@ -1101,7 +1101,7 @@ _LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|seru
 def _lab_word(word: str) -> str:
     """One word of a laboratory name as it is compared: "Platelets" and "platelet" are one."""
     low = word.casefold()
-    plural = len(low) > 4 and low.endswith("s") and not low.endswith(("ss", "us", "is"))
+    plural = len(low) > 4 and low.endswith("s") and not low.endswith(("ss", "us", "is", "as"))  # "DHEAS" isn't "DHEA"
     return word[:-1] if plural else word
 
 
@@ -1109,7 +1109,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
     """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
     Rank 0 is the same test: the typed words, apart from filler on either side ("total creatinine" and "Creatinine
-    [Mass/volume] in Serum"). A name with "/" or "%" is a ratio or a share, so it is the same only if that was typed.
+    [Mass/volume] in Serum"). A name with "/" or "%" is a ratio or a share, so it is the same only if both have the sign.
     Rank 1 has words that start with the typed ones ("platelet" in "Platelets", but also "PT" in "PTH"), rank 2 parts of
     words ("LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
@@ -1138,7 +1138,8 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
         bare = _LAB_SPECIMENS.sub(" ", _LAB_PROPERTY.sub(" ", name))
         plain = {_lab_word(word) for word in re.findall(r"\w+", bare)} - _LAB_FILLER
         same = name == asked or (plain <= _A1C_WORDS if a1c else
-                                 plain == set(words) and (not re.search("[/%]", bare) or bool(re.search("[/%]", lab))))
+                                 plain == set(words) and set("/%") & set(bare) == set("/%") & set(_LAB_SPECIMENS.sub(" ", asked))
+                                 and not (row["unit"] == "%" and "count" in asked.split()))
         rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
@@ -1203,7 +1204,7 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
     out = {**result, "points": points, "unit": units[0] if len(units) == 1 else units}
     if not points and not withheld:
         none = ("No results for this lab in these dates." if (start or end) and on_file else
-                "No results for this lab: no test on file has this name. op=metrics lists the names on file."
+                "No results for this lab: no visible test on file has this name. op=metrics lists the names on file."
                 if vault.execute("SELECT 1 FROM observation LIMIT 1").fetchone() else
                 "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
         out["note"] = " ".join(filter(None, (none, out.get("note"))))

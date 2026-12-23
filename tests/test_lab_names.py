@@ -27,7 +27,7 @@ def records(fake_ctx, tmp_path):
             entries.append({"resource": {
                 "resourceType": "Observation", "id": f"o{number}", "status": "final", "code": concept,
                 "category": [{"coding": [{"code": "laboratory"}]}], "effectiveDateTime": day,
-                "valueQuantity": {"value": value, "unit": unit}, **({"specimen": {"display": specimen}} if specimen else {})}})
+                "valueQuantity": {"value": value, "unit": unit}, **({"specimen": specimen if isinstance(specimen, dict) else {"display": specimen}} if specimen else {})}})
         path = tmp_path / "records.json"
         path.write_text(json.dumps({"resourceType": "Bundle", "type": "collection", "entry": entries}))
         assert ops.capture_tool(fake_ctx, {"op": "import", "path": str(path)})["status"] == "succeeded"
@@ -68,7 +68,8 @@ def test_a_name_answers_with_its_own_test(records, lab, stored, name, value):
     ("HDL cholesterol", "Cholesterol/HDL"), ("free testosterone", "Testosterone Free/Testosterone.total"),
     ("free PSA", "% Free PSA"), ("testosterone", "Testosterone [Free]"), ("total testosterone", "Testosterone [Free]"),
     ("hemoglobin", "Average glucose from hemoglobin A1c"), ("creatinine", "Creatinine (urine)"),
-    ("bilirubin", "Bilirubin, direct"), ("LDL ratio", "LDL / HDL Ratio"), ("total cholesterol", "Total cholesterol/HDL ratio"), ("T4", "T4, Free")])
+    ("bilirubin", "Bilirubin, direct"), ("LDL ratio", "LDL / HDL Ratio"), ("DHEA", "DHEAS"),
+    ("cholesterol/hdl", "HDL Cholesterol"), ("% free PSA", "PSA, Free"), ("testosterone free/total", "Testosterone, Free"), ("total cholesterol", "Total cholesterol/HDL ratio"), ("T4", "T4, Free")])
 def test_the_only_near_match_is_named_without_its_value(records, lab, name):
     records(("9999-9", name, 99, "mg/dL"))
     reply = records.ask(lab)
@@ -88,6 +89,25 @@ def test_the_same_test_written_differently_answers(records, lab, name):
     records(("9999-9", name, 99, "mg/dL"), VLDL)
     reply = records.ask(lab)
     assert (reply["name"], reply["asked"], [p["value"] for p in reply["points"]]) == (name, lab, [99])
+
+
+def test_a_count_is_not_answered_with_a_share(records):
+    records(("770-8", "Neutrophils", 60, "%"), ("751-8", "Neutrophils (Absolute)", 3.6, "10*3/uL"))
+    reply = records.ask("neutrophil count")
+    assert reply["points"] == [] and {m["query"] for m in reply["matches"]} == {"770-8", "751-8"}
+    assert [p["value"] for p in records.ask("neutrophils")["points"]] == [60]
+
+
+@pytest.mark.parametrize(("stored", "other"), [("DHEAS", "dhea"), ("Mucus", "mucu"), ("Hematuria, gross", "gros")])
+def test_a_word_that_only_ends_in_s_is_not_a_plural(records, stored, other):
+    records(("9999-9", stored, 99, "ug/dL"))
+    assert [p["value"] for p in records.ask(stored)["points"]] == [99] and records.ask(other)["points"] == []
+
+
+@pytest.mark.parametrize("kind", [{"text": "Urine"}, {"coding": [{"code": "UR", "display": "Urine"}]}])
+def test_the_type_of_a_specimen_is_read(records, kind):
+    records((None, "Glucose", 0, "mg/dL"), specimen={"type": kind})
+    assert "not from blood" in records.ask("glucose")["specimen_note"]
 
 
 def test_vitamin_d_asks_which_one(records):
