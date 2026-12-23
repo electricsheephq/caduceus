@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from collections import Counter
 from contextlib import ExitStack, closing
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -709,21 +710,105 @@ def same_drug(asked: str, recorded: str) -> bool:
     return asked_l == recorded_l or (len(asked_l) >= 4 and (asked_l in words or (canonical or "") in words))
 
 
-def _drug_start(vault, drug: str, policy) -> tuple[date | None, int]:
+def _written(vault) -> set[str]:
+    """The medication rows whose day is only when a prescription was written (``authoredOn``), not when it was first taken."""
+    return {row[0] for row in vault.execute(
+        "SELECT ref FROM search_doc WHERE kind='medication' AND ref NOT LIKE 'user:%' AND json_extract(body,'$.authoredOn') "
+        "NOT NULL AND coalesce(json_extract(body,'$.effectivePeriod.start'),json_extract(body,'$.effectiveDateTime')) IS NULL")}
+
+
+def _stopped(event) -> bool:
+    return event["source"] == "fhir" and '"status": "stopped"' in (event.get("own_note", event["note"]) or "")
+
+
+def _ended(event, events) -> bool:
+    """A prescription the record calls stopped, without saying when."""
+    return (_stopped(event) and
+            not any(e["event"] == "stop" and e["drug"] == event["drug"] and e["occurred_on"] >= event["occurred_on"] for e in events))
+
+
+def courses(vault, events) -> list[dict]:
+    """The events in order, with repeat prescriptions of one name in one row: under ``renewed`` of the first, which takes
+    the last one's status. Another strength or combination is another name, so no medicine is ever left out."""
+    written, begun, found = _written(vault), {}, []
+    for event in ({**event, "renewed": [], "own_note": event["note"]} for event in events):
+        name = " ".join(event["drug"].casefold().split())
+        first = begun.get(name)
+        # A record that says "no longer taken" is not hidden under a start the user recorded.
+        joins = first and (first["source"] == "fhir" or '"current": false' not in (event["note"] or ""))
+        if event["event"] == "start" and joins and event["source"] == "fhir" and str(event["id"]) in written:
+            first["renewed"].append(event)
+            if first["source"] == "fhir":  # what the user said about their own start stays
+                first["note"] = event["note"]
+        else:
+            found.append(event)
+            if event["event"] == "start":
+                begun[name] = event
+        if event["event"] == "stop":  # the user stops a medicine, a record only its own prescription
+            for other in [n for n in begun if n == name or event["source"] == "user" and same_drug(event["drug"], n)]:
+                del begun[other]
+        elif event["event"] == "start" and _ended(event, events):
+            del begun[name]
+    return found
+
+
+def course_starts(vault, events) -> list[dict]:
+    """When the courses of one medicine began, from its start and stop events: {"date", "renewals"}. A prescription written
+    while another of any strength still runs continues the course. A name runs until its stop, or, if its last prescription
+    was completed, for 400 days: a yearly renewal comes sooner, and two short cures are two courses."""
+    written, taking, last, found = _written(vault), {}, {}, []  # taking: name -> since when; last: name -> its last start
+
+    def over(name, day):
+        event = last[name]
+        return (str(event["id"]) in written and '"status": "completed"' in (event.get("own_note", event["note"]) or "") and
+                bool(_ISO_DAY.match(event["occurred_on"]) and _ISO_DAY.match(day)) and
+                (date.fromisoformat(day[:10]) - date.fromisoformat(event["occurred_on"][:10])).days > 400)
+
+    # On one day a record's stop comes after the starts (a change of strength); the user's events keep their order.
+    for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop" and e["source"] == "fhir", e["id"])):
+        name = " ".join(event["drug"].casefold().split())
+        if event["event"] == "stop":
+            again = taking.get(name, event["occurred_on"]) < event["occurred_on"] and any(
+                e["event"] == "start" and e["drug"] == event["drug"] and e["occurred_on"] == event["occurred_on"] and
+                str(e["id"]) in written and not _stopped(e) for e in events)  # one ended the day the next was written
+            if event["source"] != "fhir":
+                taking = {}
+            elif not again:
+                taking.pop(name, None)
+        elif event["event"] == "start":
+            taking = {other: since for other, since in taking.items() if not over(other, event["occurred_on"])}
+            if name not in taking or str(last[name]["id"]) in written:  # a known start is not replaced by a prescription
+                last[name] = event
+            if taking and event["source"] == "fhir" and str(event["id"]) in written:
+                found[-1]["renewals"].append(event["occurred_on"])
+            else:
+                found.append({"date": event["occurred_on"], "renewals": []})
+            if _ended(event, events):
+                taking.pop(name, None)
+            else:
+                taking.setdefault(name, event["occurred_on"])
+    return found
+
+
+def _drug_start(vault, drug: str, policy, others=None) -> tuple[date | None, int]:
     """The latest recorded start of *drug* (the current course when it was stopped and restarted), and how many
     matching starts the policy hid. A start the records give only to the month or year is no pivot."""
     rows = [r for r in vault.execute(
-        "SELECT * FROM medication_event WHERE event='start' ORDER BY occurred_on")
+        "SELECT * FROM medication_event WHERE event IN ('start','stop') ORDER BY occurred_on,id")
         if same_drug(drug, r["drug"]) or same_drug(drug, r["brand"] or "")]
-    shown = [r for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
-    starts = [r["occurred_on"] for r in shown if r["occurred_on"] and _ISO_DAY.match(r["occurred_on"])]
-    hidden = len(rows) - len(shown)
+    seen = [dict(r) for r in rows if medication_visible(policy, r["category"], text=search_index.medication_text(vault, r))]
+    shown = course_starts(vault, seen)
+    starts = [c["date"] for c in shown if c["date"] and _ISO_DAY.match(c["date"])]
+    hidden = sum(r["event"] == "start" for r in rows) - sum(r["event"] == "start" for r in seen)
+    if starts and others is not None:
+        others += [{"date": day, "renewal": i > 0} for c in shown for i, day in enumerate((c["date"], *c["renewals"]))
+                   if day != starts[-1]]
     if starts:
         return date.fromisoformat(starts[-1][:10]), hidden
     if hidden:
         return None, hidden
     if shown:
-        raise ToolError(f"the recorded start of {drug} has no day (only {shown[-1]['occurred_on']}): give a pivot date")
+        raise ToolError(f"the recorded start of {drug} has no day (only {shown[-1]['date']}): give a pivot date")
     raise ToolError(f"no start date recorded for {drug}: record it with caduceus_capture op=medication")
 
 
@@ -927,7 +1012,7 @@ def trend_tool(ctx, args: dict) -> dict:
             if drug_pivot:
                 if not args.get("drug"):
                     raise ToolError("give a pivot date or a drug whose start date is recorded")
-                pivot, hidden = _drug_start(store.vault, drug, policy)
+                pivot, hidden = _drug_start(store.vault, drug, policy, other_starts := [])
                 if pivot is None:  # the drug's start is hidden: nothing about it, not even its date
                     result = {"metric": metric, **_withheld(hidden)}
                     if note:
@@ -947,6 +1032,8 @@ def trend_tool(ctx, args: dict) -> dict:
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
+                if other_starts:
+                    result["other_starts"] = other_starts
             start, end = pivot - timedelta(days=before_days), pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
@@ -1062,22 +1149,49 @@ def default_after_days(samples, metric: str, pivot: date, today: date | None = N
     return min(365, max(28, (last - pivot).days + 1))
 
 
+# Words that don't make a laboratory test another one: the usual specimen, and how a value is written.
+_LAB_FILLER = frozenset("serum plasma blood ser plas bld whole in or of the total level test result by automated count".split())
+_A1C_WORDS = frozenset("a1c hba1c hemoglobin haemoglobin glycated glycosylated".split())
+# "[Mass/volume]" says how a value is written; "[Free]" or "[Mass Ratio]" would say what it is.
+_LAB_PROPERTY = re.compile(r"\[[^]]*(?:/|\b(?:presence|fraction|entitic|time|titer|type|identifier|interpretation)\b)[^]]*\]")
+_LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|serum|plas|plasma|bld|blood)\b)")
+
+
+def _lab_word(word: str) -> str:
+    """One word of a laboratory name as it is compared: "Platelets" and "platelet" are one."""
+    low = word.casefold()
+    plural = len(low) > 4 and low.endswith("s") and not low.endswith(("ss", "us", "is", "as"))  # "DHEAS" isn't "DHEA"
+    return word[:-1] if plural else word
+
+
+def _lab_sides(name: str) -> list[set]:
+    """The words on each side of a ratio ("/", ":" or "to"): LDL/HDL is not HDL/LDL."""
+    return [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in re.split(r"/|:|\bto\b", name)]
+
+
 def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
     """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
-    Closest: the same name, then names with words that start with the typed ones ("platelet" in "Platelets"), then parts
-    of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
+    Rank 0 is the same test: the typed words, apart from filler on either side ("total creatinine" and "Creatinine
+    [Mass/volume] in Serum"). A name with "/" or "%" is a ratio or a share, so it is the same only if both have the sign, "/" with the same sides.
+    Rank 1 has words that start with the typed ones ("platelet" in "Platelets", but also "PT" in "PTH"), rank 2 parts of
+    words ("LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
-    words, asked = re.findall(r"\w+", lab.casefold()), " ".join(lab.casefold().split())
+    asked = " ".join(lab.casefold().split())
+    typed = [_lab_word(word) for word in re.findall(r"\w+", lab)]
+    typed = [word for word in typed if word.casefold() not in _LAB_FILLER] or typed
+    a1c = {"a1c", "hba1c"} & {word.casefold() for word in typed} and {word.casefold() for word in typed} <= _A1C_WORDS
+    typed = ["a1c"] if a1c else typed  # laboratories write "Hemoglobin A1c", "HbA1c" and more
+    words = [word.casefold() for word in typed]
     if not words:
         return [], 0
     # LIKE ignores case for ASCII only, so any other letter is a wildcard here and compared below.
-    like = ["%" + "".join(c if c.isascii() else "_" for c in word) + "%" for word in re.findall(r"\w+", lab)]
+    like = ["%" + "".join(c if c.isascii() else "_" for c in word) + "%" for word in typed]
     found, withheld = {}, 0
     for row in vault.execute("SELECT * FROM observation WHERE " + " AND ".join(["name LIKE ?"] * len(like)) +
                              " ORDER BY effective_at,id", like):
         name = " ".join(row["name"].casefold().split())
-        name_words = set(re.findall(r"\w+", name))
+        name_words = {_lab_word(word) for word in re.findall(r"\w+", name)}
         letters = {n.rstrip("0123456789") for n in name_words}  # "d" in "D3"
         if not all(word in name if len(word) > 1 else word in name_words | letters for word in words):
             continue
@@ -1085,10 +1199,17 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
             day = str(row["effective_at"])[:10]
             withheld += (not start or day >= str(start)) and (not end or day <= str(end))
             continue
-        rank = 0 if name == asked else 1 if all(any(n.startswith(w) for n in name_words) for w in words) else 2
+        bare = _LAB_SPECIMENS.sub(" ", _LAB_PROPERTY.sub(" ", name))
+        plain = {_lab_word(word) for word in re.findall(r"\w+", bare)} - _LAB_FILLER
+        same = name == asked or (plain <= _A1C_WORDS if a1c else
+                                 plain == set(words) and ("%" in bare) == ("%" in asked)
+                                 and _lab_sides(bare) == _lab_sides(_LAB_SPECIMENS.sub(" ", asked))
+                                 and not (re.search(r"\bcounts?\b", asked) and (row["unit"] == "%" or "fraction" in name)))
+        rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
-        test.update(name=row["name"], query=query, rank=min(rank, test["rank"]))
+        test.update(name=row["name"], query=query, rank=min(rank, test["rank"]), unit=row["unit"],
+                    last=str(row["effective_at"] or "")[:10])
     return sorted(found.values(), key=lambda t: (t["rank"], t["name"], t["query"])), withheld
 
 
@@ -1096,33 +1217,45 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
     """A lab result over time, with points the policy hides removed and counted (shared with the brief).
 
     A code, a known short name or the recorded name of an uncoded test answers directly. Any other name is looked up
-    among the recorded names (*by_word*): one match answers under its own name, several are listed without numbers."""
+    among the recorded names (*by_word*): the one test with that name answers under its own name. Several, or tests that
+    only hold the word, are listed without numbers."""
     extra = {"include_other_units": True} if include_other_units else {}
 
     def read(query, **window):
         return _lane(_need("health.fhir", "observation_series"), vault, query, policy=policy, **window, **extra)
 
     def listed(tests):
-        return [{key: test[key] for key in ("name", "query")} for test in tests]
+        names = Counter(test["name"].casefold() for test in tests)
+        return [{key: test[key] for key in ("name", "query", *(("unit", "last") if names[test["name"].casefold()] > 1 else ()))}
+                for test in tests]
 
     result = read(lab, start=start, end=end)
+    known = read(lab) if start or end else result  # an empty date range must not turn into another test
+    own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
+    on_file = bool(own or known.get("withheld"))
     if by_word and not _LOINC.match(lab) and "|" not in lab:
         tests, hidden = _lab_matches(vault, lab, policy, start, end)
-        known = read(lab) if start or end else result  # an empty date range must not turn into another test
-        own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
+        on_file = bool(on_file or tests or hidden)
         if own or known.get("withheld"):
             others = [t for t in tests if t["query"] not in {p["code"] for p in own} and t["rank"] < 2
                       and t["query"].casefold() != lab.casefold()]
+            newest = max((p["date"] for p in own), default="")[:10]
+            if newer := [t for t in others if t["name"].casefold() == lab.casefold() and t["last"] > newest]:
+                result["note"] = (f"A test with the same name but its own code has newer results, up to {newer[0]['last']}, in "
+                                  f"{newer[0]['unit'] or 'no unit'}. It can be from another specimen or method: ask again with "
+                                  f"the query {newer[0]['query']}, and say which one you quote.")
         else:
-            closest = [t for t in tests if t["rank"] == tests[0]["rank"]]
-            if len(closest) > 1:
-                return {"name": lab, "points": [], "matches": listed(closest), **_withheld(hidden),
-                        "note": "Several tests match this name. Ask again with the query of the one you mean."}
+            closest = [t for t in tests if t["rank"] == 0]
+            if len(closest) != 1 and tests:
+                return {"name": lab, "points": [], "matches": listed(closest or tests), **_withheld(hidden),
+                        "note": "Several tests match this name. Ask again with the query of the one you mean." if closest else
+                                "No test on file has exactly this name. These hold the word but can be other tests: "
+                                "ask again with the query only if one is what you mean."}
             others = [t for t in tests if t not in closest]
             if closest:
                 result = read(closest[0]["query"], start=start, end=end)
                 result["name"] = closest[0]["name"]
-                if closest[0]["rank"]:
+                if result["name"].casefold() != lab.casefold():
                     result["asked"] = lab
             result["withheld"] = max(hidden, int(result.get("withheld") or 0))
         if others:
@@ -1135,8 +1268,11 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
     units = sorted({p["unit"] for p in points if p.get("unit")})
     out = {**result, "points": points, "unit": units[0] if len(units) == 1 else units}
     if not points and not withheld:
-        out["note"] = ("No results for this lab in these dates." if start or end else
-                       "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
+        none = ("No results for this lab in these dates." if (start or end) and on_file else
+                "No results for this lab: no visible test on file has this name. op=metrics lists the names on file."
+                if vault.execute("SELECT 1 FROM observation LIMIT 1").fetchone() else
+                "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
+        out["note"] = " ".join(filter(None, (none, out.get("note"))))
     return {**out, **_withheld(withheld)}
 
 

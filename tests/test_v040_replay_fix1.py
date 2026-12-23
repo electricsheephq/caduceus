@@ -26,6 +26,9 @@ def _apple_source(vault, tmp_path, documents=(), *, xml='<HealthData/>', standal
     return sources.store_source(vault, path, 'apple_health')[0]
 
 
+BROKEN = {'resourceType': 'Bundle', 'entry': 7}  # one malformed record no longer fails a file; its structure does
+
+
 def _withdrawal():
     return _condition('c1', onsetDateTime='2020-01-01',
                       verificationStatus={'coding': [{'code': 'entered-in-error'}]})
@@ -34,8 +37,8 @@ def _withdrawal():
 @pytest.mark.parametrize('earlier_empty_document', [False, True])
 def test_failed_apple_retraction_blocks(vault, samples, tmp_path, monkeypatch, earlier_empty_document):
     _import(vault, tmp_path, monkeypatch, _condition('c1', onsetDateTime='2020-01-01'))
-    # The first resource commits a withdrawal; the malformed resource then raises in ingest.
-    documents = ([_bundle()] if earlier_empty_document else []) + [_bundle(_withdrawal(), None)]
+    # The first resource commits a withdrawal; the malformed Bundle then raises in ingest.
+    documents = ([_bundle()] if earlier_empty_document else []) + [_bundle(_withdrawal(), BROKEN)]
     src = _apple_source(vault, tmp_path, documents)
     failed = apple.import_apple_health(samples, vault, src)
     assert failed.status == 'failed'
@@ -149,7 +152,7 @@ def test_reused_latest_import_run_id_retries(vault, tmp_path, monkeypatch):
 def test_fhir_failed_retraction_receipt_is_unknown_and_blocks(vault, tmp_path, monkeypatch):
     _import(vault, tmp_path, monkeypatch, _condition('c1', onsetDateTime='2020-01-01'))
     path = tmp_path / 'synthetic-fhir-failure.json'
-    path.write_text(json.dumps(_bundle(_withdrawal(), None)))
+    path.write_text(json.dumps(_bundle(_withdrawal(), BROKEN)))
     src = sources.store_source(vault, path, 'fhir')[0]
     failed = fhir.import_fhir(vault, src)
     assert failed.status == 'failed' and failed.counts == {}

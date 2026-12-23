@@ -8,7 +8,9 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 from collections import Counter
+from contextlib import suppress
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, urlunsplit
@@ -26,6 +28,8 @@ REPORT_TYPES = ("DiagnosticReport", "DocumentReference", "Composition", "Imaging
 MAX_ATTACHMENT = 2 << 20
 MAX_NARRATIVE = 200_000
 LOINC = "http://loinc.org"
+_GROUP = re.compile(r"\b(?:fe)?males?\b|\b(?:wo)?m[ae]n\b|\b(?:boy|girl|child|adult|infant|newborn|pregnan|trimester|menopaus|year|month|age)", re.I)
+UTC_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*(?:Z|[+-]00:00)")
 ALIASES = {"hba1c": ("4548-4", "17856-6", "59261-8"),
            "glucose": ("2345-7", "2339-0", "1558-6"),
            "ldl": ("13457-7", "18262-6", "2089-1")}
@@ -208,7 +212,8 @@ def _instant(value):
     if precision == "timestamp":
         parsed = datetime.fromisoformat(when)
         if parsed.tzinfo is not None:
-            return parsed.astimezone(timezone.utc).isoformat()
+            with suppress(OverflowError):  # an empty date some systems send as year 1
+                return parsed.astimezone(timezone.utc).isoformat()
     return when
 
 
@@ -240,6 +245,66 @@ def _stale(document, identity, key, legacy_key=None):
         return True
     superseded = ((document.get("_caduceus") or {}).get("superseded") or {}).get(identity)
     return superseded == key or (legacy_key is not None and superseded == legacy_key)
+
+
+def _order(new, old):
+    """Above 0 when document *new* is the newer version: by status (preliminary, final, corrected), then by
+    ``meta.lastUpdated`` or ``issued`` where both give it."""
+    times = [[_instant(v) for v in (_report_object(d.get("meta")).get("lastUpdated"), d.get("issued"))] for d in (new, old)]
+    return _report_rank(new) - _report_rank(old) or next(((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
+
+
+def _patients(*documents):
+    """The patients that the documents name; "#..." and "resource:..." name one only inside their own file."""
+    named = {_report_object(d.get("subject")).get("reference") for d in documents}
+    return {None if str(p).startswith(("#", "resource:")) else p for p in named}
+
+
+def _replaces(new, old, identity):
+    """Whether *new* is a newer version of *old*: (row, document) pairs of one test, both sent by *identity*, never of two
+    patients. At another time it must be certain: the identity is a URL, the patient agrees, or a correction arrived later."""
+    (row, document), (old_row, old_document) = new, old
+    if any(_identity(d, _report_object(d.get("_caduceus")).get("full_url")) != identity for d in (document, old_document)):
+        return False  # the row keeps another resource's document, whose status and dates say nothing about this one
+    order = _order(document, old_document)
+    patients = _patients(document, old_document)
+    if len(patients - {None}) > 1:
+        return False
+    if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):
+        return order > 0
+    if _report_rank(document) == 2 and row["id"] > old_row["id"]:
+        return order >= 0
+    return order > 0 and ("://" in identity or identity.startswith("urn:") or None not in patients)
+
+
+def current_results(rows, hidden=None):
+    """(row, document) pairs by instant, without replaced versions, and with one draw written two ways only once.
+
+    Rows stored by earlier versions are read the same way as new ones. A copy that *hidden* (the caller's privacy check)
+    keeps back doesn't stand in for another copy."""
+    pairs, sent, seen, result = [(row, json.loads(row["raw_json"] or "{}")) for row in rows], {}, {}, []
+    test = lambda row: (row["code_system"], row["code"]) if row["code"] else (None, _normalized_name(row["name"]))
+    for pair in pairs:
+        for identity in _resource_ids(pair[1]):
+            sent.setdefault((test(pair[0]), identity), []).append(pair)
+    gone = {row["id"] for row, document in pairs if (ids := _resource_ids(document)) and all(
+        any(_replaces(new, (row, document), identity) for new in sent[test(row), identity]) for identity in ids)}
+    for versions in sent.values():  # dates that contradict each other would leave none
+        if all(row["id"] in gone for row, _ in versions):
+            gone.discard(max(row["id"] for row, _ in versions))
+    # The same instant with the patient's own offset comes first: it names their calendar day.
+    for row, document in sorted(pairs, key=lambda p: (_instant(p[0]["effective_at"]) or "",
+                                                      bool(UTC_TIME.fullmatch(p[0]["effective_at"] or "")), p[0]["id"])):
+        if row["id"] in gone:
+            continue
+        mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
+        if "T" in str(row["effective_at"]) and mark in seen and not (hidden and hidden(*seen[mark])):
+            # Two hospitals name one patient differently, but one record never belongs to two patients.
+            if not _resource_ids(document) & _resource_ids(seen[mark][1]) or len(_patients(document, seen[mark][1]) - {None}) < 2:
+                continue
+        seen[mark] = row, document
+        result.append((row, document))
+    return result
 
 
 def _restatus(vault, kind, ref, fields, metadata):
@@ -280,7 +345,7 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
     events = [("start", start, precision)] if start else []
     if status in ("completed", "stopped") and end:
         events.append(("stop", end, end_precision))
-    category = _category([resource.get("medicationCodeableConcept") or {}], Category.MEDICATION)
+    category = _category([resource.get("medicationCodeableConcept") or {"text": name}], Category.MEDICATION)
     if category not in SENSITIVE:
         category = medication_category(name)  # a drug prescribed mainly for a sensitive condition
     identity = _identity(resource, full_url)
@@ -333,7 +398,7 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
 
 def warning_messages(counts):
     reasons = {"date": "missing or invalid date", "status": "excluded resource status",
-               "name": "missing medication display name", "unnamed": "no readable name",
+               "name": "missing medication display name", "unnamed": "no readable name", "unreadable": "could not be read",
                "attachment_unreadable": "unreadable inline text attachment"}
     return [f"{key.split(':')[1]}: skipped {n} resource(s) ({reasons[key.split(':')[2]]})"
             for key, n in sorted(counts.items()) if key.startswith("skipped:")]
@@ -349,17 +414,17 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
     parts = ([(resource, None)] if not components or any(k.startswith("value") for k in resource) else [])
     parts += [(component, component.get("code")) for component in components]
     identity = _identity(resource, full_url)
-    corrected = resource.get("status") in ("corrected", "amended")
     inserted = 0
     for part, component in parts:
+        corrected = resource.get("status") in ("corrected", "amended")
         # Each row stores only its own part of a panel: a sibling's code or value must never ride along under
         # this row's category (a glucose result beside a depression score).
         own = base if component is None else {**parent, "component": [part]}
         concept = part.get("code") or {}
         system, code, name = _concept(concept, loinc=True)
         num, text, unit = _observation_value(part)
-        rr = (part.get("referenceRange") or [{}])[0]
-        interpretations = [_concept(c)[2] for c in part.get("interpretation", [])]
+        rr = next(iter(_read_objects(part.get("referenceRange"))), {})
+        interpretations = [_concept(c)[2] for c in _read_objects(part.get("interpretation"))]
         ref_low = _number((rr.get("low") or {}).get("value"))
         ref_high = _number((rr.get("high") or {}).get("value"))
         interpretation = "; ".join(interpretations) or None
@@ -424,6 +489,8 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 typed_ids.add(f"Observation/{stored_id}")
             source_ids.update(report_source_ids(meta, existing["source_id"]))
             superseded = {**((stored.get("_caduceus") or {}).get("superseded") or {}), **superseded}
+            # A newer version of the same record brings its own status and range, as a correction does.
+            corrected = corrected or identity in _resource_ids(stored) and _order(resource, stored) > 0
         superseded = {rid: copy for rid, copy in superseded.items() if rid not in identities}
         if corrected or existing is None:
             document, scope = own, full_url
@@ -459,6 +526,16 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                              category=category if corrected else existing["category"], ts=when)
         if resolver is not None:
             resolver.refresh("Observation", cur.lastrowid if cur.rowcount else existing["id"])
+        sent = vault.execute("SELECT * FROM observation WHERE source='fhir' AND code_system IS ? AND code IS ? AND EXISTS "
+                             "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)",
+                             (system, code, identity)).fetchall()
+        kept = {row["id"] for row, _ in current_results(sent)}
+        for row in sent:  # the resource's own older versions, whatever the import order
+            if row["id"] not in kept:
+                _withdraw_row(vault, "observation", row, identity)
+                counts["observation_superseded"] = counts.get("observation_superseded", 0) + 1
+                if resolver is not None:
+                    resolver.refresh("Observation", row["id"])
     return inserted
 
 
@@ -1110,9 +1187,25 @@ def ingest(vault, document, source_id, *, cancel=None, run_id=None):
     """Shared local ingestion; each resource and its index rows commit together."""
     counts = {"observation": 0, "condition": 0, "medication": 0, "report": 0, "ignored": 0,
               "ignored_by_type": {}, "observation_by_category": {}}
-    resources, processed = [(document, None)], 0
+    resources, current = [(document, None)], {}
+    while True:
+        try:
+            return _ingest(vault, resources, current, counts, source_id, cancel, run_id)
+        except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError,
+                sqlite3.InterfaceError, sqlite3.ProgrammingError):  # a locked or damaged database still stops the import
+            if not current:  # the file's own structure, not one record
+                raise
+            counts.clear()  # the record's transaction was rolled back, so its counts are too
+            counts.update(current["counts"])
+            _skip(counts, current["kind"], "unreadable")
+
+
+def _ingest(vault, resources, current, counts, source_id, cancel, run_id):
+    """*current* names the record being read, so that a malformed one is skipped and counted and the rest is read."""
+    processed = 0
     resolver = None
     while resources:
+        current.clear()
         if cancel is not None and cancel.is_set():
             break
         if processed and processed % 10_000 == 0 and run_id is not None:
@@ -1120,9 +1213,10 @@ def ingest(vault, document, source_id, *, cancel=None, run_id=None):
         resource, full_url = resources.pop()
         kind = resource.get("resourceType")
         if kind == "Bundle":
-            resources.extend(reversed([(e["resource"], e.get("fullUrl")) for e in resource.get("entry", [])
+            resources.extend(reversed([(_report_object(e["resource"]), e.get("fullUrl")) for e in resource.get("entry", [])
                                        if isinstance(e, dict) and "resource" in e]))
             continue
+        current.update(kind=kind, counts=copy.deepcopy(counts))
         processed += 1
         if kind in REPORT_TYPES:
             if resolver is None:
@@ -1164,7 +1258,8 @@ def ingest(vault, document, source_id, *, cancel=None, run_id=None):
             if status not in allowed and status != "stopped":
                 _skip(counts, kind, "status")
                 continue
-            name = _display(resource.get("medicationCodeableConcept"))
+            name = _display(resource.get("medicationCodeableConcept") or {
+                "text": _report_object(resource.get("medicationReference")).get("display")})
             if not name or not name.strip():
                 _skip(counts, kind, "name")
                 continue
@@ -1300,13 +1395,14 @@ def clinical_series(vault, *, allow=None, policy=None):
     """Discover visible observations before aggregation; no hidden metadata enters a group."""
     groups, withheld = {}, 0
     check_text = text_checker(policy) if policy is not None else None
-    for row in vault.execute("SELECT * FROM observation ORDER BY effective_at,id"):
-        if ((allow is not None and not allow(row["category"]))
-                or (policy is not None and not visible(policy, row["category"], kind="observation"))):
-            withheld += 1
-            continue
-        document = json.loads(row["raw_json"] or "{}")
-        if check_text is not None and not all(map(check_text, _observation_texts(row, document))):
+
+    def hidden(row, document):
+        return ((allow is not None and not allow(row["category"]))
+                or (policy is not None and not visible(policy, row["category"], kind="observation"))
+                or (check_text is not None and not all(map(check_text, _observation_texts(row, document)))))
+
+    for row, document in current_results(vault.execute("SELECT * FROM observation"), hidden):
+        if hidden(row, document):
             withheld += 1
             continue
         code, system = row["code"], row["code_system"]
@@ -1357,6 +1453,19 @@ def _reference_ranges(document):
     return result
 
 
+_NOT_BLOOD = re.compile(r"\b(?:urin|stool|fa?ec|csf|cerebrospinal|spinal|saliva|semen|sweat|\w*\s?fluid)", re.I)
+_BLOOD = re.compile(r"\b(?:blood|serum|plasma)\b", re.I)
+
+
+def _specimen(document) -> str:
+    """"blood" or "other" if the record itself says, in words, what the sample was."""
+    kinds = [_report_object(s.get("type")) for s in _read_objects(document.get("specimen"))]
+    words = " ".join(str(text) for text in (
+        *(s.get("display") for s in _read_objects(document.get("specimen"))), *(k.get("text") for k in kinds),
+        *(c.get("display") for k in kinds for c in _read_objects(k.get("coding")))) if text)
+    return "blood" if _BLOOD.search(words) else "other" if _NOT_BLOOD.search(words) else ""
+
+
 def observation_series(vault, name_or_code, *, start=None, end=None, allow=None, include_other_units=False,
                        policy=None) -> dict:
     """Return one compatible unit per series, with explicit conversions/exclusions.
@@ -1378,14 +1487,16 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         where = "((code IN (" + ",".join("?" for _ in codes) + ") AND (code_system IS NULL OR code_system='' OR code_system=?)) OR (code IS NULL OR code=''))"
         rows = [r for r in vault.execute("SELECT * FROM observation WHERE " + where + " ORDER BY effective_at,id",
                                         [*codes, LOINC]) if r["code"] or _normalized_name(r["name"]) == _normalized_name(name)]
+
+    def hidden(row, _document):
+        return (allow is not None and not allow(row["category"])) or (policy is not None and not observation_visible(policy, row))
+
     points = []
-    for r in rows:
-        if ((allow is not None and not allow(r["category"]))
-                or (policy is not None and not observation_visible(policy, r))):
+    for r, document in current_results(rows, hidden):
+        if hidden(r, document):
             # Retain only what is needed to count hidden rows within the requested date window.
             points.append({"date": r["effective_at"], "category": r["category"], "_hidden": True})
             continue
-        document = json.loads(r["raw_json"] or "{}")
         points.append({**({"observation_id": r["id"]} if include_other_units else {}),
                "date": r["effective_at"], "date_precision": _date_value(r["effective_at"])[1],
                "code": r["code"], "value": r["value_num"], "value_text": r["value_text"], "unit": r["unit"],
@@ -1393,7 +1504,9 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "reference_ranges": _reference_ranges(document),
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
-               "_quantity": _stored_quantity(document), "_system": r["code_system"]})
+               "_quantity": _stored_quantity(document), "_system": r["code_system"],
+               "_specimen": _specimen(document),
+               "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):
         raise ValueError("invalid series date bound")
@@ -1405,12 +1518,28 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
+    # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
+    # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
+    said = [p.pop("_specimen") for p in points]
+    other, blood_codes = [s == "other" for s in said], {code for codes in ALIASES.values() for code in codes}
+    leave = [away and (not p["code"] or p["code"] in blood_codes or "blood" in said) and not all(other) for away, p in zip(other, points)]
+    apart, points = sum(leave), [p for p, out in zip(points, leave) if not out]
+    specimen_note = ("" if apart == sum(other) else "These results are not from blood, but from another specimen such as urine." if all(other)
+                     else "At least one of these results is from another specimen, such as urine.")
     for point in points:
         scale, offset = None, 0
         quantity = point.pop("_quantity")
         system = point.pop("_system")
         original_units = {quantity.get("unit"), quantity.get("code"), point["unit"]} - {None, ""}
-        first_range = next(iter(point["reference_ranges"]), {})
+        ranges = point.pop("_ranges")
+        if len(ranges) > 1:  # the one meant for anyone, or none when each is for a sex, an age or a purpose
+            ranges = [_read_bounds(x) for x in ranges if not (x.get("appliesTo") or x.get("age") or _GROUP.search(str(x.get("text"))))
+                      and "normal" in json.dumps(x.get("type") or "normal").lower()]
+            if len({tuple(_number(x.get(k, {}).get("value")) for k in ("low", "high")) for x in ranges}) > 1:
+                ranges = []  # which one is meant isn't said
+            point["reference_range"] = {k: _number(ranges[0].get(k, {}).get("value")) if ranges else None for k in ("low", "high")}
+            point.update({} if ranges else {"reference_range_by_group": True})
+        first_range = _read_bounds(ranges)
         if any(bound.get(key) and bound[key] not in original_units
                for bound in (first_range.get("low", {}), first_range.get("high", {})) for key in ("unit", "code")):
             point["reference_range_mismatch"] = True
@@ -1449,7 +1578,13 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     other_units = {u or "unknown": n for u, n in Counter(p["unit"] for p in points).items() if u != unit}
     unplotted = [p for p in points if p["value"] is None or (include_other_units and p["unit"] != unit)]
     points = [p for p in points if p["unit"] == unit]
+    covered = coverage([p["date"] for p in points], start, end)
+    if partial := sorted(p["date"] for p in points if len(p["date"]) < 10):  # no day is invented for them
+        covered["results_without_day"] = {"count": len(partial), "first": partial[0], "last": partial[-1]}
     return {"name": name, "points": points, "unplotted_points": unplotted, "unit": unit, "other_units": other_units,
             "source_policy": "individual clinical observations; most common unit after known conversions",
-            "coverage": coverage([p["date"] for p in points], start, end), "calc_version": "trend/1",
+            "coverage": covered, "calc_version": "trend/1",
+            **({"other_specimen": {"count": apart, "note": "Results from another specimen, such as urine, are left out."}}
+               if apart else {}),
+            **({"specimen_note": specimen_note} if specimen_note else {}),
             **({"withheld": withheld} if filtered else {})}
