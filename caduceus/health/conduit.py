@@ -378,7 +378,6 @@ def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None,
                     "SELECT json_extract(counts_json,'$.through') FROM import_run WHERE source_id=? AND parser=? "
                     "AND status='succeeded' ORDER BY id DESC LIMIT 1", (src.id, PARSER)).fetchone()
                 if last_success is not None:
-                    # A day can reach Conduit long after it ended, so go back further than the shared two days.
                     reread = date.fromisoformat(last_success[0]) - timedelta(
                         days=max(2, min(_REREAD_DAYS, backfill_days)))
                     since = max(min(since, reread), today - timedelta(days=3650))

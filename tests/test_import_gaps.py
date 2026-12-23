@@ -284,6 +284,22 @@ def test_older_summary_of_a_night_still_going_on_is_left_out(samples, vault, tmp
     assert _series(samples, "sleep_hours") == {_day(2): 7.5, D: 6}
 
 
+def test_zip_of_single_days_keeps_the_evening_half_of_a_longer_stored_night(samples, vault, tmp_path):
+    def stage(day, start, end):
+        return {"date": f"{day} {start}:00 +0100", "start": f"{day} {start}:00 +0100", "end": f"{day} {end}:00 +0100",
+                "value": "Core", "source": "Watch"}
+
+    def stages(*entries):
+        return _file(*entries, name="sleep_analysis")
+    days = [_day(back) for back in (4, 3, 2, 1)]
+    _import(samples, vault, tmp_path, stages(*(stage(day, *part) for day in days
+                                               for part in (("00:00", "08:00"), ("22:00", "23:59")))))
+    # Corrected: up an hour earlier. Each member holds one day, so its morning and that evening.
+    _import(samples, vault, tmp_path, *(stages(stage(day, "00:00", "07:00"), stage(day, "22:00", "23:59"))
+                                        for day in days))
+    assert [_series(samples, "sleep_hours")[day] for day in days[1:3]] == [pytest.approx(7 + 119 / 60)] * 2
+
+
 def test_a_sync_still_replaces_whole_days(samples):
     """The part-day rules are for files; a sync's reply always holds whole days."""
     def ingest(*entries):

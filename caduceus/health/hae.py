@@ -514,6 +514,8 @@ def _plan_part_days(samples, files, state, warnings):
     part_days, stops, kept = state.setdefault("part_days", {}), [{} for _ in files], set()
     edges = [(stop, kind, item, day, rows) for file, stop in zip(files, stops) for kind, item in file.items()
              for day, rows in item["edges"].items() if (kind, day) not in whole]
+    with write_txn(samples):  # before the first import there is no index, and every lookup would scan the whole table
+        samples.execute("CREATE INDEX IF NOT EXISTS sample_hae_type_day ON sample(provider,type,local_day)")
     for stop, kind, item, day, rows in edges:
         around = date.fromisoformat(day)
         # The fields of _sample in order, with the row id in place of the key.
@@ -522,9 +524,9 @@ def _plan_part_days(samples, files, state, warnings):
             "FROM sample WHERE provider='hae' AND type=? AND local_day BETWEEN ? AND ?",
             (kind, str(around - timedelta(days=1)), str(around + timedelta(days=1))))]
         today = [row for row in near if row[7] == day and row[9] not in (SLEEP["In Bed"], SLEEP["Awake"])]
-        if kind == _SLEEP:  # first and last nights of stages only ever add; a last night's summary would replace
-            if (today and day == max(item["days"]) and day not in state["sleep_keep"] and _total(today) > _total(rows)
-                    and max(row[5] for row in today) > max(row[5] for row in rows)):
+        if kind == _SLEEP:  # edge nights of stages only ever add; a last night's summary would replace
+            if (today and day == max(item["days"]) and {row[2] for row in rows} <= state["sleep_summaries"].get(day, set())
+                    and _total(today) > _total(rows) and max(row[5] for row in today) > max(row[5] for row in rows)):
                 stop[kind, day] = ""
                 kept.add((kind, day))
             continue
