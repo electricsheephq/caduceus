@@ -216,6 +216,7 @@ class Tool:
                     self.served[key] = Kept(cell.value, 1, cell.partial, self.display(device))
             if whole:
                 entries.append({"date": day.isoformat(), "deleted": True})
+                deletes += [(device.id, wire[0], day) for wire in WIRE.values()]  # also one that had vanished before
             elif self.path == "conduit":
                 entries.append({"date": day.isoformat(), **bucket})
             else:
@@ -654,12 +655,13 @@ class Run:
         for (metric, day), cells in self.files.items():
             want[metric, day].update(cells)
             served[metric, day].update(cells)
-        first = self.person.syncs[0] - timedelta(days=self.person.backfill - 1)
         for tool in self.person.tools:
             for (ident, metric, day), kept in tool.served.items():
                 served[metric, day][tool.path, ident] = kept
             for device in tool.devices:
                 state = device.state(tool.now)
+                start = self.person.syncs[0]  # a phone app's days follow the phone's date
+                first = (device.today(start) if tool.path == "phone" else start) - timedelta(days=self.person.backfill - 1)
                 for day in self.person.truth:
                     if day > min(device.today(tool.now), device.today(tool.now) if tool.path == "phone" else tool.now):
                         continue  # EVA01 and Conduit go by this machine's date
