@@ -277,8 +277,11 @@ def test_imported_entries_cannot_be_changed_in_chat(load, capture, find):
 
 
 def test_user_says_no_known_allergies(capture, vault, tmp_path):
-    capture(op="allergy", name="no known allergies", confirm=True)
+    ref = capture(op="allergy", name="no known allergies", confirm=True)["ref"]
     assert "You said “no known allergies” (recorded " in _page(vault, tmp_path)
+    assert "none_known" not in capture(op="allergy", ref=ref, name="latex")["preview"]
+    assert "none_known" not in capture(op="allergy", ref=ref, name="latex", confirm=True)
+    assert "You said" not in _page(vault, tmp_path)
 
 
 # ---------------------------------------------------------------- brief

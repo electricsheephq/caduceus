@@ -1558,7 +1558,7 @@ def _history(ctx, kind: str, args: dict) -> dict:
             name, when = name or row["name"], when or row["occurred"]
             details = {**stored["details"], **details}
             stored = _history_entry(kind, row["name"], row["occurred"], stored["details"])
-        details = {k: v for k, v in details.items() if v}
+        details = {k: v for k, v in details.items() if v and k != "none_known"}  # read again from the name on saving
         if args.get("confirm") is not True:
             action = "remove" if removing else "correct" if row is not None else "add"
             return {"needs_confirmation": True, "action": action,
