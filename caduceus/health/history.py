@@ -33,7 +33,7 @@ _NONE_CODES = {
 _KIND = r"(?:food|drugs?|medications?|medicines?|environmental|latex)"
 _KINDS = rf"{_KIND}(?:(?: or| and)? {_KIND})*"
 _THING = r"(?:allerg(?:y|ies)|intolerances?|reactions?|surger(?:y|ies)|operations?|procedures?|surgical history)"
-_NO = (rf"no (?:(?:known|past|prior|previous|current|active|reported|recorded) )*(?:{_KINDS} )?(?:adverse )?{_THING}"
+_NO = (rf"(?:(?:i|patient|pt) (?:have|has) )?no (?:(?:known|past|prior|previous|current|active|reported|recorded) )*(?:{_KINDS} )?(?:adverse )?{_THING}"
        rf"(?: or (?:{_KINDS} )?{_THING})*(?: to (?:any )?{_KINDS})?"
        r"(?: (?:known|noted|reported|recorded|documented|listed|identified|information|available|on file|at this time|situation))*")
 _NOTHING = re.compile(
@@ -144,7 +144,7 @@ def _parse(kind, resource):
     if stated is not None and name == code:
         name = _NONE_CODES[stated]
     # A code states nothing for wording in any language, but never over English text that goes on to name something.
-    goes_on = {"no", "not", "none", "nka", "nkda"} & set(_words(name))
+    goes_on = re.match(rf"(?:{_NOTHING.pattern})(?!\S)", " ".join(_words(name)))
     nothing = _states_nothing(name) or stated is not None and not goes_on
     details.update(note=note, none_known=nothing and not details.get("reaction"))  # someone reacted to something
     return {"kind": kind, "code_system": system, "code": code, "name": name, "occurred": occurred,

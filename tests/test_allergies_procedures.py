@@ -216,7 +216,7 @@ STATEMENTS = """No Known Allergies|NKA|NKDA|None|No known allergy (situation)|Al
 No known food, drug, or latex allergies|NKDA - No Known Drug Allergies|Allergies: NKDA|No allergies noted|Not on File|Unknown
 I'm not allergic to anything|I’m not allergic to anything|I don't have any allergies|No known allergies to medications|N/A
 Patient not asked|Unknown allergies|Allergy status unknown|No past surgical history|No surgeries|Surgical history: none
-Never had an operation"""
+Never had an operation|I have no allergies|Patient has no known allergies"""
 ENTRIES = """No known drug allergies (except penicillin)|No known allergies to medications other than penicillin
 no allergies to food, penicillin gives me hives|NKDA (codeine intolerance)|No scalpel vasectomy procedure
 No surgery (hernia repair 2019)|No stitch cataract surgery|Unknown medication|No known drug allergies except penicillin
@@ -247,9 +247,11 @@ def test_not_asked_code_is_a_statement(load, vault):
     code = {"text": "Not on File", "coding": [{"system": "http://snomed.info/sct", "code": "1631000175102",
                                                "display": "Patient not asked"}]}
     load({**_allergy("a"), "code": code}, {**_allergy("b"), "code": {"coding": [{"code": "1631000175102"}]}},
-         {**_allergy("c"), "code": _coded("No known drug allergies (except penicillin)", "409137002")})
+         {**_allergy("c"), "code": _coded("No known drug allergies (except penicillin)", "409137002")},
+         {**_allergy("d"), "code": _coded("No se conocen alergias", "716186003")})
     assert [(e["name"], e["details"].get("none_known", False)) for e in _entries(vault)] == [
-        ("Not on File", True), ("Not asked", True), ("No known drug allergies (except penicillin)", False)]
+        ("Not on File", True), ("Not asked", True), ("No known drug allergies (except penicillin)", False),
+        ("No se conocen alergias", True)]
 
 
 def test_quoted_statement_keeps_its_note_and_status(load, vault, tmp_path):
