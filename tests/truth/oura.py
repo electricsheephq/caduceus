@@ -1153,7 +1153,10 @@ class Run:
         return rule == "oversized" and reply["counts"]["documents_skipped"] > 0
 
     def wrong(self, collections, days, detail, *, missing=False, label="answer"):
-        names = self.cause(collections, set(days))
+        days = set(days)
+        if collections & set(READINGS):  # a reading's day ends where the next night's offset puts midnight
+            days |= {day + DAY for day in days}
+        names = self.cause(collections, days)
         rule = names[0] if names else "unexplained-" + label
         if len(names) > 1:
             detail += f" (also touched by {', '.join(names[1:])})"
