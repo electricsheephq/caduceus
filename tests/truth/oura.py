@@ -1091,12 +1091,15 @@ class Run:
         jobs.join("oura-ext")
         if str(self.reply.get("error", "")).startswith("internal error"):
             self.report("CRASH", "sync-crashed", self.reply["error"])
-        for name, _first, _last, records in service.delivered:
+        # With the "personal info" permission Caduceus recognises another account: none of its numbers may ever appear.
+        stranger = mode == "other-account" and "personal" in person.scopes[day]
+        for name, _first, _last, records in () if stranger else service.delivered:
             if name in READINGS:
                 self.ever.take([(name, _first, _last, records)])
             else:
                 self.ever.documents[name].update({record["id"]: record for record in records if record.get("id")})
-        self.shown.append(oura_now(service))
+        if not stranger:
+            self.shown.append(oura_now(service))
         if mode == "other-account":
             self.state["service"] = person.service
             person.service.now = self.now

@@ -6,7 +6,8 @@ A surface is ``tests/truth/<SURFACE>.py`` with ``check(seed) -> list[Violation]`
 Exit 1 when anything that can happen in real use (common or plausible) was found, unless ``known.txt`` lists its rule.
 
 ``--alter 7.7`` tests the checker itself: it adds 7.7 to one number of each person's answers, and exit 1 then means that
-some change went unnoticed, because a known limit or a note was taken to explain any number."""
+some change went unnoticed, because a known limit or a note was taken to explain any number. It changes daily values and
+lab results only, and can't show that a limit wrongly explains one particular old or mixed number."""
 from __future__ import annotations
 
 import argparse
