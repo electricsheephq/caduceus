@@ -10,7 +10,7 @@ import pytest
 
 from caduceus import ops
 from caduceus.core import jobs, sources
-from caduceus.health import oura, oura_auth, oura_ext, signals
+from caduceus.health import oura, oura_auth, oura_ext, oura_metrics, signals
 
 DAY = timedelta(days=1)
 MARCH = date(2026, 3, 8)
@@ -35,7 +35,7 @@ class Oura:
     """One stand-in account at a time. ``records`` is what Oura holds now; a sync reads it at ``today`` noon UTC."""
 
     def __init__(self, ctx, monkeypatch):
-        self.ctx, self.today, self.person = ctx, MARCH, "person-a"
+        self.ctx, self.today, self.minutes, self.person = ctx, MARCH, 0, "person-a"
         self.records, self.failing, self.requests, self.accepted = {}, {}, [], None
         service = self
 
@@ -47,7 +47,7 @@ class Oura:
         class Moment(datetime):
             @classmethod
             def now(cls, tz=None):
-                noon = datetime(service.today.year, service.today.month, service.today.day, 12, tzinfo=timezone.utc)
+                noon = datetime(service.today.year, service.today.month, service.today.day, 12, service.minutes, tzinfo=timezone.utc)
                 return noon.astimezone(tz) if tz else noon.replace(tzinfo=None)
 
         for module in (ops, oura, sources, signals):
@@ -155,7 +155,7 @@ def test_an_unknown_account_syncs_as_before(ring):
 NIGHT = ("hrv_rmssd_sleep", "lowest_heart_rate_sleep", "breath_rate_sleep")
 
 
-def test_a_deleted_workout_stops_counting(ring):
+def test_a_deleted_workout_stops_counting_and_the_answer_says_so(ring):
     ring.records = {"workout": [workout("gone", MARCH, 30), workout("kept", MARCH, 10)]}
     ring.sync()
     ring.records["workout"].pop(0)
@@ -163,31 +163,103 @@ def test_a_deleted_workout_stops_counting(ring):
     assert ring.values("workout_minutes") == {str(MARCH): 10}
     assert ring.values("workout_calories") == {str(MARCH): 100}
     assert [row["id"] for row in ring.ask("oura", collection="workout")["records"]] == ["kept"]
+    note = f"1 workout on {MARCH} left out: Oura's latest sync no longer returned it."
+    dates = {"from": str(MARCH - DAY), "to": str(MARCH + DAY)}
+    for answer in (ring.ask("series", metric="workout_minutes"), ring.ask("oura", collection="workout"),
+                   ring.ask("compare", metric="workout_minutes", pivot=str(MARCH)), ring.ask("metrics"),
+                   ring.ask("tags", metric="workout_minutes", **dates)):
+        assert answer["notes"] == [note]
+    for answer in (ring.ask("series", metric="workout_minutes", start=str(MARCH + DAY)), ring.ask("tags", **dates),
+                   ring.ask("series", metric="night_latency"), ring.ask("oura", collection="sleep")):
+        assert "notes" not in answer
 
 
-def test_a_rescored_night_replaces_the_old_one(ring):
-    ring.records = {"sleep": [night("old", MARCH, 8, 40)]}
+def test_the_note_counts_every_workout_left_out(ring):
+    ring.records = {"workout": [workout(f"w{n}", MARCH - n * DAY, 30) for n in range(5)]}
     ring.sync()
-    ring.records = {"sleep": [night("new", MARCH, 5, 60)]}
+    del ring.records["workout"][1:4]
     ring.sync(MARCH + DAY)
-    assert ring.values("night_total_sleep_duration") == {str(MARCH): 300}
-    assert ring.values("sleep_hours") == {str(MARCH): 5}
-    assert all(ring.values(metric) == {str(MARCH): 60} for metric in NIGHT)
-    assert [row["id"] for row in ring.ask("oura", collection="sleep")["records"]] == ["new"]
-    recovery = ring.ask("recovery", days=7)["contributors"]
-    assert next(row["value"] for row in recovery if row["signal"] == "resting_heart_rate") == 60
+    assert ring.ask("series", metric="workout_minutes")["notes"] == [
+        f"3 workouts between {MARCH - 3 * DAY} and {MARCH - DAY} left out: Oura's latest sync no longer returned them."]
 
 
-@pytest.mark.parametrize("left", ["other-night", "no-night", "marked-deleted"])
-def test_a_deleted_night_leaves_no_readings(ring, left):
+def test_a_night_marked_deleted_leaves_no_readings(ring):
     ring.records = {"sleep": [night("gone", MARCH, 8, 40)]}
     ring.sync()
-    ring.records = {"other-night": {"sleep": [night("next", MARCH + DAY, 7, 50)]}, "no-night": {},
-                    "marked-deleted": {"sleep": [night("gone", MARCH, 8, 40, type="deleted")]}}[left]
+    ring.records = {"sleep": [night("gone", MARCH, 8, 40, type="deleted")]}
     ring.sync(MARCH + DAY)
-    expected = {str(MARCH + DAY): 50} if left == "other-night" else {}
-    assert ring.values("sleep_hours").keys() == expected.keys()
-    assert all(ring.values(metric) == expected for metric in NIGHT)
+    for metric in (*NIGHT, "sleep_hours", "night_total_sleep_duration"):
+        assert ring.values(metric) == {}
+    result = ring.ask("series", metric="hrv_rmssd_sleep")
+    assert "data_range" not in result
+    recovery = ring.ask("recovery", days=7)["contributors"]
+    assert next(row["value"] for row in recovery if row["signal"] == "resting_heart_rate") is None
+
+
+def test_a_rescored_night_replaces_the_one_marked_deleted(ring):
+    ring.records = {"sleep": [night("old", MARCH, 8, 40)]}
+    ring.sync()
+    ring.records = {"sleep": [night("old", MARCH, 8, 40, type="deleted"), night("new", MARCH, 5, 60)]}
+    ring.sync(MARCH + DAY)
+    assert ring.values("night_total_sleep_duration") == {str(MARCH): 300}
+    assert all(ring.values(metric) == {str(MARCH): 60} for metric in NIGHT)
+
+
+@pytest.mark.parametrize("later", [[], [night("next", MARCH + DAY, 7, 50)]])
+def test_a_night_that_only_stops_coming_back_stays(ring, later):
+    ring.records = {"sleep": [night("n", MARCH, 8, 40)]}
+    ring.sync()
+    ring.records = {"sleep": later}
+    ring.sync(MARCH + DAY)
+    assert ring.values("hrv_rmssd_sleep")[str(MARCH)] == 40
+    assert ring.values("night_total_sleep_duration")[str(MARCH)] == 480
+
+
+def test_oura_may_filter_workouts_by_their_utc_start(ring):
+    """Training at 06:00 in +07:00 starts the day before in UTC, so a window's first day comes back incomplete."""
+    reply = ring.reply
+
+    def by_utc_day(request, *, timeout=None):
+        if "/workout?" not in request.full_url:
+            return reply(request, timeout=timeout)
+        query = {key: value[0] for key, value in parse_qs(urlsplit(request.full_url).query).items()}
+        rows = [row for row in ring.records["workout"]
+                if query["start_date"] <= str(date.fromisoformat(row["day"]) - DAY) <= query["end_date"]]
+        return io.BytesIO(json.dumps({"data": rows}).encode())
+
+    oura.open_request = by_utc_day  # the fixture restores it
+    ring.records = {"workout": []}
+    for index in range(18):
+        ring.records["workout"].append({**workout(f"w{index}", MARCH + index * DAY, 30),
+                                        "start_datetime": f"{MARCH + index * DAY}T06:00:00+07:00",
+                                        "end_datetime": f"{MARCH + index * DAY}T06:30:00+07:00"})
+        ring.sync(MARCH + index * DAY)
+    assert len(ring.values("workout_minutes")) == 18
+
+
+@pytest.mark.parametrize("doubt", ["old-parser", "long-window", "five-minutes"])
+def test_a_run_that_proves_too_little_hides_nothing(ring, vault, doubt):
+    ring.records = {"workout": [workout("w", MARCH, 30), workout("x", MARCH - DAY, 10)]}
+    ring.sync(MARCH + DAY)
+    ring.records["workout"].pop(0)
+    ring.minutes = 5
+    ring.sync(MARCH + (100 if doubt == "long-window" else 1) * DAY)
+    if doubt == "old-parser":
+        ring.minutes = 0
+        ring.sync(MARCH + 2 * DAY)
+        assert str(MARCH) not in ring.values("workout_minutes")
+        vault.execute("UPDATE import_run SET parser_version='2'")
+        vault.commit()
+    assert ring.values("workout_minutes")[str(MARCH)] == 30
+
+
+def test_a_sync_that_ends_during_an_answer_hides_nothing(ring):
+    ring.records = {"workout": [workout("w", MARCH, 30)]}
+    ring.sync()
+    with oura_ext.read_samples() as snapshot:
+        before = oura_metrics.points(snapshot, "workout_minutes")
+        ring.sync(MARCH + DAY)
+        assert oura_metrics.points(snapshot, "workout_minutes") == before != []
 
 
 @pytest.mark.parametrize("doubt", ["empty", "failed", "skipped", "unapproved"])

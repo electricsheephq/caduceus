@@ -774,6 +774,8 @@ def trend_tool(ctx, args: dict) -> dict:
                 result["metrics"] = [row for row in result["metrics"] if row["metric"] not in oura_metrics.NEW_METRICS]
                 with oura_ext.read_samples() as extension:
                     result["metrics"].extend(_lane(oura_metrics.metrics, extension))
+                    if notes := oura_metrics.answer_notes(extension, "workout"):
+                        result["notes"] = notes
             else:
                 result["metrics"] = []
                 withheld += 1
@@ -851,7 +853,7 @@ def trend_tool(ctx, args: dict) -> dict:
             result = {**result, "pivot": pivot.isoformat()}
             if drug_pivot:
                 result.update(_withheld(hidden))  # a matching start the policy hides: counted, never described
-            end = pivot + timedelta(days=after_days - 1)
+            start, end = pivot - timedelta(days=before_days), pivot + timedelta(days=after_days - 1)
             if drug_pivot:
                 result["next_step"] = (f"For gene–drug evidence about {drug}, "
                                        f"call caduceus_genome op=pgx drug={drug}.")
@@ -859,10 +861,11 @@ def trend_tool(ctx, args: dict) -> dict:
             result["guidance"] = GUIDANCE
         if extended:
             first, last = oura_metrics.data_range(extension, metric)
-            result.update(oura_ext.failed_notes(extension, oura_metrics.collection_of(metric)))
+            if notes := oura_metrics.answer_notes(extension, oura_metrics.collection_of(metric), start, end):
+                result.setdefault("notes", []).extend(notes)
         else:
-            first, last = store.samples.execute(
-                "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
+            days = [point["day"] for point in _need("health.trends", "_points")(store.samples, metric)]
+            first, last = (days[0], days[-1]) if days else (None, None)
         if first is not None:
             result["data_range"] = {"first_day": first, "last_day": last}
             if end is not None and end.isoformat() < last:

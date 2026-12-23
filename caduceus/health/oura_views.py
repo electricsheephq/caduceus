@@ -133,7 +133,8 @@ def tags(db, start, end, *, policy, tag=None, metric=None, show_comments=False):
         if not tag or tag.casefold() in names:
             events.append(event)
             days.update(_days(max(first, start), min(last, end)))
-    result = {"from": str(start), "to": str(end), "tags": events, **visible.result(), **ext.failed_notes(db, *_TAGS)}
+    result = {"from": str(start), "to": str(end), "tags": events, **visible.result()}
+    notes = ext.failed_notes(db, *_TAGS)
     if metric:
         legacy_ready = ext.read_rows(db, "SELECT 1 FROM sqlite_master WHERE name='daily_rollup'")
         points = (trends._points(db, metric, start, end)
@@ -148,7 +149,9 @@ def tags(db, start, end, *, policy, tag=None, metric=None, show_comments=False):
             "difference": left - right if left is not None and right is not None else None,
             "limits": "Descriptive association only.",
         }
-    return result
+        if metric in oura_metrics.NEW_METRICS:
+            notes += oura_metrics.answer_notes(db, oura_metrics.collection_of(metric), start, end)
+    return {**result, "notes": notes} if notes else result
 
 
 def _record_versions(db, kind, key):
@@ -201,7 +204,7 @@ def _record_rows(db, collection, start, end):
     if end:
         sql += " AND (day IS NULL OR day<=?)"
         args.append(str(end))
-    reads = oura_metrics.last_reads(collection)
+    reads = oura_metrics.workout_reads(db) if collection == "workout" else {}
     for raw, day, fetched_at in ext.read_rows(db, sql + " ORDER BY day,fetched_at DESC,id DESC", args):
         if not oura_metrics.left_oura(reads, day, fetched_at):
             yield json.loads(raw)
@@ -253,7 +256,9 @@ def records(db, collection, *, policy, start=None, end=None, show_comments=False
     if collection not in COLLECTIONS:
         raise ValueError("Give an Oura collection name from op=oura.")
     visible = _VisibleText(policy)
-    page = {"collection": collection, "records": [], "next_offset": None, **ext.failed_notes(db, collection)}
+    page = {"collection": collection, "records": [], "next_offset": None}
+    if notes := oura_metrics.answer_notes(db, collection, start, end):
+        page["notes"] = notes
     if collection in _INTERVAL_METRICS:
         page["intervals_note"] = f"Raw intervals omitted. Related op=series metrics: {_INTERVAL_METRICS[collection]}."
     for index, doc in enumerate(_record_rows(db, collection, start, end)):

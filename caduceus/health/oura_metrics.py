@@ -7,7 +7,7 @@ from statistics import mean
 
 from ..core.paths import vault_path
 from . import oura, trends
-from .oura_ext import DAY, EPOCH, SERIES, read_rows, read_samples
+from .oura_ext import DAY, EPOCH, SERIES, failed_notes, read_rows, read_samples
 
 
 # Collection: metric, unit, field path. Contributor values are scores, even when
@@ -107,52 +107,62 @@ CORE_NIGHT_METRICS = frozenset(oura._DAY_FIELDS["sleep"])
 _DAY_US = 86_400_000_000
 
 
-def last_reads(collection, *, minimum=1):
-    """{day: start of the latest core sync that read it}, from syncs that lost no window and skipped no record.
+def workout_reads(db):
+    """{day: five minutes before the latest core sync that surely read that day's workouts}.
 
-    A sync that returned fewer than *minimum* records of the collection says nothing about what left Oura. If the
-    computer's clock was set back later, the earliest later start stands in, so newer records never look older."""
-    starts = {}
-    if collection not in ("sleep", "workout"):
-        return starts
+    Such a sync skipped no record, returned a workout, covered at most 90 days and has its workouts visible to *db*. The
+    first and last day of its window prove nothing, because Oura may filter by UTC start. If the computer's clock was
+    set back later, the earliest later start stands in."""
+    newest = next(iter(read_rows(db, "SELECT max(fetched_at) FROM oura_document WHERE collection='workout'")), (None,))[0]
+    reads = {}
     try:
         with read_samples(vault_path()) as vault:
-            for started, since, through in read_rows(vault,
-                    "SELECT earliest,json_extract(counts_json,'$.since'),json_extract(counts_json,'$.through') "
-                    "FROM (SELECT *,min(started_at) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) "
-                    "AS earliest FROM import_run WHERE parser=?) WHERE status='succeeded' "
+            for cutoff, since, through in read_rows(vault,
+                    "SELECT strftime('%Y-%m-%dT%H:%M:%S',earliest,'-5 minutes'),json_extract(counts_json,'$.since'),"
+                    "json_extract(counts_json,'$.through') FROM (SELECT *,min(started_at) OVER "
+                    "(ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS earliest FROM import_run WHERE parser=?) "
+                    "WHERE status='succeeded' AND parser_version='1' AND substr(earliest,1,19)<=? "
                     "AND json_extract(counts_json,'$.documents_skipped')=0 "
-                    "AND json_extract(counts_json,?)>=? ORDER BY id", (oura.PARSER, f"$.documents.{collection}", minimum)):
+                    "AND json_extract(counts_json,'$.documents.workout')>0 ORDER BY id", (oura.PARSER, (newest or "")[:19])):
                 first = date.fromisoformat(since)
-                for index in range((date.fromisoformat(through) - first).days + 1):
-                    starts[str(first + index * DAY)] = started
+                last = (date.fromisoformat(through) - first).days
+                if last < 90:
+                    reads.update((str(first + index * DAY), cutoff) for index in range(1, last))
     except sqlite3.Error:
         return {}  # without the sync history every stored record counts
-    return starts
+    return reads
 
 
 def left_oura(reads, day, fetched_at):
-    """Every sync refreshes fetched_at, so a record older than the last read of its day is no longer in Oura."""
-    return day in reads and fetched_at[:19] < reads[day][:19]  # both UTC; runs are stamped in whole seconds
+    """Every sync refreshes fetched_at, so an older workout did not come back when its day was last read."""
+    return day in reads and fetched_at[:19] < reads[day]
 
 
-def lost_nights(db):
-    """Days whose stored nights all left Oura. The core sync clears their hours but keeps their other readings."""
-    hours = {day for day, in db.execute("SELECT day FROM daily_rollup WHERE metric='sleep_hours'")}
-    reads, any_reads = last_reads("sleep"), last_reads("sleep", minimum=0)
-    stored, present = set(), set()
-    for day, kind, fetched_at in read_rows(db, "SELECT day,json_extract(record_json,'$.type'),fetched_at "
-                                           "FROM oura_document WHERE collection='sleep' AND day IS NOT NULL"):
-        stored.add(day)
-        if kind in oura._SLEEP_TYPES and not left_oura(reads if day in hours else any_reads, day, fetched_at):
-            present.add(day)
-    return stored - present
+def answer_notes(db, collection, start=None, end=None):
+    """What an answer from this collection must say about data that is missing from it."""
+    if collection != "workout":
+        return failed_notes(db, collection)
+    reads = workout_reads(db)
+    days = [day for day, fetched_at in read_rows(db, "SELECT day,fetched_at FROM oura_document WHERE collection='workout' "
+                                                 "AND day BETWEEN ? AND ? ORDER BY day", (str(start or date.min), str(end or date.max)))
+            if left_oura(reads, day, fetched_at)]
+    if not days:
+        return []
+    when = f"on {days[0]}" if days[0] == days[-1] else f"between {days[0]} and {days[-1]}"
+    return [f"{len(days)} workout{'s' * (len(days) > 1)} {when} left out: Oura's latest sync no longer returned "
+            f"{'them' if len(days) > 1 else 'it'}."]
+
+
+def deleted_nights(db):
+    """Days whose stored nights are all marked deleted by Oura. The core sync keeps their HRV, heart rate and breathing."""
+    return {day for day, in read_rows(db, "SELECT day FROM oura_document WHERE collection='sleep' GROUP BY day "
+                                      "HAVING min(json_extract(record_json,'$.type') IS 'deleted')")}
 
 
 def _documents(db, collection, first, last, projection="record_json"):
     table, fetched, order = (("oura_ext_document", "NULL", "seq DESC") if collection == "session" else
                              ("oura_document", "fetched_at", "fetched_at DESC,id DESC"))
-    reads = last_reads(collection)
+    reads = workout_reads(db) if collection == "workout" else {}
     for day, raw, fetched_at in read_rows(db, f"SELECT day,{projection},{fetched} FROM {table} WHERE collection=? "
                                           f"AND day BETWEEN ? AND ? ORDER BY day,{order}",
                                           (collection, str(first), str(last))):

@@ -193,10 +193,10 @@ def _next_seq(db):
 
 
 def failed_notes(db, *collections):
-    """One sentence, under ``notes``, when the last pass could not read these collections."""
+    """One sentence when the last pass could not read these collections."""
     states = json.loads(_state(db, "last_pass") or "{}").get("collections", {})
     failed = [name for name in collections if states.get(name) == "failed"]
-    return {"notes": [f"The last Oura sync could not read {' and '.join(failed)}, so data may be missing."]} if failed else {}
+    return [f"The last Oura sync could not read {' and '.join(failed)}, so data may be missing."] if failed else []
 
 
 def _held(db, collection):
