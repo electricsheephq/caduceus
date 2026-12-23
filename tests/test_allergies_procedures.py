@@ -548,6 +548,19 @@ def test_a_changed_record_stays_sensitive(load, vault):
     assert [r["category"] for r in vault.execute("SELECT category FROM health_history")] == ["reproductive"]
 
 
+def test_adding_to_a_hidden_entry_does_not_show_it(capture, find, fake_ctx):
+    ref = capture(op="allergy", name="Nickel", reaction="anaphylaxis", text="Pregnancy", confirm=True)["ref"]
+    fake_ctx.config["hidden_categories"] = ["reproductive"]
+    for text in ("Bipolar disorder", "from a watch strap"):  # another topic, then none
+        saved = capture(op="allergy", name="Nickel", text=text, confirm=True)
+        assert "hide this entry" in saved["note"] and "anaphylaxis" not in str(saved)
+        assert find(kinds=["allergy"])["results"] == [] and find(ref=ref)["withheld"] is True
+    fake_ctx.config["hidden_categories"] = ["mental_health"]
+    assert find(kinds=["allergy"])["withheld"] == 1
+    fake_ctx.config["hidden_categories"] = []
+    assert find(kinds=["allergy"])["results"][0]["title"] == "Nickel"
+
+
 def test_hidden_medication_is_never_named_beside_an_allergy(load, capture, vault, tmp_path):
     load(_allergy(category=["medication"]))
     capture(op="medication", drug="penicillin v", event="start", date="2026-01-02", confirm=True)

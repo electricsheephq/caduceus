@@ -391,9 +391,12 @@ def save_user(vault, entry, row=None):
             category = Category(row["category"])
         if vault.execute("SELECT 1 FROM health_history WHERE dedupe_key=? AND id<>?", (key, ref)).fetchone():
             raise ValueError("another entry already has this name and date")
-        vault.execute("UPDATE health_history SET name=?,occurred=?,recorded=?,details_json=?,category=?,dedupe_key=? "
-                      "WHERE id=?", (entry["name"], entry["occurred"], entry["recorded"],
-                                     json.dumps(details, sort_keys=True), category.value, key, ref))
+        # The entry keeps what the change doesn't mention, so it keeps its topics too.
+        topics = sorted(_topics(old, json.loads(row["raw_json"] or "{}")))
+        vault.execute("UPDATE health_history SET name=?,occurred=?,recorded=?,details_json=?,category=?,dedupe_key=?,"
+                      "raw_json=? WHERE id=?", (entry["name"], entry["occurred"], entry["recorded"],
+                                                json.dumps(details, sort_keys=True), category.value, key,
+                                                json.dumps({"_caduceus": {"topics": topics}}) if topics else None, ref))
         _index(vault, ref, entry, category)
     return vault.execute("SELECT * FROM health_history WHERE id=?", (ref,)).fetchone(), outcome
 
