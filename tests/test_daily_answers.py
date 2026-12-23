@@ -73,6 +73,14 @@ def test_apples_last_night_takes_the_longest(samples):
     assert values(samples, "sleep_hours") == {BEFORE: (3, ["apple"]), LAST: (8, ["hae"])}
 
 
+def test_the_ranking_breaks_a_tie_on_apples_last_day(samples):
+    for provider, name in (("apple", "Watch"), ("eva01", "Band")):
+        add(samples, "steps", provider, 5000, source=name)
+        add(samples, "sleep_hours", provider, None, source=name, hours=("00:00", "07:00"))
+    assert values(samples, "steps") == {LAST: (5000, ["Watch"])}
+    assert values(samples, "sleep_hours") == {LAST: (7, ["Watch"])}
+
+
 @pytest.mark.parametrize("metric", ["steps", "sleep_hours"])
 def test_only_a_newer_apple_export_changes_a_past_day(samples, metric):
     def put(provider, day, amount):

@@ -184,7 +184,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     def add_interval(night, source, provider, start, end, device_source=0):
         rank = sleep_ranks.get(provider, len(sleep_ranks) if provider == "oura" else fallback)
         best_ranks[night] = min(rank, best_ranks.get(night, rank))
-        grouped.setdefault((night, source, rank, device_source), []).append((start, end))
+        grouped.setdefault((night, rank, source, device_source), []).append((start, end))
 
     for row in asleep:
         offset_min, source, first, last, provider, day, source_id = row
@@ -201,9 +201,9 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
             stop = min(end, noon)
             add_interval(morning.isoformat(), source, provider, start, stop)
             start = stop
-    last_apple = max((night for night, _, rank, _ in grouped if rank == fallback), default=None)
+    last_apple = max((night for night, rank, _, _ in grouped if rank == fallback), default=None)
     nights = {}
-    for (night, source, rank, _), intervals in sorted(grouped.items()):
+    for (night, rank, source, _), intervals in sorted(grouped.items()):  # on a tie the higher rank stays
         if rank != best_ranks[night] and night != last_apple:
             continue
         left = right = None
