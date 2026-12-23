@@ -109,7 +109,7 @@ Other health plugins in the Hermes catalog read Apple Health, records or medicat
 | Promethease report, `.zip` or `.html` | The report file you downloaded from Promethease |
 | Apple Health export: the `.zip` from an iPhone in any language, or the export XML inside it | iPhone Health app → your picture → Export All Health Data. With Health Records connected, the zip includes your clinical records |
 | Health Auto Export JSON (or a zip of JSON exports) | In Health Auto Export, use Manual Export or an automation that saves metrics as JSON |
-| FHIR R4 JSON (labs, conditions, medications, reports and documents) | A patient portal's FHIR or "download my record" export |
+| FHIR R4 JSON (labs, conditions, medications, allergies, procedures, reports and documents) | A patient portal's FHIR or "download my record" export |
 
 Give your agent the file's path, and Caduceus copies the file into its vault and imports it.
 - The agent is told never to open these files itself.
@@ -119,9 +119,14 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   are told apart by name.
 - Diagnostic reports, documents and notes are stored and searchable; imaging studies are kept as metadata. Text
   attachments sent inline are read locally; PDFs and images are only listed, and attachment links are never followed.
+- Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
+  "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can correct or remove what
+  you added. "No known allergies" in a record is kept as that statement and its date, never as an allergy. The health
+  brief lists both near the top and says plainly when none are recorded.
 - After an update, `caduceus_capture op=settings` says when stored clinical files hold records an earlier version skipped, merged
   or ignored. `caduceus_capture op=replay` re-reads them locally and adds only what is missing, never changing a stored
-  record; it refuses, writing nothing, when the history can't be rebuilt exactly.
+  record; it refuses, writing nothing, when the history can't be rebuilt exactly. Importing the same file again does nothing; if
+  replay refuses, download a fresh export and import that.
 - A vault holds one person. A second DNA file is compared with the first on shared markers, and if it looks like a
   different person, you are told, and answers carry a warning. Keep each person in their own Hermes profile.
 
@@ -249,10 +254,10 @@ Export, then Oura. Sleep hours prefer Oura first. To change a metric's order, ad
 
 | Tool | What it does |
 |---|---|
-| `caduceus_search` | Full-text search across your annotations, research, labs, conditions, medications, clinical reports and notes, with cited snippets; lists everything of one kind, such as your medications; fetches a report with its linked results |
+| `caduceus_search` | Full-text search across your annotations, research, labs, conditions, medications, allergies, past operations, clinical reports and notes, with cited snippets; lists everything of one kind, such as your medications; fetches a report with its linked results |
 | `caduceus_genome` | Your genotype at any marker, gene views (every marker Caduceus knows for the gene, its derived call first), gene–drug checks (CPIC guidance plus GLP-1 research), derived calls (APOE, CYP2C19, CYP2C9 and others), a gene–drug profile, top findings, and the rebuilt variant report |
 | `caduceus_trend` | Health trends with units, coverage gaps and a calculation version. Oura daily scores and contributors, comparisons around a medication start, lab reference ranges, clinical series and a daily signal check. |
-| `caduceus_capture` | Imports and their progress, medications (recorded only after you confirm), notes, phenotype notes that confirm or correct a finding, consent answers for a guided session, a one-call plan for a first session, the research watch, settings, the health brief (also for a specialty, with your questions), and recovery of records earlier versions missed |
+| `caduceus_capture` | Imports and their progress, medications, allergies and past operations (recorded only after you confirm), notes, phenotype notes that confirm or correct a finding, consent answers for a guided session, a one-call plan for a first session, the research watch, settings, the health brief (also for a specialty, with your questions), and recovery of records earlier versions missed |
 
 A gene–drug result keeps three outcomes apart:
 - **flag:** you carry the effect allele;

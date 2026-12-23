@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 
 from ..core import search, sources
 from ..core.db import open_vault, write_txn
-from . import apple, fhir
+from . import apple, fhir, history
 
 # Raise whenever a parser change must be applied to history. PARSER_VERSION alone is not enough.
 REPLAY_VERSION = "2"  # 2: allergies and procedures
@@ -56,7 +56,7 @@ def _no_effect(run):
     if not isinstance(counts, dict) or not required <= counts.keys():
         return False
     # Sparse update/retraction counters are omitted when zero by the existing importers.
-    mutations = required | {'report', 'allergy', 'procedure', 'no_known_allergies'}
+    mutations = required | {'report', 'allergy', 'procedure', 'no_known_allergies', 'no_known_procedures'}
     return all(type(value) is int and value == 0 for key, value in counts.items()
                if key in mutations or key.endswith(('_updated', '_retracted', '_superseded')))
 
@@ -222,8 +222,7 @@ def _publish(vault, scratch, cancel):
             if indexed is None:
                 raise ValueError('scratch row has no search document')
             search.index_doc(vault, kind=kind, ref=str(cur.lastrowid), **dict(indexed))
-            none_known = kind == 'allergy' and json.loads(row['details_json']).get('none_known')
-            name = 'no_known_allergies' if none_known else kind
+            name = history.count_name(kind, json.loads(row['details_json'])) if table == 'health_history' else kind
             added[name] = added.get(name, 0) + 1
             keys.add(key)
             identities.update(aliases)

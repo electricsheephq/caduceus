@@ -90,7 +90,17 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 | A lab over time (HbA1c, LDL …) | `caduceus_trend op=labs lab=…` |
 | Anything else in the vault | `caduceus_search query=…`, then `ref=…` for the full record |
 | Every recorded medication (or condition, note…) | `caduceus_search kinds=["medication"]` with no query. A search with words returns only matches, never the full list |
+| "What am I allergic to?", past operations | `caduceus_search kinds=["allergy"]` or `kinds=["procedure"]` with no query. An empty list means none are recorded in Caduceus, not that there are none |
+| The user mentions an allergy, an intolerance or a past operation of their own | Offer to record it: `caduceus_capture op=allergy` or `op=procedure`, see below |
 | A one-page brief for a doctor | `caduceus_capture op=brief` |
+
+## Allergies and past operations
+
+- Record with `caduceus_capture op=allergy name=<substance>` (add `allergy_type`, `allergen`, `reaction` when given) or `op=procedure name=<operation>` (add `body_site`). Use the user's words, show the preview, and set `confirm=true` only after they agree.
+- `date` can be a year or a month. Add `approximate=true` for a rough date, and leave it out when they don't know. Never guess one.
+- To correct or remove an entry the user added, pass its `ref` with the new fields, or with `remove=true`. Imported entries can't be changed here.
+- "No known allergies" is a statement with a date, not an allergy, and not a promise that there are none.
+- Never judge whether a medicine is safe with an allergy. State both recorded facts and suggest their prescriber or pharmacist.
 
 ## Example: "Why isn't my Ozempic working?"
 

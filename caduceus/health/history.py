@@ -157,6 +157,11 @@ def entry_of(row):
             "details": json.loads(row["details_json"])}
 
 
+def count_name(kind, details):
+    """Statements that nothing is known are counted apart: they are not allergies or operations."""
+    return {"allergy": "no_known_allergies", "procedure": "no_known_procedures"}[kind] if details.get("none_known") else kind
+
+
 def when_text(entry):
     """The onset or operation date in words that keep its precision; empty when none was given."""
     details, start = entry["details"], entry["occurred"]
@@ -304,8 +309,7 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
                     **({"full_url": full_url} if full_url else {}))
     _insert(vault, entry, category, source="fhir", key=key, source_id=source_id, raw=raw,
             ref=replaced[0]["id"] if replaced else None)  # a changed record keeps its ref
-    count(f"{kind}_updated" if replaced else "no_known_allergies" if kind == "allergy" and entry["details"].get("none_known")
-          else kind)
+    count(f"{kind}_updated" if replaced else count_name(kind, entry["details"]))
 
 
 def save_user(vault, entry, row=None):

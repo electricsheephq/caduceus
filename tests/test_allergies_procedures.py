@@ -192,6 +192,12 @@ def test_no_known_allergies_is_kept_as_a_statement(load, vault, tmp_path, captur
     assert "<th>Substance" not in page and "No allergies or intolerances are recorded" not in page
 
 
+def test_no_known_procedures_is_not_an_operation(load, vault, tmp_path):
+    assert load(_procedure(name="No past surgical history")).counts["no_known_procedures"] == 1
+    page = _page(vault, tmp_path)
+    assert "Your health records say “No past surgical history” (no date given)." in page and "<th>Operation" not in page
+
+
 def test_an_exception_names_an_allergy(load, vault):
     load({**_allergy(), "code": _coded("No known drug allergies except penicillin")})
     assert "none_known" not in _entries(vault)[0]["details"]
@@ -298,7 +304,7 @@ def test_brief_sections_and_matching_medication(load, capture, vault, tmp_path):
     assert sorted(heads, key=page.index) == heads
     allergies = page[page.index(heads[0]):page.index("<h2>Medications")]
     table, both = allergies.split("On both lists")
-    assert table.count("Penicillin") == 1 and "date not known; recorded 2020-01-01" in table and "Health records" in table
+    assert table.count("Penicillin") == 1 and "not known; recorded 2020-01-01" in table and "Health records" in table
     assert "Penicillin (Hives; active, confirmed)</td><td>Penicillin v potassium 500 mg" in both
     assert "Egg" not in both and "Metformin" not in both
     assert page.index("Knee arthroscopy") < page.index("Hernia repair")

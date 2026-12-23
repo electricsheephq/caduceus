@@ -172,11 +172,11 @@ def _history_table(entries, columns) -> str:
         if mark in seen:
             continue
         seen.add(mark)
-        when = entry["when"] or (f"date not known; recorded {entry['recorded']}" if entry["recorded"] else "date not known")
+        when = entry["when"] or "not known" + (f"; recorded {entry['recorded']}" if entry["recorded"] else "")
         note = entry["details"].get("note")
         first = _e(cells[0]) + (f"<div class='note'>{_e(note)}</div>" if note else "")
         rows.append([first, *map(_e, cells[1:]), _e(when), _e(_SOURCE.get(entry["source"], entry["source"]))])
-    heads = [head for head, _get in columns] + ["Date", "Source"]
+    heads = [head for head, _get in columns] + ["Onset" if entries[0]["kind"] == "allergy" else "Date", "Source"]
     keep = [i for i in range(len(heads)) if any(row[i] for row in rows)]  # no empty columns
     return ("<div class='panel'><table><tr>" + "".join(f"<th>{heads[i]}</th>" for i in keep) + "</tr>"
             + "".join("<tr>" + "".join(f"<td>{row[i]}</td>" for i in keep) + "</tr>" for row in rows) + "</table></div>")
