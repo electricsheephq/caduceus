@@ -22,8 +22,8 @@ could leave out last night because nobody had synced, without a warning.
 - **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
 
 **Known limits**
-- The daily check still counts today's steps so far as a full day, which can give a false low-steps signal. The answer now
-  says so; comparing only full days is planned.
+- The daily check still counts today's steps so far as a full day, which can give a false low-steps signal. `op=check`
+  now says so in a note; comparing only full days is planned.
 - A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
 - For Oura, Conduit and Health Auto Export only the newest day is checked: if part of today is there, or Oura counts a nap
   as sleep but the night is missing, the answer can't tell that more is on its way.

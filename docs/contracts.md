@@ -394,7 +394,7 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **`notes`** (`series`, `compare` and `check`, only when there is something to say; also printed in the brief) is a list of
   sentences for the reader: a day that is not over, days dated after today, readings left out because their unit has no
-  conversion, the day Apple Health data ends, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
+  conversion, the day Apple Health data ends, in `check` that the recent steps average counts today, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
 - **Source per day.** The highest-ranked provider with data answers a day. On the last day provider `apple` has data for a
   daily-total metric or `sleep_hours`, and only if it ranks best that day, the largest total of any provider answers
   instead, because the export stops during it.
