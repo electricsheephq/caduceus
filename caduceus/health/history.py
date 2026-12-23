@@ -298,7 +298,9 @@ def _insert(vault, entry, category, *, source, key, source_id=None, raw=None, re
 
 
 def _same(row, entry):
-    return (entry["code"] is not None and row["code"] == entry["code"]
+    """Same name, or same code in the same named code system: clinics reuse local codes, and a missed match keeps both."""
+    return (None not in (entry["code"], entry["code_system"])
+            and (row["code_system"], row["code"]) == (entry["code_system"], entry["code"])
             or fhir._normalized_name(row["name"]) == fhir._normalized_name(entry["name"]))
 
 

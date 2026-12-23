@@ -656,6 +656,17 @@ def test_replay_respects_later_retraction_and_existing_rows(vault, load, monkeyp
     assert [tuple(r) for r in vault.execute("SELECT * FROM health_history")] == before and len(before) == 1
 
 
+@pytest.mark.parametrize("systems", [("urn:clinic-a", "urn:clinic-b"), (None, None), ("urn:clinic-a", None)])
+def test_two_clinics_with_the_same_local_id_and_code_keep_both(load, vault, systems):
+    first, second = (_allergy("1", code={"text": name, "coding": [{"code": "100", "display": name, **({"system": s} if s else {})}]})
+                     for name, s in zip(("Penicillin", "Latex"), systems))
+    load(first)
+    load(second)
+    assert {e["name"] for e in _entries(vault)} == {"Penicillin", "Latex"}
+    load({**second, "verificationStatus": _state("entered-in-error")})
+    assert [e["name"] for e in _entries(vault)] == ["Penicillin"]
+
+
 def test_a_record_split_from_a_merged_row_keeps_its_topics(load, find, fake_ctx, vault):
     load(_procedure("a", reasonCode=[_coded("Pregnancy")]))
     load(_procedure("b"))
