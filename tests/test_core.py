@@ -1,4 +1,5 @@
 """Core storage, provenance, search, policy and background-job contracts."""
+import os
 import threading
 import time
 import zipfile
@@ -357,3 +358,10 @@ def test_anxiety_and_addiction_medications_are_mental_health(drug):
     from caduceus.core.policy import medication_category
 
     assert medication_category(drug) is Category.MENTAL_HEALTH
+
+
+def test_no_test_can_reach_the_real_hermes_home(monkeypatch):
+    """After monkeypatch.undo() the data_dir fixture's seal is gone; the one from pytest_configure stays."""
+    monkeypatch.undo()
+    for name in ("CADUCEUS_DATA_DIR", "HERMES_HOME"):
+        assert "caduceus-tests-" in os.environ[name]

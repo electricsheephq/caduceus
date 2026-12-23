@@ -2,14 +2,13 @@
 
 Off unless ``refresh_after_hours`` is set. It runs the ordinary ``op=sync`` with the caller's session, so a source that
 answers only the main conversation still decides for itself, and nothing goes anywhere a sync you ask for wouldn't go.
-Each source has its own age and its own job; the jobs take turns. A question waits at most ``WAIT_S``, and the sync then
+Each source has its own age and its own job. A question waits at most ``WAIT_S``, and the sync then
 finishes in the background. What an answer says about a source comes from the record of its syncs, not from memory.
 """
 from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
@@ -31,7 +30,6 @@ _OURA_OPS = ("scores", "tags", "oura", "sleep_timing", "recovery", "strain", "br
 _OURA_SHARED = ("steps", "active_energy", "sleep_hours")   # the only metrics Oura and the phone sources both answer
 _NIGHT_OPS = ("scores", "sleep_timing", "recovery", "breathing_review", "checkin", "check", "brief")
 _UNREAD = ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped", "entries_skipped")
-_TURN = threading.Lock()
 _began: dict = {}       # job key -> monotonic time
 _no_record: dict = {}   # (data folder, source, "failed" or "nothing_shared", or "refused" and the session) -> when
 
@@ -132,7 +130,9 @@ def _states(home, names) -> dict:
             counts = json.loads(counts or "{}")
             today = date.today().isoformat()
             if name == "oura":
-                newest = samples.execute("SELECT max(day) FROM oura_document WHERE collection='sleep' AND day<=?", (today,))
+                newest = samples.execute(  # only the types that count as sleep: a late nap is not the night
+                    "SELECT max(day) FROM oura_document WHERE collection='sleep' AND day<=? "
+                    "AND json_extract(record_json,'$.type') IN ('long_sleep','sleep')", (today,))
             else:  # a night belongs to the day it ends, as in trends
                 newest = samples.execute(
                     "SELECT max(day) FROM (SELECT CASE type WHEN ? THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') "
@@ -158,23 +158,25 @@ def _overview_error(ctx, name, session_id) -> str | None:
 def _sync(ctx, home, name, session_id) -> None:
     from . import ops
 
-    parser = _SOURCES[name][0]
-    with _TURN:
-        try:
-            if error := _overview_error(ctx, name, session_id):
-                _no_record[(home, name, error) + ((session_id,) if error == "refused" else ())] = datetime.now(UTC)
-                return
-            status = ops._bound_sync(ctx, {"op": "sync", "source": name}, session_id).get("status")
-            deadline = time.monotonic() + _LONGEST_S
-            while status in ("running", "busy") and _active(parser) and time.monotonic() < deadline:
-                time.sleep(0.2)
-        except Exception as exc:  # the answer from stored data matters more
-            LOG.info("sync before an answer failed for %s (%s)", name, type(exc).__name__)
-            _no_record[home, name, "failed"] = datetime.now(UTC)
-        with closing(open_vault()) as vault, write_txn(vault):  # nobody may have seen it fail: the next op=sync says so
-            vault.execute("UPDATE import_run SET progress_json=json_remove(progress_json,'$.reported') WHERE id="
-                          "(SELECT max(id) FROM import_run WHERE parser=?) AND status IN ('failed','interrupted') "
-                          "AND progress_json IS NOT NULL", (parser,))
+    parser, status = _SOURCES[name][0], "failed"
+    with closing(open_vault()) as vault:
+        last = vault.execute("SELECT coalesce(max(id),0) FROM import_run").fetchone()[0]
+    try:
+        if error := _overview_error(ctx, name, session_id):
+            _no_record[(home, name, error) + ((session_id,) if error == "refused" else ())] = datetime.now(UTC)
+            return
+        status = ops._bound_sync(ctx, {"op": "sync", "source": name}, session_id).get("status")
+        deadline = time.monotonic() + _LONGEST_S
+        while status in ("running", "busy") and _active(parser) and time.monotonic() < deadline:
+            time.sleep(0.2)
+    except Exception as exc:  # the answer from stored data matters more
+        LOG.info("sync before an answer failed for %s (%s)", name, type(exc).__name__)
+    with closing(open_vault()) as vault, write_txn(vault):
+        # Nobody may have seen these runs fail, so the next op=sync still says so.
+        failed = vault.execute("UPDATE import_run SET progress_json=json_remove(coalesce(progress_json,'{}'),'$.reported') "
+                               "WHERE parser=? AND id>? AND status IN ('failed','interrupted')", (parser, last)).rowcount
+    if status == "failed" and not failed:
+        _no_record[home, name, "failed"] = datetime.now(UTC)
 
 
 def _active(parser) -> bool:
@@ -264,11 +266,14 @@ def _note(home, name, source, hours, session_id, running, reconnect, nights) -> 
         return f"{stored} A newer sync failed. Caduceus tries again at a question about {RETRY_S / 60:.0f} minutes later."
     if datetime.now(UTC) - source.good >= timedelta(hours=hours):
         return stored
-    if source.unread or not source.newest or not _waiting_for_today(source) or (name == "oura" and not nights):
+    if not _waiting_for_today(source) or (name == "oura" and not nights):
         return None
+    after = f"after {source.newest} yet" if source.newest else "yet"
+    if source.unread:
+        return f"{label}: read at {at:%H:%M}, but Caduceus could not read everything it sent and has nothing {after}."
     read = f"{label}: read at {at:%H:%M} without a problem, but"
     if name == "oura":
-        return f"{read} it has no night after {source.newest} yet. The ring may not have passed it on to the Oura app."
+        return f"{read} it has no night {after}. The ring may not have passed it on to the Oura app."
     if name == "hae":
-        return f"{read} it had nothing after {source.newest} yet."
-    return f"{read} the phone hasn't sent anything after {source.newest} yet."
+        return f"{read} it had nothing {after}."
+    return f"{read} the phone hasn't sent anything {after}."

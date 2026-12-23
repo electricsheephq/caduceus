@@ -3,9 +3,11 @@ blocked for every test; each test gets its own data directory; real-file checks 
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -77,6 +79,12 @@ def load_plugin_package():
 def pytest_configure(config):
     config.addinivalue_line("markers", "private: reads real files from CADUCEUS_PRIVATE_DIR; local only, never CI")
     config.addinivalue_line("markers", "network: may use the network; opt-in with CADUCEUS_NETWORK_TESTS=1")
+    # The data_dir fixture seals each test. This is for what runs outside it, for example after monkeypatch.undo():
+    # without it, the code would open the vault in the developer's real Hermes home.
+    sealed = tempfile.mkdtemp(prefix="caduceus-tests-")
+    config.add_cleanup(lambda: shutil.rmtree(sealed, ignore_errors=True))
+    os.environ["HERMES_HOME"] = os.path.join(sealed, "hermes-home")
+    os.environ["CADUCEUS_DATA_DIR"] = os.path.join(sealed, "plugin-data")
 
 
 def pytest_collection_modifyitems(config, items):

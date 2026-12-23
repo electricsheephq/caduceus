@@ -1,6 +1,7 @@
 """``refresh_after_hours``: a question about recent days syncs first, and says what it could not include."""
 import json
 import threading
+import time
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -189,10 +190,12 @@ def test_hidden_wellness_never_syncs(world):
 
 def test_a_slow_sync_is_named_and_finishes_in_the_background(world, monkeypatch):
     monkeypatch.setattr(fresh, "WAIT_S", 0.2)
+    monkeypatch.setattr(fresh, "_overview_error", lambda *_: world.gate.wait(30) and None)  # the phone is slow too
     world.age(10)
     world.nights.append(night(TODAY, 8))
-    world.gate = threading.Event()
+    world.gate, began = threading.Event(), time.monotonic()
     values, notes = world.ask("sleep_hours")
+    assert time.monotonic() - began < 5  # the gate would hold it for 30 s
     assert values == {str(YESTERDAY): 7}
     assert "Oura: the data here is from the sync of" in notes and "still running" in notes
     assert "EVA01 Connect: the data here is from the sync of" in notes
@@ -403,3 +406,66 @@ def test_listing_the_oura_collections_does_not_sync(world):
     before = world.asked
     world.call(op="oura")
     assert world.asked == before
+
+
+def test_a_late_nap_is_not_last_night(world):
+    world.nights.append({**night(TODAY, 1), "type": "late_nap"})
+    world.age(10)
+    assert f"has no night after {YESTERDAY} yet" in world.ask("sleep_hours")[1]
+
+
+def test_a_phone_that_never_sent_anything_is_named(world):
+    samples = open_samples()
+    samples.execute("DELETE FROM sample WHERE provider='eva01'")
+    samples.commit()
+    samples.close()
+    world.steps = {}
+    world.age(10)
+    assert "the phone hasn't sent anything yet." in world.ask("steps")[1]
+
+
+def test_the_failure_of_the_first_of_two_phones_is_still_reported(world):
+    world.phones = ["d", "e"]
+    world.age(10)
+    world.cut = "d"
+    world.ask("steps")
+    world.settle()
+    world.cut = False
+    reply = world.call("caduceus_capture", op="sync", source="eva01")
+    assert "previous_sync" in json.dumps(reply)
+
+
+def test_a_try_without_a_run_leaves_older_reports_alone(world, monkeypatch):
+    from caduceus import ops
+
+    world.down = True
+    world.call("caduceus_capture", op="sync", source="oura")   # the user saw this failure
+    world.down = False
+    world.age(10)
+    monkeypatch.setattr(ops, "_sync_oura", lambda *_: (_ for _ in ()).throw(ops.ToolError("no sync")))
+    assert "A newer sync failed" in world.ask("sleep_score")[1]
+    vault = open_vault()
+    flags = [row[0] for row in vault.execute("SELECT json_extract(progress_json,'$.reported') FROM import_run WHERE status='failed'")]
+    vault.close()
+    assert flags == [1]
+
+
+def test_a_failed_status_without_a_run_waits_too(world, monkeypatch):
+    from caduceus import ops
+
+    world.age(10)
+    tries = []
+    monkeypatch.setattr(ops, "_sync_oura", lambda *_: tries.append(1) or {"status": "failed"})
+    for _ in range(3):
+        assert "A newer sync failed" in world.ask("sleep_score")[1]
+    assert len(tries) == 1
+
+
+def test_an_unreadable_workout_does_not_hide_missing_steps(world, monkeypatch):
+    world.age(10)
+    real = world.phone
+    world.ctx.tool_handlers["eva01_health"] = lambda args, **kw: (
+        json.dumps({"ok": True, "workouts": [{"date": "bad"}, {"id": "w", "date": str(YESTERDAY), "type": "walk", "duration_min": 30}]})
+        if args["kind"] == "workouts" else real(args, **kw))
+    notes = world.ask("steps")[1]
+    assert "could not read everything it sent" in notes and str(YESTERDAY) in notes and "hasn't sent" not in notes
