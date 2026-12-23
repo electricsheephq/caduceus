@@ -288,6 +288,13 @@ def test_apples_unfinished_last_day_is_named(samples, fake_ctx, today, metric, a
     assert "notes" not in series(fake_ctx, metric)  # another source answered that day
 
 
+def test_a_future_apple_day_is_not_called_an_unfinished_export(samples, fake_ctx, today):
+    add(samples, "steps", "apple", 5, day="2036-01-01")
+    rolled(samples)
+    assert series(fake_ctx, "steps")["notes"] == [
+        "1 day is dated after today, from 2036-01-01: the date in the source is probably wrong."]
+
+
 def test_an_average_does_not_name_apples_last_day(samples, fake_ctx, today):
     add(samples, "weight", "apple", 70, day=BEFORE)
     rolled(samples)

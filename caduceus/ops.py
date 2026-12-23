@@ -784,7 +784,7 @@ def answer_notes(vault, samples, points, start, end, today) -> list[str]:
               f"{unit or '(none)'}." for (metric, unit), count in left_out.items()]
     for metric, names in apple.items():
         last = max(names.values())
-        if trends.METRICS[metric][2] != "mean" and any(
+        if last <= tomorrow and trends.METRICS[metric][2] != "mean" and any(
                 row["day"] == last and any(names.get(name) == last for name in row["sources"]) for row in points[metric]):
             notes.append(f"Apple Health data for {metric} ends on {last}: the export may stop during that day.")
     kinds = {"sleep" if metric == "sleep_hours" else "metrics" for metric in points}
