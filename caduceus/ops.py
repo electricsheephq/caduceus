@@ -1204,7 +1204,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
         same = name == asked or (plain <= _A1C_WORDS if a1c else
                                  plain == set(words) and ("%" in bare) == ("%" in asked)
                                  and _lab_sides(bare) == _lab_sides(_LAB_SPECIMENS.sub(" ", asked))
-                                 and not (row["unit"] == "%" and "count" in asked.split()))
+                                 and not (re.search(r"\bcounts?\b", asked) and (row["unit"] == "%" or "fraction" in name)))
         rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})

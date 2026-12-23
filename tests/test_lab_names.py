@@ -158,6 +158,13 @@ def test_a_coded_urine_result_says_so(records, fake_ctx):
     assert "not from blood" in next(a for a in areas if a["key"] == "own_numbers")["items"][0]["specimen_note"]
 
 
+@pytest.mark.parametrize("asked", ["neutrophil count", "neutrophil count?", "Neutrophil-count", "neutrophil counts"])
+@pytest.mark.parametrize(("share", "value", "unit"), [("Neutrophils", 60, "%"), ("Neutrophils [Number Fraction] in Blood", 0.6, "1")])
+def test_a_count_is_never_answered_with_a_share(records, asked, share, value, unit):
+    records((None, share, value, unit), (None, "Neutrophils (Absolute)", 4.1, "10*3/uL"))
+    assert not records.ask(asked).get("points")
+
+
 def test_the_inverse_ratio_is_not_taken_for_the_one_asked(records):
     records((None, "LDL / HDL Ratio", 2.5, "ratio"), (None, "HDL/LDL ratio calculated", 0.4, "ratio"))
     assert not records.ask("HDL/LDL ratio").get("points")  # the reply names both to choose from
