@@ -43,6 +43,10 @@ from .common import Home, ROOT, Violation, close
 
 UTC, DAY = timezone.utc, timedelta(days=1)
 SCOPES = "daily heartrate workout spo2 heart_health stress tag session personal ring_configuration".split()
+SCOPE_OF = {"daily_stress": "stress", "daily_resilience": "stress", "daily_spo2": "spo2", "vO2_max": "heart_health",
+            "daily_cardiovascular_age": "heart_health", "workout": "workout", "session": "session", "tag": "tag",
+            "enhanced_tag": "tag", "heartrate": "heartrate", "ring_battery_level": "ring_configuration",
+            "ring_configuration": "ring_configuration", "personal_info": "personal"}
 CORE = ("sleep", "daily_sleep", "daily_readiness", "daily_activity", "daily_stress", "daily_resilience", "daily_spo2",
         "daily_cardiovascular_age", "vO2_max", "workout")
 EXTRA = ("session", "enhanced_tag", "tag", "sleep_time", "rest_mode_period")
@@ -185,6 +189,8 @@ class Service:
                     self._refuse(request, 401)
             else:
                 self._refuse(request, trouble[0])
+        if SCOPE_OF.get(name, "daily") not in self.scopes:
+            self._refuse(request, 403)
         if name == "personal_info":
             return self._reply({"id": self.person_id, "email": "invented@example.invalid", "age": 40})
         if name == "ring_configuration":
@@ -537,6 +543,7 @@ class Person:
         self.first = anchor - rng.randrange(5, length - 4) * DAY
         self.days = [self.first + index * DAY for index in range(length)]
         self.last = self.days[-1]
+        self.span = [self.first + index * DAY for index in range(-1, length + 2)]  # what a fault can reach by any calendar
         self.trips = {}
         if rng.random() < 0.15:
             away = ZoneInfo(rng.choice([name for name in ZONES if name != self.zones[0].key]))
@@ -581,6 +588,12 @@ class Person:
         """``date.today()`` on the computer that runs Caduceus, at that day's sync."""
         zone = {"UTC": UTC, "home": self.zones[0]}.get(self.machine, self.zone(day))
         return self.sync_at(day).astimezone(zone).date()
+
+    def start_of(self, collection):
+        """A permission approved later "reads its own back-fill window" (CHANGELOG, 0.6.0), counted from that approval."""
+        scope = SCOPE_OF.get(collection, "daily")
+        approved = next(day for day in self.sync_days if scope in self.scopes[day])
+        return self.machine_day(approved) - (self.backfill - 1) * DAY
 
     def touch(self, collection, day, name):
         self.touched[collection, day].add(name)
@@ -725,8 +738,8 @@ class Person:
         """A record a sync has already read, and a moment before a later sync when it changes. ``lag`` bounds, in days,
         how old the record is by then: 2 or less is inside the core sync's look-back."""
         rng, choices = self.rng, []
-        for before, after in zip(self.sync_days, self.sync_days[1:]):
-            moment = self.sync_at(before) + (self.sync_at(after) - self.sync_at(before)) / 2
+        for before in self.sync_days[:-1]:
+            moment = self.sync_at(before) + timedelta(hours=6)
             low = self.machine_day(before) - lag[1] * DAY
             high = self.machine_day(before) - lag[0] * DAY
             for ident, record in self.service.holds(collection, self.sync_at(before)).items():
@@ -904,7 +917,7 @@ def scope_approved_later(person):
     for day in person.sync_days[:person.rng.randrange(1, len(person.sync_days) - 1)]:
         person.scopes[day].remove(scope)
     for collection in collections:
-        for day in person.days:
+        for day in person.span:
             person.touch(collection, day, "scope-approved-later")
     return True
 
@@ -919,7 +932,7 @@ def rest_mode(person):
     person.service.put("rest_mode_period", record, person.at(begun, 1))
     if ended < person.last:
         person.service.put("rest_mode_period", {**record, "end_day": str(ended)}, person.at(ended, 23))
-        for day in person.days:
+        for day in person.span:
             person.touch("rest_mode_period", day, "rest-mode-end-unseen")
     return True
 
@@ -962,7 +975,7 @@ def sync_trouble(person):
         label = "unverified-first-pass"
     names = (*CORE, *EXTRA, *READINGS) if collection in CORE or collection == "personal_info" else (collection,)
     for name in names:
-        for label_day in person.days:
+        for label_day in person.span:
             person.touch(name, label_day, label)
     return True
 
@@ -974,7 +987,7 @@ def other_account(person):
         return False
     person.mode[person.last] = "other-account"
     for collection in CORE:
-        for day in person.days:
+        for day in person.span:
             person.touch(collection, day, "other-account")
     return True
 
@@ -1048,7 +1061,7 @@ class Run:
         self.state["service"] = service
         service.now, service.delivered, service.reverse = self.now, [], reverse
         service.trouble = {name: list(item) for name, item in person.trouble.get(day, {}).items()}
-        service.token = 1
+        service.token, service.scopes = 1, set(person.scopes[day])
         oura_auth.save_token({"access_token": "at-1", "refresh_token": "rt", "expires_at": 4_000_000_000,
                               "scope": " ".join(person.scopes[day])})
         if mode == "cancel":
@@ -1116,7 +1129,9 @@ class Run:
         for (collection, day), tags in self.person.touched.items():
             if collection in collections and day in days:
                 names |= tags
-        names.discard("fresh-revision")
+        names -= {"fresh-revision", "session-edited"}  # a sync that reads the day again has to get these right
+        if "not-read-again" in names:
+            names.discard("no-personal-scope")
         return sorted(names, key=lambda name: (_LAST.index(name) if name in _LAST else -1, name))
 
     def said(self, collections, rule):
@@ -1131,6 +1146,8 @@ class Run:
     def wrong(self, collections, days, detail, *, missing=False, label="answer"):
         names = self.cause(collections, set(days))
         rule = names[0] if names else "unexplained-" + label
+        if len(names) > 1:
+            detail += f" (also touched by {', '.join(names[1:])})"
         kind = "SYNC_ONLY" if self.said(collections, rule) else "SILENT_MISSING" if missing else "SILENT_WRONG"
         self.report(kind, rule, detail)
 
@@ -1182,9 +1199,9 @@ class Run:
 
     def strict(self, metric):
         """Expected days, and those the back-fill start leaves optional."""
-        found = values(self.truth, metric)
-        return {day: value for day, value in found.items() if day >= self.person.start}, \
-            {day: value for day, value in found.items() if day < self.person.start}
+        found, start = values(self.truth, metric), self.person.start_of(DOC_METRICS[metric][0])
+        return {day: value for day, value in found.items() if day >= start}, \
+            {day: value for day, value in found.items() if day < start}
 
     def metrics(self):
         reply = self.ask(op="metrics")
@@ -1255,7 +1272,7 @@ class Run:
         found = {**self.strict(metric)[0], **self.strict(metric)[1]}
         for name, low, high in (("before", pivot - 9 * DAY, pivot - DAY), ("after", pivot, pivot + 8 * DAY)):
             wanted = {day: value for day, value in found.items() if low <= day <= high}
-            if min(wanted, default=low) < self.person.start:
+            if low < self.person.start_of(DOC_METRICS[metric][0]):
                 continue
             side = reply.get(name, {})
             if side.get("n_days") != len(wanted) or (wanted and not close(side["mean"], mean(wanted.values()))):
@@ -1272,6 +1289,8 @@ class Run:
         for collection, field in fields.items():
             wanted = _daily(self.truth, collection)
             for day in (low + index * DAY for index in range((self.today - low).days + 1)):
+                if day < self.person.start_of(collection):
+                    continue
                 record, got = wanted.get(day), rows.get(day, {}).get(collection)
                 if (record is None) != (got is None) or record and (
                         got[field] != record[field] or got["contributors"] != record.get("contributors")):
@@ -1314,12 +1333,12 @@ class Run:
     def records(self, collection):
         got, offset = [], 0
         while offset is not None and len(got) < 500:
-            page = self.ask(op="oura", collection=collection, limit=50, offset=offset, **{"from": str(self.person.start)})
+            page = self.ask(op="oura", collection=collection, limit=50, offset=offset, **{"from": str(self.person.start_of(collection))})
             got += page.get("records", ())
             offset = page.get("next_offset")
         got = {record["id"]: record for record in got if not record.get("conflict_version")}
         wanted = {ident: record for ident, record in self.truth.documents[collection].items()
-                  if _start_day(record) >= self.person.start or collection == "rest_mode_period"}
+                  if _start_day(record) >= self.person.start_of(collection) or collection == "rest_mode_period"}
         for ident in sorted({*got, *wanted}):
             mine, theirs = got.get(ident), wanted.get(ident)
             keep = ("day", "score", "steps", "start_datetime", "end_datetime", "end_day", "total_sleep_duration", "type")
@@ -1334,13 +1353,13 @@ class Run:
     # ------------------------------------------------ signals
 
     def nights_wrong(self, detail, label, *, collections=("sleep",)):
-        self.wrong(set(collections), self.person.days + [self.person.last + DAY], detail, label=label)
+        self.wrong(set(collections), self.person.span, detail, label=label)
 
     def since_start(self, spare_nights=0):
         """Oura's records from the back-fill start on, which is all a signal can know."""
         kept = {}
         for name, records in self.truth.documents.items():
-            low = self.person.start - (spare_nights if name == "sleep" else 0) * DAY
+            low = self.person.start_of(name) - (spare_nights if name == "sleep" else 0) * DAY
             kept[name] = {ident: record for ident, record in records.items() if _start_day(record) >= low}
         return Content(kept, self.truth.readings)
 
