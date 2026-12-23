@@ -441,10 +441,10 @@ def _verify(client, access):
     return (ident if isinstance(ident, str) else None), record
 
 
-def other_account(recorded, token_provider):
-    """True when Oura names another account than the stored one. No answer is not a mismatch."""
+def check_account(recorded, token_provider):
+    """None to go on, "mismatch" for another account than the stored one, "unverified" when Oura gave no answer."""
     if recorded is None:
-        return False
+        return None
     client = ExtensionClient(samples_path().parent)
     client.deadline = time.monotonic() + 30  # the caller is waiting
     try:
@@ -452,10 +452,16 @@ def other_account(recorded, token_provider):
             access = client.credential()
         except _Deferred:
             access = token_provider()  # expired since the last sync: refresh it, as the core sync would
-        observed, _ = _verify(client, access)
-    except (_Deadline, oura_auth.OuraAuthError):
-        return False  # the core sync reports a lost connection
-    return account_state(recorded, observed) == "mismatch"
+        observed = client.page("personal_info", access, {}).get("id")
+    except HTTPError as exc:
+        # Without the personal permission nothing can be compared. The core sync reports a rejected token.
+        return "unverified" if exc.code == 429 or exc.code >= 500 else None
+    except (oura_auth.OuraReconnect, oura_auth.OuraCredentialsError):
+        return None  # the core sync reports a lost connection
+    except (_Deadline, oura_auth.OuraAuthError, *_TRANSPORT_ERRORS):
+        return "unverified"
+    state = account_state(recorded, observed if isinstance(observed, str) else None)
+    return None if state == "verified" else state
 
 
 def _asked(scopes):

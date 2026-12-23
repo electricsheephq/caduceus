@@ -413,3 +413,18 @@ def test_another_account_on_a_vault_from_060(ring, samples):
     assert ring.values("sleep_score") == {}
     ring.person = "person-a"
     assert ring.sync()["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("failure", [429, 503, "timeout"])
+def test_an_account_that_cannot_be_checked_is_not_synced(ring, failure):
+    ring.failing = {"personal_info": failure}
+    ring.records = {"daily_sleep": [score(MARCH, 80)]}
+    assert ring.sync()["status"] == "succeeded"  # nothing stored yet to compare with
+    ring.failing = {}
+    ring.sync()
+    ring.failing, ring.person = {"personal_info": failure}, "person-b"
+    ring.records = {"daily_sleep": [score(MARCH, 11)]}
+    reply = ring.sync(MARCH + DAY)
+    assert reply["status"] == "failed"
+    assert "could not be checked" in reply["error"] and "later" in reply["error"]
+    assert ring.values("sleep_score") == {str(MARCH): 80}

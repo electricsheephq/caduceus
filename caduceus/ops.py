@@ -1251,10 +1251,13 @@ def _sync_conduit(ctx, preference, session_id, overview=_OVERVIEW_UNSET):
     return results
 
 
-_OTHER_OURA_ACCOUNT = (
-    "This is a different Oura account from the one stored here. Nothing was changed. Run /caduceus oura connect and "
-    "approve the first account again. To switch accounts for good, /caduceus erase removes the stored Oura data, "
-    "together with everything else Caduceus stored on this machine.")
+_OURA_ACCOUNT_PROBLEMS = {
+    "mismatch": "This is a different Oura account from the one stored here. Nothing was changed. Run /caduceus oura "
+                "connect and approve the first account again. To switch accounts for good, /caduceus erase removes the "
+                "stored Oura data, together with everything else Caduceus stored on this machine.",
+    "unverified": "Oura did not answer, so the connected account could not be checked against the one stored here. "
+                  "Nothing was changed. Try again later.",
+}
 
 
 def _sync_oura(ctx, preference, _session_id):
@@ -1269,8 +1272,9 @@ def _sync_oura(ctx, preference, _session_id):
     with jobs.preparing():  # the check can save a refreshed token, so erase must not run meanwhile
         with _Store(include_vault=False) as store:
             recorded = oura_ext.stored_account(store.samples)
-        if oura_ext.other_account(recorded, lambda: oura_auth.access_token(ctx)):
-            return {"status": "failed", "error": _OTHER_OURA_ACCOUNT}
+        problem = oura_ext.check_account(recorded, lambda **kw: oura_auth.access_token(ctx, **kw))
+        if problem:
+            return {"status": "failed", "error": _OURA_ACCOUNT_PROBLEMS[problem]}
 
     def run(samples, vault):
         client = oura.OuraClient(lambda **kw: oura_auth.access_token(ctx, **kw))
