@@ -487,6 +487,37 @@ def test_second_topic_in_the_words_is_checked_on_read(load, find, fake_ctx):
     assert find(kinds=["procedure"])["withheld"] == 1
 
 
+@pytest.mark.parametrize(("resource", "topics"), [
+    (_procedure(name="Vasectomy", note=[{"text": "Bipolar disorder"}]), ("mental_health", "reproductive")),
+    (_procedure(name="Counselling", code=_coded("Counselling", "90791", "http://www.ama-assn.org/go/cpt"),
+                note=[{"text": "Pregnancy"}]), ("mental_health", "reproductive")),
+    (_allergy(name="Sertraline", note=[{"text": "Pregnancy"}]), ("mental_health", "reproductive"))])
+def test_hiding_any_topic_of_an_entry_hides_it(load, find, vault, tmp_path, fake_ctx, resource, topics):
+    load(resource)
+    kind = history.KINDS[resource["resourceType"]]
+    for topic in topics:
+        fake_ctx.config["hidden_categories"] = [topic]
+        assert find(kinds=[kind])["withheld"] == 1, topic
+        assert resource["code"]["text"] not in _page(vault, tmp_path, ops.policy_for(fake_ctx))
+    fake_ctx.config["hidden_categories"] = ["cancer_risk"]
+    assert len(find(kinds=[kind])["results"]) == 1
+
+
+@pytest.mark.parametrize("again", ["merged", "changed"])
+def test_topics_of_merged_and_replaced_records_are_kept(load, find, fake_ctx, vault, again):
+    load(_procedure("p1", reasonCode=[_coded("Pregnancy")]))
+    if again == "merged":  # another record of the same operation, for another reason
+        load(_procedure("p2", reasonCode=[_coded("Bipolar disorder")]))
+    else:  # the same record, corrected
+        load(_procedure("p1", reasonCode=[_coded("Bipolar disorder")], performedDateTime="2020"))
+    assert len(_entries(vault, "procedure")) == 1
+    for topic in ("mental_health", "reproductive"):
+        fake_ctx.config["hidden_categories"] = [topic]
+        assert find(kinds=["procedure"])["withheld"] == 1, topic
+    fake_ctx.config["hidden_categories"] = []
+    assert len(find(kinds=["procedure"])["results"]) == 1
+
+
 def test_hidden_capture_says_nothing_back(capture, fake_ctx, vault):
     ref = capture(op="procedure", name="vasectomy", confirm=True)["ref"]
     fake_ctx.config["privacy_level"] = "standard"

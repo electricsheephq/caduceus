@@ -279,6 +279,11 @@ _MEDICATION_DRUGS = (
 )
 
 
+def medication_topics(text: str) -> frozenset[Category]:
+    """Every sensitive topic the drug names in *text* point to."""
+    return frozenset(cat for pattern, cat in _MEDICATION_DRUGS if pattern.search(text or ""))
+
+
 def medication_category(text: str) -> Category:
     """The category of one of the user's medications, from its name and any text the record gives."""
     category = categorize(text=text, default=Category.MEDICATION)

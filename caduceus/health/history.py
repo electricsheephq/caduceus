@@ -9,8 +9,8 @@ import json
 import re
 
 from ..core import search, sources
-from ..core.policy import (Category, SENSITIVE, categorize, hidden_sensitive, medication_category, text_visible,
-                           visible)
+from ..core.policy import (Category, SENSITIVE, categorize, hidden_sensitive, medication_category, medication_topics,
+                           sensitive_categories, visible)
 from . import fhir
 
 KINDS = {"AllergyIntolerance": "allergy", "Procedure": "procedure"}
@@ -151,8 +151,35 @@ def _parse(kind, resource):
             "recorded": _day(resource.get("recordedDate")), "details": {k: v for k, v in details.items() if v}}
 
 
+def _concepts(resource):
+    return [fhir._report_concept(item) for part in (resource, *fhir._read_objects(resource.get("reaction")))
+            for field in ("code", "substance", "reasonCode", "bodySite", "complication", "manifestation")
+            for item in fhir._read_objects(part.get(field))]
+
+
+def _procedure_topics(text, concepts):
+    """The topics an operation's name or codes point to, in the order of the tables above."""
+    codings = [(c.get("system"), str(c.get("code") or "").upper()) for concept in concepts for c in concept["coding"]]
+    return [cat for pattern, cat in _SENSITIVE_PROCEDURES if pattern.search(text)] + [
+        cat for system, pattern, cat in _SENSITIVE_PROCEDURE_CODES for own, code in codings
+        if own == system and pattern.fullmatch(code)]
+
+
+def _topics(entry, resource, *, among=SENSITIVE):
+    """Every sensitive topic in the entry or its record, including fields never displayed. One category is stored, but
+    an operation can touch several topics, and hiding any of them hides it."""
+    text, concepts = f"{title(entry)}\n{body(entry)}", _concepts(resource)
+    found = {fhir._code_category(c.get("system"), str(c.get("code") or "").strip().upper())
+             for concept in concepts for c in concept["coding"]}
+    found.update((resource.get("_caduceus") or {}).get("topics", ()))  # from merged or replaced copies of the record
+    found.update(medication_topics(text) if entry["kind"] == "allergy" else _procedure_topics(text, concepts))
+    for words in (title(entry), body(entry), *search._strings(resource)):
+        found |= sensitive_categories(words, among=among)
+    return among & {Category(topic) for topic in found if topic is not None}
+
+
 def _category(entry, concepts=()):
-    """Sensitive when any code or word of the entry is; every word is checked again on each read."""
+    """Sensitive when any code or word of the entry is; every topic is checked again on each read."""
     category = fhir._category(list(concepts), Category.RECORDS)
     text = f"{title(entry)}\n{body(entry)}"
     if category not in SENSITIVE:
@@ -160,10 +187,7 @@ def _category(entry, concepts=()):
     if category not in SENSITIVE and entry["kind"] == "allergy":  # an allergy to a drug says it was once taken
         category = medication_category(text)
     if category not in SENSITIVE and entry["kind"] == "procedure":
-        codings = [(c.get("system"), str(c.get("code") or "").upper()) for concept in concepts for c in concept["coding"]]
-        category = next((cat for pattern, cat in _SENSITIVE_PROCEDURES if pattern.search(text)), None) or next(
-            (cat for system, pattern, cat in _SENSITIVE_PROCEDURE_CODES for own, code in codings
-             if own == system and pattern.fullmatch(code)), None)
+        category = next(iter(_procedure_topics(text, concepts)), None)
     return category if category in SENSITIVE else Category.RECORDS
 
 
@@ -223,13 +247,11 @@ def body(entry):
 
 
 def shown(policy, row):
-    """The entry's category, its base category (records) and every stored word, including fields never displayed."""
+    """The entry's category, its base category (records) and every topic it touches."""
     if not visible(policy, row["category"], kind=row["kind"]):
         return False
-    if not hidden_sensitive(policy):
-        return True
-    entry = entry_of(row)
-    return text_visible(policy, title(entry), body(entry), *search._document_strings(row["raw_json"] or "{}"))
+    hidden = hidden_sensitive(policy)
+    return not hidden or not _topics(entry_of(row), json.loads(row["raw_json"] or "{}"), among=hidden)
 
 
 def _index(vault, ref, entry, category):
@@ -302,16 +324,17 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
     # Everything displayed is in the key, so two providers' different reactions to one substance both stay.
     key = fhir._key([entry[k] for k in ("kind", "code_system", "code", "occurred", "recorded", "details")]
                     + [fhir._normalized_name(entry["name"])])
-    concepts = [fhir._report_concept(item) for part in (resource, *fhir._read_objects(resource.get("reaction")))
-                for field in ("code", "substance", "reasonCode", "bodySite", "complication", "manifestation")
-                for item in fhir._read_objects(part.get(field))]
-    category = _category(entry, concepts)
+    category = _category(entry, _concepts(resource))
     replaced = _withdraw(vault, kind, identity, entry, unique=unique, keep=key)
     if category not in SENSITIVE:  # an earlier copy filed as sensitive stays so
         category = Category(next((r["category"] for r in replaced if r["category"] in SENSITIVE), category))
+    topics = {topic for old in replaced for topic in _topics(entry_of(old), json.loads(old["raw_json"]))}
     row = vault.execute("SELECT * FROM health_history WHERE dedupe_key=?", (key,)).fetchone()
     if row is not None:
         document = json.loads(row["raw_json"])
+        # The row keeps the first record's text, so what the others touch is kept beside it.
+        if topics := topics | _topics(entry, resource) | _topics(entry_of(row), document):
+            document["_caduceus"]["topics"] = sorted(topics)
         ids = fhir._resource_ids(document) | ({identity} if identity else set())
         document["_caduceus"]["resource_ids"] = sorted(ids)
         if row["category"] in SENSITIVE:
@@ -321,7 +344,7 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
         _index(vault, row["id"], entry_of(row), category)
         return
     raw = fhir._raw(resource, fhir._date_value(entry["occurred"])[1], resource_ids=[identity] if identity else [],
-                    **({"full_url": full_url} if full_url else {}))
+                    **({"full_url": full_url} if full_url else {}), **({"topics": sorted(topics)} if topics else {}))
     _insert(vault, entry, category, source="fhir", key=key, source_id=source_id, raw=raw,
             ref=replaced[0]["id"] if replaced else None)  # a changed record keeps its ref
     count(f"{kind}_updated" if replaced else count_name(kind, entry["details"]))
