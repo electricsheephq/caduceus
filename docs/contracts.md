@@ -178,7 +178,8 @@ def replay(vault, *, cancel=None, progress=None) -> dict
   always has `condition`, `observation` and `report`; `allergy`, `procedure`, `no_known_allergies` and `no_known_procedures` appear when nonzero.
   Version 2 (#29) recovers the AllergyIntolerance and Procedure resources earlier versions ignored.
   Conditions match by dedupe key or identity plus normalized name and code/system; uncoded Observations use
-  only their key; reports match by key or identity within the same resource type. Columns, provenance and search
+  only their key; reports match by key or identity within the same resource type. A Condition or uncoded Observation left
+  out because its key is stored adds its `resource_ids` and `typed_ids` to that row. Columns, provenance and search
   documents come from scratch ingest; added raw JSON gains `_caduceus.recovered_by="clinical_replay"`.
 - Additions, their search documents and the sole replay settings write (`clinical_replay` with version, covered
   source ids and timestamp) commit in one transaction. Changes to the import-run fingerprint

@@ -399,3 +399,32 @@ def test_the_brief_counts_only_gaps_inside_the_data(chart):
     assert f"7 days with data from {ago(36)} to {ago(30)}; 0 gaps of a week or more" in chart.page()
     weigh(chart, *map(ago, range(10, 12)), name="later.zip")
     assert "1 gap of a week or more" in chart.page()
+
+
+# A replay keeps every record that states an entry
+
+@pytest.mark.parametrize("record", [
+    {"resourceType": "Condition", "code": {"text": "Asthma"}, "onsetDateTime": "2010"},
+    lab(5, None, name="Invented test")], ids=["condition", "uncoded-result"])
+def test_a_replay_keeps_every_record_that_states_a_diagnosis_or_result(chart, vault, record):
+    from caduceus.health import replay
+
+    table = {"Condition": "condition", "Observation": "observation"}[record["resourceType"]]
+    chart({**record, "id": "a"})
+    vault.execute(f"DELETE FROM {table}")  # as an earlier version that missed it left the vault
+    vault.execute("DELETE FROM search_doc")
+    vault.execute("DELETE FROM settings WHERE key='clinical_replay'")
+    vault.execute("UPDATE import_run SET started_at='2020-01-01T00:00:00Z',finished_at='2020-01-01T00:00:01Z'")
+    vault.commit()
+    chart({**record, "id": "b"})
+    assert replay.replay(vault)["status"] == "done"
+    left = lambda: [json.loads(r[0]) for r in vault.execute(f"SELECT raw_json FROM {table}")]
+    assert [d["_caduceus"]["resource_ids"] for d in left()] == [["a", "b"]]
+    chart({**record, "id": "b", "status": "entered-in-error", "verificationStatus": {"coding": [{"code": "entered-in-error"}]}})
+    assert [d["_caduceus"]["resource_ids"] for d in left()] == [["a"]]
+
+
+def test_two_reports_never_share_a_row_so_a_replay_loses_no_id(chart, vault):
+    report = {"resourceType": "DiagnosticReport", "status": "final", "code": {"text": "X-ray"}, "effectiveDateTime": "2020-01-02"}
+    chart({**report, "id": "a"}, {**report, "id": "b"})
+    assert vault.execute("SELECT count(*) FROM clinical_report").fetchone()[0] == 2
