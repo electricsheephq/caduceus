@@ -59,8 +59,10 @@ include visible comments and legacy tag text. Comparisons describe tagged versus
 cannot establish cause. Battery readings are available on request.
 
 Each sync reads the last 14 days again for scores, nights and workouts, so late or corrected records and
-permissions approved within that time are filled in. Older gaps stay. A workout or night deleted in Oura stops
-counting once a sync has read its day again. Sessions and tags deleted in Oura stay.
+permissions approved within that time are filled in. Older gaps stay. A night stops counting when Oura marks it as
+deleted; a night that only stops coming back stays. A workout stops counting when a later sync read its day and Oura
+no longer returned it, and answers say how many were left out. A deleted workout keeps counting if it was the only
+one returned. Sessions and tags deleted in Oura stay.
 
 Run `/caduceus oura connect` again to approve new permissions. The extension reconciles the last seven days, and
 heart rate from two days earlier when it resumes after a longer gap. It retries up to 16 held windows per

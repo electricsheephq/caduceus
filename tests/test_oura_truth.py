@@ -37,7 +37,7 @@ class Oura:
 
     def __init__(self, ctx, monkeypatch):
         self.ctx, self.today, self.minutes, self.person = ctx, MARCH, 0, "person-a"
-        self.records, self.failing, self.requests, self.rejected = {}, {}, [], "none"
+        self.records, self.failing, self.requests = {}, {}, []
         service = self
 
         class Day(date):
@@ -72,8 +72,6 @@ class Oura:
         self.requests.append((name, query))
         if name == "token":
             return io.BytesIO(json.dumps({"access_token": "new", "refresh_token": "refresh", "expires_in": 86400}).encode())
-        if request.get_header("Authorization") == self.rejected:
-            raise HTTPError(request.full_url, 401, "stand-in", {}, None)
         if self.failing.get(name) == "timeout":
             raise TimeoutError
         if name in self.failing:
