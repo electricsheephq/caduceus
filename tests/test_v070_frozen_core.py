@@ -32,7 +32,8 @@ F = {
         'write_txn': '3276f5837b748bb49ec1289600e159b81976933e1f925bcc11e1952a10d2e14d',
     },
     'caduceus/health/trends.py': {
-        'CALC_VERSION': 'b7eb3bc0be963d6e560cd258610fc254cd8884826097753b0ac13543b77d320e',
+        # trend/4: stored rollups are rebuilt once with the units and last-day rule below.
+        'CALC_VERSION': '95240736a9155b2197e534ad3c2ba5bab7ef03d05a8fc141f958a2714dcbb1b1',
         'ROLLUP_MARK': '31c10126171172d208ba320c5d3a65de65c4fd940843b92e9ca55352f2130b63',
         'METRICS': '57819d56f8f80eb12eb0510f6f88930a828b2690f172563fcbda03764391fc0f',
         'DEFAULT_PREFERENCE': '3c9f39ec9a80bfac9d885079abb8857f94b442f27d8c989f02fc40120dec20cb',
@@ -46,7 +47,8 @@ F = {
         '_version_mismatch': '507a81f349151d428516a3b412fb0b39460f65084b50e71484433666a9927e06',
         'rollups_stale': '7d29ff9dd569700f50c91db01bb3b4132e293a579e034e6ee2a49d5817ef1369',
         'sleep_morning': '2eca00423a2c55998568b3e4d1e9853c2edeee9b4bca6dbaafa26293ec9545c1',
-        '_rollup_rows': 'c23e49aabd4718d125fb115e57528e73992b6eee6a25bfae24cc1466e352ed1c',
+        # trend/4: reads Cal and st, body fat in percent, largest total on Apple's last day.
+        '_rollup_rows': '5ad02898c43c5abc658c70f08ab49c5f262a7399b4058dfd33d7290185c3fce8',
         '_replace_rollups': 'a7974bd9900408899dc400e7225fc6503353c846132af9990d3dcf3f8628ba57',
         'recompute_rollups': '53f7ec41fcfbdc1e79ed9bb1ba46f76e6161bf3aecf12af0fe5a8366963854d1',
         'rebuild_rollups': 'fc14f35e23a078c64724b5d03fb689f1e4783b4d22e58aa3e8e8c843c191f079',

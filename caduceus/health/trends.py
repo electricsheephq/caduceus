@@ -11,8 +11,8 @@ from statistics import mean, median
 
 from ..core.db import write_txn
 
-# 3 chooses a provider per metric and day before merging sources.
-CALC_VERSION = "trend/3"
+# 4 reads Cal and st, answers body fat in percent, and lets the largest total win on Apple's unfinished last day.
+CALC_VERSION = "trend/4"
 ROLLUP_MARK = int(CALC_VERSION.rsplit("/", 1)[1])  # stored as samples.db's user_version by every rollup write
 # Friendly name: HealthKit suffix or Oura type, canonical unit, aggregation policy.
 METRICS = {
@@ -115,10 +115,29 @@ def sleep_morning(moment: datetime) -> date:
     return moment.date() + timedelta(days=1 if moment.hour >= 12 else 0)
 
 
+# SQL that brings a stored reading to its metric's unit; any other unit gives NULL.
+_MASS = ("WHEN unit IN ('kg','g','lb','lbs','st') THEN value * CASE unit WHEN 'g' THEN 0.001 WHEN 'lb' THEN 0.45359237 "
+         "WHEN 'lbs' THEN 0.45359237 WHEN 'st' THEN 6.35029318 ELSE 1 END")
+_CONVERSIONS = {
+    "weight": _MASS, "lean_mass": _MASS,
+    "blood_glucose": "WHEN unit='mg/dL' THEN value WHEN unit='mmol/L' OR unit GLOB 'mmol<*>/L' THEN value*18.016",
+    "active_energy": "WHEN unit IN ('kcal','Cal','kJ') THEN value * CASE unit WHEN 'kJ' THEN 1.0/4.184 ELSE 1 END",
+    "waist": "WHEN unit IN ('cm','in','m','mm') THEN value * CASE unit WHEN 'in' THEN 2.54 WHEN 'm' THEN 100 WHEN 'mm' THEN 0.1 ELSE 1 END",
+    "protein": "WHEN unit IN ('g','mg') THEN value * CASE unit WHEN 'mg' THEN 0.001 ELSE 1 END",
+    "body_fat": "WHEN unit='%' THEN value*100",  # every importer stores a fraction
+}
+
+
+def _converted(metric) -> str:
+    return "CASE " + _CONVERSIONS.get(metric, f"WHEN unit='{METRICS[metric][1]}' THEN value") + " END"
+
+
 def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     """Every daily rollup computed from the stored samples, and the sleep warnings. Reads only.
 
     One SQL scan; choose one daily source for sums, all sources for means.
+    An Apple export stops part-way through its last day, so on that day a sum or a night takes the largest total of
+    any provider instead of the highest-ranked provider's.
 
     Unknown units stay in raw samples but do not enter a mixed-unit rollup.
     Sleep unions asleep intervals per night/source, then selects one source.
@@ -127,15 +146,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     preference_json = _preference_json(order)
     version = _version(order)
     cases = " ".join(f"WHEN '{type_id(metric)}' THEN '{metric}'" for metric in METRICS if metric != "sleep_hours")
-    conversions = {
-        "weight": "WHEN unit IN ('kg','g','lb','lbs') THEN value * CASE unit WHEN 'g' THEN 0.001 WHEN 'lb' THEN 0.45359237 WHEN 'lbs' THEN 0.45359237 ELSE 1 END",
-        "blood_glucose": "WHEN unit='mg/dL' THEN value WHEN unit='mmol/L' OR unit GLOB 'mmol<*>/L' THEN value*18.016",
-        "active_energy": "WHEN unit IN ('kcal','kJ') THEN value * CASE unit WHEN 'kJ' THEN 1.0/4.184 ELSE 1 END",
-        "lean_mass": "WHEN unit IN ('kg','g','lb','lbs') THEN value * CASE unit WHEN 'g' THEN 0.001 WHEN 'lb' THEN 0.45359237 WHEN 'lbs' THEN 0.45359237 ELSE 1 END",
-        "waist": "WHEN unit IN ('cm','in','m','mm') THEN value * CASE unit WHEN 'in' THEN 2.54 WHEN 'm' THEN 100 WHEN 'mm' THEN 0.1 ELSE 1 END",
-        "protein": "WHEN unit IN ('g','mg') THEN value * CASE unit WHEN 'mg' THEN 0.001 ELSE 1 END",
-    }
-    normal = " ".join("WHEN '" + m + "' THEN CASE " + conversions.get(m, "WHEN unit='" + spec[1] + "' THEN value") + " END" for m, spec in METRICS.items())
+    normal = " ".join(f"WHEN '{metric}' THEN {_converted(metric)}" for metric in METRICS)
     summed = ",".join("'" + m + "'" for m, spec in METRICS.items() if spec[2] == "max_source_sum")
     rows = [tuple(row) for row in samples.execute(
         "WITH prefs AS (SELECT metric.key AS metric, provider.value AS provider, provider.key AS priority "
@@ -150,10 +161,11 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         "json_array_length(json_extract(?, '$.' || s.metric))) "
         "AS priority FROM source_totals AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
         "LEFT JOIN prefs AS a ON a.metric=s.metric AND a.provider='apple'), "
-        "preferred AS (SELECT *, MIN(priority) OVER (PARTITION BY metric,day) AS best FROM priorities), "
-        "per_source AS (SELECT metric,day,source_name,SUM(total) AS total,SUM(n) AS n FROM preferred "
-        "WHERE priority=best GROUP BY metric,day,source_name,device_source), "
-        "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY metric,day ORDER BY total DESC,source_name) AS rank FROM per_source), "
+        "preferred AS (SELECT *, CASE WHEN metric IN (" + summed + ") AND day=MAX(CASE WHEN provider='apple' THEN day END) "
+        "OVER (PARTITION BY metric) THEN priority ELSE MIN(priority) OVER (PARTITION BY metric,day) END AS best FROM priorities), "
+        "per_source AS (SELECT metric,day,priority,source_name,SUM(total) AS total,SUM(n) AS n FROM preferred "
+        "WHERE priority=best GROUP BY metric,day,priority,source_name,device_source), "
+        "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY metric,day ORDER BY total DESC,priority,source_name) AS rank FROM per_source), "
         "rollups AS (SELECT metric,day,SUM(total)/SUM(n) AS value,SUM(n) AS n,json_group_array(source_name) AS names FROM per_source "
         "WHERE metric NOT IN (" + summed + ") GROUP BY metric,day "
         "UNION ALL SELECT metric,day,total,n,json_array(source_name) FROM ranked WHERE metric IN (" + summed + ") AND rank=1) "
@@ -189,9 +201,10 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
             stop = min(end, noon)
             add_interval(morning.isoformat(), source, provider, start, stop)
             start = stop
+    last_apple = max((night for night, _, rank, _ in grouped if rank == fallback), default=None)
     nights = {}
     for (night, source, rank, _), intervals in sorted(grouped.items()):
-        if rank != best_ranks[night]:
+        if rank != best_ranks[night] and night != last_apple:
             continue
         left = right = None
         seconds, n = 0, 0
