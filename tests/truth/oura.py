@@ -1066,7 +1066,7 @@ class Run:
         self.person, self.home, self.state = person, home, state
         self.known, self.found, self.reply = Delivered(), {}, {}
         self.shown, self.ever = [], Delivered()  # what Oura showed at each sync; every record it ever sent, nothing removed
-        self.first, self.fitting = Delivered(), Delivered()  # the first version of each record; the replies without oversized records
+        self.first, self.fitting = Delivered(), Delivered()  # the first version of each record; the replies without oversized records and tomorrow's
 
     def sync(self, day, *, reverse=False):
         from caduceus.core import jobs
@@ -1108,8 +1108,8 @@ class Run:
             person.service.now = self.now
             return
         self.known.take(service.delivered)
-        self.fitting.take([(name, first, last, [r for r in records if name in READINGS or len(json.dumps(r)) < 250_000])
-                           for name, first, last, records in service.delivered])
+        self.fitting.take([(name, first, last, [r for r in records if name in READINGS or len(json.dumps(r)) < 250_000 and not (
+            name in CORE and _start_day(r) > self.today)]) for name, first, last, records in service.delivered])
         self.shown += [self.known.content(), self.fitting.content()]
         for name, first, _last, _records in service.delivered:
             if name in CORE:
