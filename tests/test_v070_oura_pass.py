@@ -54,6 +54,7 @@ def provider(monkeypatch):
     monkeypatch.setattr(oura_auth, "load_token", lambda **_: {
         "access_token": "fixture", "expires_at": 4_000_000_000, "scope": "daily heartrate"
     })
+    monkeypatch.setitem(ext.oura.OuraClient.__init__.__kwdefaults__, "sleep", lambda _seconds: None)  # retries wait between attempts
     return service
 
 

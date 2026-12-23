@@ -288,6 +288,10 @@ def points(db, metric, start=None, end=None):
     return [{"day": day, "value": value, "n": 1, "sources": ["Oura"]} for day, value in totals.items()]
 
 
+def collection_of(metric):
+    return _COLLECTION.get(metric) or _FIELDS[metric][0]
+
+
 def metadata(metric, points, start=None, end=None):
     return {"metric": metric, "unit": NEW_METRICS[metric][1], "source_policy": "Oura",
             "coverage": trends.coverage([point["day"] for point in points], start, end), "calc_version": "oura-ext/1"}

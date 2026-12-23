@@ -10,7 +10,7 @@ import pytest
 
 from caduceus import ops
 from caduceus.core import jobs, sources
-from caduceus.health import oura, oura_auth, signals
+from caduceus.health import oura, oura_auth, oura_ext, signals
 
 DAY = timedelta(days=1)
 MARCH = date(2026, 3, 8)
@@ -56,6 +56,8 @@ class Oura:
             monkeypatch.setattr(module, "date", Day)
         monkeypatch.setattr(oura, "open_request", self.reply)
         monkeypatch.setattr(oura_auth, "open_request", self.reply)
+        self.waits = []
+        monkeypatch.setitem(oura.OuraClient.__init__.__kwdefaults__, "sleep", self.waits.append)
         ctx.config["oura_backfill_days"] = 7
         self.connect()
 
@@ -70,7 +72,9 @@ class Oura:
         if name == "token":
             return io.BytesIO(json.dumps({"access_token": "new", "refresh_token": "refresh", "expires_in": 86400}).encode())
         if name in self.failing:
-            raise HTTPError(request.full_url, self.failing[name], "stand-in", {}, None)
+            status = self.failing[name] if isinstance(self.failing[name], int) else self.failing[name].pop(0)
+            if status != 200:
+                raise HTTPError(request.full_url, status, "stand-in", {"Retry-After": "3"}, None)
         if name == "personal_info":
             return io.BytesIO(json.dumps({"id": self.person}).encode())
         low, high = (query.get("start_date") or query.get("start_datetime") or "",
@@ -247,3 +251,36 @@ def test_records_dated_tomorrow_are_counted_and_named(ring):
     assert not [text for text in ring.sync()["warnings"] if "dated after today" in text]
     assert ring.values("sleep_score") == {str(MARCH + DAY): 80}
     assert ring.ask("checkin")["reason"] == "no fresh night"
+
+
+def test_a_busy_oura_is_asked_again(ring):
+    ring.records = {"session": [workout("s", MARCH, 20)],
+                    "heartrate": [{"timestamp": f"{MARCH}T08:00:00+00:00", "bpm": 60}]}
+    ring.failing = {"session": [429, 503, 200], "heartrate": [429, 200, 200]}
+    ring.sync()
+    assert ring.waits == [3, 3, 6]  # heart rate comes first; Oura's own wait for 429, the core client's for 5xx
+    assert ring.values("session_minutes") == {str(MARCH): 20}
+    assert ring.values("heart_rate_oura") == {str(MARCH): 60}
+    assert "notes" not in ring.ask("series", metric="session_minutes")
+
+
+def test_an_answer_names_a_failed_read(ring):
+    ring.failing = {"session": 503, "tag": 403}
+    ring.sync()
+    assert ring.waits == [2, 6]  # a refusal is not repeated
+    for answer in (ring.ask("series", metric="session_minutes"), ring.ask("oura", collection="session")):
+        assert answer["notes"] == ["The last Oura sync could not read session, so data may be missing."]
+    assert "tag" in ring.ask("tags")["notes"][0]
+    assert "notes" not in ring.ask("series", metric="heart_rate_oura")
+    assert "notes" not in ring.ask("series", metric="workout_minutes")
+    ring.failing = {}
+    ring.sync()
+    assert "notes" not in ring.ask("oura", collection="session")
+
+
+def test_a_retry_never_waits_past_the_time_limit(ring, monkeypatch):
+    monkeypatch.setattr(oura_ext, "RUN_SECONDS", 2.5)
+    ring.failing = {"session": 429}
+    ring.sync()
+    assert ring.waits == []
+    assert ring.ask("oura", collection="session")["notes"]

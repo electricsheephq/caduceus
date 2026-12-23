@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
 from threading import current_thread
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -116,6 +117,19 @@ class ExtensionClient(oura.OuraClient):
         return saved["access_token"]
 
     def page(self, collection, access, query):
+        """Read one page. Retry a busy or failing Oura twice, as the core client does, within the time limit."""
+        for attempt in range(3):
+            try:
+                return self._page_once(collection, access, query)
+            except HTTPError as exc:
+                with exc:
+                    delay = (oura._retry_after((exc.headers or {}).get("Retry-After")) if exc.code == 429
+                             else (2, 6, 0)[attempt])
+                if attempt == 2 or not (exc.code == 429 or 500 <= exc.code < 600) or delay >= self.check_time():
+                    raise
+            self.sleep(delay)
+
+    def _page_once(self, collection, access, query):
         url = oura.BASE_URL + collection + ("?" + urlencode(query) if query else "")
         request = Request(url, headers={"Authorization": "Bearer " + access, "Accept": "application/json",
                                         "User-Agent": oura.USER_AGENT})
@@ -176,6 +190,13 @@ def _next_seq(db):
     value = int(_state(db, "seq") or 0) + 1
     _set(db, "seq", value)
     return value
+
+
+def failed_notes(db, *collections):
+    """One sentence, under ``notes``, when the last pass could not read these collections."""
+    states = json.loads(_state(db, "last_pass") or "{}").get("collections", {})
+    failed = [name for name in collections if states.get(name) == "failed"]
+    return {"notes": [f"The last Oura sync could not read {' and '.join(failed)}, so data may be missing."]} if failed else {}
 
 
 def _held(db, collection):
@@ -425,6 +446,7 @@ def other_account(recorded, token_provider):
     if recorded is None:
         return False
     client = ExtensionClient(samples_path().parent)
+    client.deadline = time.monotonic() + 30  # the caller is waiting
     try:
         try:
             access = client.credential()

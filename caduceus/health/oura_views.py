@@ -133,7 +133,7 @@ def tags(db, start, end, *, policy, tag=None, metric=None, show_comments=False):
         if not tag or tag.casefold() in names:
             events.append(event)
             days.update(_days(max(first, start), min(last, end)))
-    result = {"from": str(start), "to": str(end), "tags": events, **visible.result()}
+    result = {"from": str(start), "to": str(end), "tags": events, **visible.result(), **ext.failed_notes(db, *_TAGS)}
     if metric:
         legacy_ready = ext.read_rows(db, "SELECT 1 FROM sqlite_master WHERE name='daily_rollup'")
         points = (trends._points(db, metric, start, end)
@@ -253,7 +253,7 @@ def records(db, collection, *, policy, start=None, end=None, show_comments=False
     if collection not in COLLECTIONS:
         raise ValueError("Give an Oura collection name from op=oura.")
     visible = _VisibleText(policy)
-    page = {"collection": collection, "records": [], "next_offset": None}
+    page = {"collection": collection, "records": [], "next_offset": None, **ext.failed_notes(db, collection)}
     if collection in _INTERVAL_METRICS:
         page["intervals_note"] = f"Raw intervals omitted. Related op=series metrics: {_INTERVAL_METRICS[collection]}."
     for index, doc in enumerate(_record_rows(db, collection, start, end)):

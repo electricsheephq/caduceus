@@ -859,6 +859,7 @@ def trend_tool(ctx, args: dict) -> dict:
             result["guidance"] = GUIDANCE
         if extended:
             first, last = oura_metrics.data_range(extension, metric)
+            result.update(oura_ext.failed_notes(extension, oura_metrics.collection_of(metric)))
         else:
             first, last = store.samples.execute(
                 "SELECT min(day), max(day) FROM daily_rollup WHERE metric=?", (metric,)).fetchone()
