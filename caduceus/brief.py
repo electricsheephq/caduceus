@@ -380,8 +380,16 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     if not allowed(policy, Category.RECORDS):
         return "", 1
     trends_mod = _module("health.trends")
-    blocks, withheld = [], 0
+    blocks, withheld, uncoded = [], 0, {}
     labs = LABS
+    if lab_codes:  # a hospital's own code, or none, can't be matched to a specialty: such tests are named, not left out unsaid
+        def hidden(row, _document):
+            return not fhir.observation_visible(policy, row)
+
+        for row, document in fhir.current_results(vault.execute("SELECT * FROM observation ORDER BY name,id"), hidden):
+            if (row["name"] and (not row["code"] or row["code_system"] not in (None, "", fhir.LOINC)) and not hidden(row, document)
+                    and "laboratory" in (fhir.observation_categories(document) or ("laboratory",))):
+                uncoded.setdefault(row["name"].casefold(), row["name"])
     if lab_codes is not None:
         # Read only the requested codes, without the discovery list's 300-series cap. U3b's query and
         # series helpers retain code-system boundaries, conversions, privacy and recorded ranges.
@@ -418,6 +426,8 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             same = "HbA1c" if lab in fhir.ALIASES["hba1c"] else label
             series["other_tests"] = [t for t in _lab_matches(vault, same, policy)[0] if t["query"] not in selected
                                      and (t["rank"] == 0 or same == "HbA1c")]
+        for test in series.get("other_tests") or []:
+            uncoded.pop(test["name"].casefold(), None)  # named beside its own test
         others = "; ".join(test["name"] + (f" ({test['query']})" if test["name"] == label else "")
                            for test in series.get("other_tests") or [])
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
@@ -450,6 +460,10 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
                       f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{others}</div>")
+    if uncoded:
+        names = [*uncoded.values()][:12] + ([f"and {len(uncoded) - 12} more"] if len(uncoded) > 12 else [])
+        blocks.append("<p class='note'>On file without a standard code, so this brief can't tell whether they belong here: "
+                      f"{_e('; '.join(names))}. Your agent can show each one by name.</p>")
     if not blocks:
         return "", withheld
     return "<h2>Lab results from your records</h2>" + "".join(blocks), withheld

@@ -511,6 +511,36 @@ def test_only_an_uncoded_hba1c_answers_under_its_own_name(chart):
     assert (reply["name"], reply["asked"], reply["points"][0]["value"]) == ("Hemoglobin A1c", "HbA1c", 6.9)
 
 
+@pytest.mark.parametrize("system", [None, "urn:oid:1.2.840.999.1"])
+def test_a_specialty_brief_names_the_tests_it_cannot_place(chart, system):
+    """An HbA1c filed under the hospital's own code, or none, was missing from the endocrinology brief without a word."""
+    local = lab(9.5, "LAB454", "2025-01-02", "%", "Hemoglobin A1c")
+    local["code"] = {"text": "Hemoglobin A1c", **({"coding": [{"system": system, "code": "LAB454"}]} if system else {})}
+    chart(local, lab(99, rid="o2"))
+    page = chart.page(specialty="endocrinology")
+    assert "99 mg/dL" in page and "belong here: Hemoglobin A1c. Your agent" in page and "9.5" not in page
+    assert "belong here" not in chart.page()  # the general brief shows it
+    assert "Glucose" not in page.partition("belong here")[2]
+
+
+def test_a_specialty_brief_does_not_name_a_vital_sign_or_a_replaced_result(chart):
+    pulse = lab(61, None, "2025-01-02", "/min", "Pulse", "v", category=[{"coding": [{"code": "vital-signs"}]}])
+    old = lab(9.5, None, "2025-01-02", "%", "Hemoglobin A1c", meta={"lastUpdated": "2025-01-03T00:00:00Z"})
+    new = lab(9.5, A1C, "2025-01-02", "%", "Hemoglobin A1c", meta={"lastUpdated": "2025-01-04T00:00:00Z"})
+    chart(pulse, old, base="https://a.example/fhir")
+    chart(new, base="https://a.example/fhir")
+    page = chart.page(specialty="endocrinology")
+    assert "9.5 %" in page and "belong here" not in page
+
+
+def test_a_specialty_brief_names_twelve_tests_it_cannot_place_and_no_hidden_one(chart):
+    chart(*[lab(i, None, "2025-01-02", name=f"Test {i:02}", rid=f"o{i}") for i in range(14)],
+          lab(5, None, "2025-01-02", name="Pregnancy test", rid="p"))
+    chart.ctx.config["hidden_categories"] = ["reproductive"]
+    page = chart.page(specialty="endocrinology")
+    assert "Test 00; Test 01;" in page and "Test 11; and 2 more. Your" in page and "regnancy" not in page
+
+
 def test_creatinine_under_two_codes_is_named_never_merged(chart):
     chart(lab(0.9, CREATININE, "2024-01-02", name="Creatinine"), lab(1.4, "38483-4", "2025-01-02", name="Creatinine", rid="o2"))
     assert {m["query"] for m in chart.ask("creatinine")["matches"]} == {CREATININE, "38483-4"}
