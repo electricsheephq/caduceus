@@ -506,9 +506,9 @@ def _explanations(deliveries, truth, first, second):
             whole = _days([r for r in old.rows if (r.metric, r.day) not in named])
             out.append(("hae-emptied-day-keeps-old-value", "SILENT_WRONG", "plausible",
                         {k: v[0] for k, v in whole.items() if k not in first and _covers(new, *k)}))
-        out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible", {
-            ("sleep_hours", str(date.fromisoformat(r.day) + DAY)): "any" for d in hae for r in d.rows
-            if r.stage == "summary" and r.end.hour >= 12}))
+        evening = [d._replace(rows=[r for r in d.rows if r.stage == "summary" and r.end.hour >= 12]) for d in hae]
+        out.append(("hae-evening-sleep-on-two-days", "SILENT_WRONG", "plausible",  # its stages belong to the next day by the noon rule
+                    {k: v[0] for d in evening for k, v in _days(_stages(d)).items()}))
         for one, two in zip(hae, hae[1:]):  # an entry that was running at the first export makes the next file start earlier
             begin = min((r.start for r in two.rows if not r.stage), default=None)
             if begin and any(r.start == begin and not r.stage and r.end > one.at > r.start for r in two.rows):
@@ -605,7 +605,7 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
                     rule.endswith("-dropped") and rule.startswith("apple-" + metric) for rule, *_ in explanations):
                 continue   # Apple's unit was dropped and the other source answered with its own correct reading
             if speaks_of(answer, day) and (got is None or any(  # a note excuses a number only if some file gives it
-                    v is not None and v != "any" and close(got, v, rel=rel) for v in (
+                    v is not None and close(got, v, rel=rel) for v in (
                         *(p[metric, day][0] for p in (first, second) if (metric, day) in p),
                         *(days.get((metric, day)) for *_, days in explanations)))):
                 continue
@@ -614,7 +614,7 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
             for rule, kind, realism, days in explanations:
                 if (metric, day) in days:
                     guess = days[metric, day]
-                    if guess == "any" or (guess is None and got is None) or close(guess, got, rel=rel):
+                    if (guess is None and got is None) or close(guess, got, rel=rel):
                         if rule.endswith("-dropped") and left_out:
                             break
                         check.add(kind, rule, detail, realism)
@@ -988,8 +988,8 @@ def _deliver(home, checker, rng, order, faults, tz, today):
 
 def _stages(delivery):
     """The same nights again as stages of the same source, a little shorter: the summary must win, once."""
-    return [r._replace(stage="Core", start=r.end - timedelta(hours=r.value * 0.8)) for r in delivery.rows
-            if r.stage == "summary"]
+    return [r._replace(stage="Core", start=(r.end - timedelta(hours=r.value * 0.8)).replace(microsecond=0))
+            for r in delivery.rows if r.stage == "summary"]
 
 
 def _hourly(delivery):
