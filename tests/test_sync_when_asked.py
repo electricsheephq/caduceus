@@ -84,6 +84,14 @@ class World:
         vault.close()
         fresh._no_record.clear()
 
+    def forget_the_time(self):
+        """As synced by 0.11.0."""
+        self.settle()
+        vault = open_vault()
+        vault.execute("UPDATE import_run SET counts_json=json_remove(counts_json,'$.phone_last_sent')")
+        vault.commit()
+        vault.close()
+
     def statuses(self, parser):
         vault = open_vault()
         try:
@@ -550,7 +558,7 @@ def test_the_time_comes_with_every_other_note(world, monkeypatch):
     world.sent["d"], said = ago(30)
     world.age(10)
     notes = world.ask("steps")[1]
-    assert "hasn't sent any readings after" in notes and f"The phone's last health data came at {said}." in notes
+    assert "hasn't sent any readings after" in notes and f"The last health data from the phone came at {said}." in notes
     world.age(10)
     assert f"the phone had last sent health data at {said}" in world.ask("steps", session="cron-7")[1]
     world.age(10)
@@ -563,7 +571,7 @@ def test_one_quiet_phone_of_two_is_named_until_it_is_removed(world):
     world.steps[str(TODAY)] = 1200
     world.phones, world.sent = ["d", "e"], {"d": ago(50)[0], "e": ago(1)[0]}
     world.age(10)
-    assert ago(50)[1] in world.ask("steps")[1]
+    assert f"but one of the phones had last sent health data at {ago(50)[1]}" in world.ask("steps")[1]
     world.phones = ["e"]
     world.age(10)
     assert "last sent" not in world.ask("steps")[1]
@@ -578,13 +586,14 @@ def test_a_time_ahead_of_the_clock_is_not_used(world):
 
 def test_a_sync_from_before_the_update_is_read_again_soon(world):
     world.steps[str(TODAY)] = 1200
-    assert world.ask("steps")  # synced without a time, as 0.11.0 did
+    world.forget_the_time()
     world.sent["d"], said = ago(6)
     world.age(1)
     assert said in world.ask("steps")[1]
 
 
-@pytest.mark.parametrize("args", [{"op": "tags", "metric": "steps", "tag": "sauna"}, {"op": "recovery"}, {"op": "check"}])
+@pytest.mark.parametrize("args", [{"op": "tags", "metric": "steps", "tag": "sauna"}, {"op": "recovery"}, {"op": "check"},
+                                  {"op": "session_plan", "tool": "caduceus_capture"}])
 def test_every_answer_that_uses_the_phone_has_its_time(world, args):
     world.steps[str(TODAY)] = 1200
     world.sent["d"], said = ago(6)
@@ -614,3 +623,27 @@ def test_the_time_is_only_said_where_the_phone_answers(world):
     world.sent["d"], _ = ago(30)
     world.age(10)
     assert "last sent" not in world.ask("sleep_score")[1]
+
+
+def test_an_app_that_never_gives_a_time_is_not_asked_early(world):
+    world.steps[str(TODAY)] = 1200
+    world.nights.append(night(TODAY, 8))
+    world.call("caduceus_capture", op="sync", source="eva01")
+    world.forget_the_time()
+    world.age(1)
+    before = world.phone_asked
+    world.ask("steps")
+    assert world.phone_asked > before  # synced before the time was stored: once
+    world.age(1)
+    before = world.phone_asked
+    world.ask("steps")
+    assert world.phone_asked == before
+
+
+def test_a_failed_source_that_is_left_out_promises_no_new_try(world):
+    world.age(1)
+    world.cut = True
+    world.call("caduceus_capture", op="sync", source="eva01")
+    world.ctx.config["sync_sources"] = ["oura"]
+    notes = world.ask("steps")[1]
+    assert "A newer sync failed." in notes and "tries again" not in notes

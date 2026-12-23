@@ -537,8 +537,7 @@ def sync(spec: PhoneAppSpec, call, samples, vault, *, backfill_days, today, pref
               "entries_by_kind": {kind: {"parsed": 0, "skipped": 0} for kind in spec.kinds.values()}}
     if not spec.legacy:
         counts["workouts_deleted"] = 0
-    if sent := _last_sent(device):
-        counts["phone_last_sent"] = sent
+    counts["phone_last_sent"] = _last_sent(device)
     warnings = []
     try:
         with _run_lock(samples, vault, run.id, cancel, waiting_for="another health import or sync"):

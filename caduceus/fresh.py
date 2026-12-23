@@ -29,7 +29,7 @@ _SOURCES = {"oura": ("oura_sync", "Oura"), "conduit": ("conduit_sync", "Conduit"
             "eva01": ("eva01_sync", "EVA01 Connect"), "hae": ("hae_sync", "Health Auto Export")}
 _OURA_OPS = ("scores", "tags", "oura", "sleep_timing", "recovery", "strain", "breathing_review", "checkin")
 _OURA_SHARED = ("steps", "active_energy", "sleep_hours")   # the only metrics Oura and the phone sources both answer
-_NIGHT_OPS = ("scores", "sleep_timing", "recovery", "breathing_review", "checkin", "check", "brief")
+_NIGHT_OPS = ("scores", "sleep_timing", "recovery", "breathing_review", "checkin", "check", "brief", "session_plan")
 _UNREAD = ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped", "entries_skipped")
 _began: dict = {}       # job key -> monotonic time
 _no_record: dict = {}   # (data folder, source, "failed" or "nothing_shared", or "refused" and the session) -> when
@@ -42,6 +42,8 @@ class Source(NamedTuple):
     newest: str             # the newest day it has sent; for Oura the newest night
     sent: datetime | None   # when the phone last sent anything, as of the last good sync; only EVA01 Connect says so.
                             # Of several phones the one quiet longest: any of them may hold the number asked for
+    phones: int             # how many phones that sync read
+    before: bool            # synced by a version that did not store the phone's time
 
 
 def _hours(ctx) -> float:
@@ -78,7 +80,7 @@ def sources_for(ctx, tool, args) -> tuple:
 
     op, metric = args.get("op"), str(args.get("metric") or "").strip()
     if tool == "caduceus_capture":
-        return tuple(_SOURCES) if op == "brief" else ()
+        return tuple(_SOURCES) if op in ("brief", "session_plan") else ()
     if tool != "caduceus_trend" or (op == "oura" and not args.get("collection")):
         return ()
     if op in ("check", "recovery"):  # recovery also reads the phone sources' heart readings
@@ -143,12 +145,14 @@ def _states(home, names) -> dict:
                     "SELECT max(day) FROM (SELECT CASE type WHEN ? THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') "
                     "ELSE local_day END AS day FROM sample WHERE provider=?) WHERE day<=?", (type_id("sleep_hours"), name, today))
             # The phones of the last good sync; one that has been removed is no longer read and drops out.
-            sent = vault.execute("SELECT json_extract(counts_json,'$.phone_last_sent') FROM import_run WHERE id IN (SELECT max(id) "
+            sent = vault.execute("SELECT json_extract(counts_json,'$.phone_last_sent'),json_type(counts_json,'$.phone_last_sent') FROM import_run WHERE id IN (SELECT max(id) "
                                  "FROM import_run WHERE parser=? AND status='succeeded' GROUP BY source_id) AND started_at>=?",
-                                 (parser, (good - _ONE_SYNC).isoformat()))
+                                 (parser, (good - _ONE_SYNC).isoformat())).fetchall()
+            phones, before = len(sent), name == "eva01" and any(row[1] is None for row in sent)
             sent = [datetime.fromisoformat(row[0]) for row in sent if row[0]]
             sent = min((at for at in sent if at <= datetime.now(UTC)), default=None)
-            found[name] = Source(good, failed, any(counts.get(key) for key in _UNREAD), newest.fetchone()[0] or "", sent)
+            found[name] = Source(good, failed, any(counts.get(key) for key in _UNREAD), newest.fetchone()[0] or "",
+                                 sent, phones, before)
     return found
 
 
@@ -253,7 +257,7 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
         if (name == "oura" and reconnect) or _just(source.failed) or _unanswered(home, name, session_id, source):
             return False
         return age >= timedelta(hours=hours) or (
-            not _just(source.good) and (_quiet(source, hours) or (name == "eva01" and source.sent is None)
+            not _just(source.good) and (_quiet(source, hours) or source.before
                                         or (nights or name != "oura") and _waiting_for_today(source)))
 
     def pending(name):
@@ -275,15 +279,17 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
             break
         states = look()
     return [note for name, source in states.items()
-            if (note := _note(home, name, source, hours, session_id, pending(name), name == "oura" and reconnect, nights))]
+            if (note := _note(home, name, source, hours, session_id, pending(name), name == "oura" and reconnect, nights,
+                                          "auto" in chosen or name in chosen))]
 
 
-def _note(home, name, source, hours, session_id, running, reconnect, nights) -> str | None:
+def _note(home, name, source, hours, session_id, running, reconnect, nights, synced) -> str | None:
     from .health import conduit, eva01, oura_auth
 
     label, at = _SOURCES[name][1], source.good.astimezone()
     sent = f"{source.sent.astimezone():%Y-%m-%d %H:%M}" if _quiet(source, hours) else ""
-    stored = f"{label}: the data here is from the sync of {at:%Y-%m-%d %H:%M}{sent and f', and the phone had last sent health data at {sent}'}."
+    phone = "one of the phones" if source.phones > 1 else "the phone"
+    stored = f"{label}: the data here is from the sync of {at:%Y-%m-%d %H:%M}{sent and f', and {phone} had last sent health data at {sent}'}."
     if running:
         return f"{stored} A new sync is still running; ask again in a minute."
     if reconnect:
@@ -291,12 +297,13 @@ def _note(home, name, source, hours, session_id, running, reconnect, nights) -> 
     if reason := _unanswered(home, name, session_id, source):
         return f"{stored} {(conduit if name == 'conduit' else eva01)._ERRORS[reason]}"
     if source.failed:
-        return f"{stored} A newer sync failed. Caduceus tries again at a question about {RETRY_S / 60:.0f} minutes later."
+        again = f" Caduceus tries again at a question about {RETRY_S / 60:.0f} minutes later." if synced else ""
+        return f"{stored} A newer sync failed.{again}"
     if datetime.now(UTC) - source.good >= timedelta(hours=hours):
         return stored
     if not _waiting_for_today(source) or (name == "oura" and not nights):
-        return f"{label}: read at {at:%H:%M}, but the phone had last sent health data at {sent}." if sent else None
-    sent = f" The phone's last health data came at {sent}." if sent else ""
+        return f"{label}: read at {at:%H:%M}, but {phone} had last sent health data at {sent}." if sent else None
+    sent = f" The last health data from {phone} came at {sent}." if sent else ""
     after = f"after {source.newest} yet" if source.newest else "yet"
     if source.unread:
         return f"{label}: read at {at:%H:%M}, but Caduceus could not read everything it sent and has no readings {after}.{sent}"
