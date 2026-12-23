@@ -116,6 +116,26 @@ def test_a_single_letter_must_be_a_word_of_its_own(records, lab, stored):
     assert reply["points"] == [] and "No results" in reply["note"]
 
 
+@pytest.mark.parametrize(("lab", "name"), [
+    ("vitamin d", "25-hydroxyvitamin D3+25-hydroxyvitamin D2"), ("vitamin d", "VITAMIN D3, 25-OH"),
+    ("vitamin b", "VITAMIN B12"), ("vitamin k", "Vitamin K1"), ("hepatitis c", "Hepatitis C virus Ab")])
+def test_a_letter_with_a_number_counts_as_that_letter(records, lab, name):
+    records(("3333-3", name, 5, "ng/mL"))
+    assert records.ask(lab)["name"] == name
+
+
+def test_a_closer_word_does_not_hide_a_part_of_a_word(records):
+    records(("4548-4", "HbA1c (NGSP)", 6.1, "%"), ("27353-2", "Average glucose from A1c", 128, "mg/dL"))
+    assert [t["name"] for t in records.ask("A1c")["other_tests"]] == ["HbA1c (NGSP)"]
+
+
+def test_the_brief_names_a_visible_test_beside_a_hidden_one(records, fake_ctx):
+    fake_ctx.config["privacy_level"] = "standard"
+    records(("2345-7", "Glucose, pregnancy screen", 90, "mg/dL"), (None, "Glucose meter", 101, "mg/dL"))
+    page = Path(ops.capture_tool(fake_ctx, {"op": "brief"})["path"]).read_text(encoding="utf-8")
+    assert "Also on file, not shown here: Glucose meter" in page and "pregnancy" not in page
+
+
 @pytest.mark.parametrize("name", ["Ácido úrico", "Östradiol", "Eiweiß im Urin", "Гемоглобин"])
 def test_names_with_other_letters_are_found_in_any_case(records, name):
     records(("2222-2", name, 5, "mg/dL"))

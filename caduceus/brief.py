@@ -265,7 +265,11 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
                         and point not in points):
                     points.append(point)
             points.sort(key=lambda p: p["date"])
+        others = "; ".join(test["name"] for test in series.get("other_tests") or [])
+        others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         if not points:
+            if others:
+                blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{others}</div>")
             continue
         unit = series.get("unit") if isinstance(series.get("unit"), str) else ""
         chart = ""
@@ -276,8 +280,6 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
-        others = "; ".join(test["name"] for test in series.get("other_tests") or [])
-        others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
                       f"<th>Reference range</th><th>Flag</th></tr>{rows}</table>{others}</div>")
     if not blocks:

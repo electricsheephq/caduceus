@@ -964,7 +964,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
     """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
     Closest: the same name, then names with words that start with the typed ones ("platelet" in "Platelets"), then parts
-    of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own ("hepatitis C")."""
+    of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own or have a number ("D" in "D3")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
     words, asked = re.findall(r"\w+", lab.casefold()), " ".join(lab.casefold().split())
     if not words:
@@ -976,7 +976,8 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
                              " ORDER BY effective_at,id", like):
         name = " ".join(row["name"].casefold().split())
         name_words = set(re.findall(r"\w+", name))
-        if not all(word in name if len(word) > 1 else word in name_words for word in words):
+        letters = {n.rstrip("0123456789") for n in name_words}  # "d" in "D3"
+        if not all(word in name if len(word) > 1 else word in name_words | letters for word in words):
             continue
         if not visible(policy, row):
             day = str(row["effective_at"])[:10]
@@ -1015,7 +1016,7 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
             if len(closest) > 1:
                 return {"name": lab, "points": [], "matches": listed(closest), **_withheld(hidden),
                         "note": "Several tests match this name. Ask again with the query of the one you mean."}
-            others = [t for t in tests if t not in closest and t["rank"] < 2]
+            others = [t for t in tests if t not in closest]
             if closest:
                 result = read(closest[0]["query"], start=start, end=end)
                 result["name"] = closest[0]["name"]
