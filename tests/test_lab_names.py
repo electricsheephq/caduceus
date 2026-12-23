@@ -82,6 +82,15 @@ def test_an_answer_names_the_other_tests_with_that_word(records):
     assert [(t["name"], t["query"]) for t in reply["other_tests"]] == [(CREAT[1], "2160-0")]
 
 
+def test_a_local_test_with_the_same_code_is_still_named(records, monkeypatch):
+    records(LDL)
+    monkeypatch.setattr("test_lab_names.LOINC", "urn:synthetic:hospital")
+    records((LDL[0], "LDL cholesterol", 88, "mg/dL"))
+    reply = records.ask("LDL")
+    assert [p["value"] for p in reply["points"]] == [101]
+    assert [t["query"] for t in reply["other_tests"]] == ["urn:synthetic:hospital|13457-7"]
+
+
 def test_an_empty_date_range_does_not_turn_into_another_test(records):
     records(LDL, VLDL)
     reply = records.ask("LDL", start="2026-11-01")
