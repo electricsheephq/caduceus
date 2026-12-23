@@ -1065,6 +1065,7 @@ class Run:
     def __init__(self, person, home, state):
         self.person, self.home, self.state = person, home, state
         self.known, self.found, self.reply = Delivered(), {}, {}
+        self.shown, self.ever = [], Delivered()  # what Oura showed at each sync; every record it ever sent, nothing removed
 
     def sync(self, day, *, reverse=False):
         from caduceus.core import jobs
@@ -1090,11 +1091,18 @@ class Run:
         jobs.join("oura-ext")
         if str(self.reply.get("error", "")).startswith("internal error"):
             self.report("CRASH", "sync-crashed", self.reply["error"])
+        for name, _first, _last, records in service.delivered:
+            if name in READINGS:
+                self.ever.take([(name, _first, _last, records)])
+            else:
+                self.ever.documents[name].update({record["id"]: record for record in records if record.get("id")})
+        self.shown.append(oura_now(service))
         if mode == "other-account":
             self.state["service"] = person.service
             person.service.now = self.now
             return
         self.known.take(service.delivered)
+        self.shown.append(self.known.content())
         for name, first, _last, _records in service.delivered:
             if name in CORE:
                 first += (name == "sleep") * DAY  # asked a day early for a period that starts after noon
@@ -1247,6 +1255,11 @@ class Run:
             if row and row["unit"] != DOC_METRICS[metric][1]:
                 self.report("MISLABELLED", "unit", f"{metric}: {row['unit']}, documented {DOC_METRICS[metric][1]}")
 
+    def once_right(self, metric, day, value):
+        """Whether Oura itself once gave this number for the day: only then can an old or a deleted record explain it."""
+        return any(close(value, seen) for content in (*self.shown, self.ever.content())
+                   if (seen := values(content, metric).get(day)) is not None)
+
     def sources(self, metric):
         """The collections a metric is worked out from. Heart-rate days also depend on each night's offset."""
         collection = DOC_METRICS[metric][0]
@@ -1264,10 +1277,19 @@ class Run:
             if answer is None:
                 if day in wanted and not any(low <= day <= high for low, high in gaps):
                     self.wrong(collections, [day], f"{metric} {day}: missing, Oura shows {truth:g}", missing=True, label=metric)
+            elif (truth is None or not close(answer["value"], truth)) and not self.once_right(metric, day, answer["value"]) and not (
+                    day in optional and collection in READINGS):
+                self.report("SILENT_WRONG", "unexplained-value-" + metric,
+                            f"{metric} {day}: {answer['value']:g}, never shown by Oura, which has {truth}; "
+                            f"near: {self.cause(collections, {day})}")
             elif truth is None:
                 self.wrong(collections, [day], f"{metric} {day}: {answer['value']:g}, Oura has nothing", label=metric)
             elif not close(answer["value"], truth):
                 if day in optional and collection in READINGS:
+                    points = reading_days(self.truth, collection)[day]
+                    if not min(points) - .01 <= answer["value"] <= max(points) + .01:
+                        self.report("SILENT_WRONG", "unexplained-value-" + metric,
+                                    f"{metric} {day}: {answer['value']:g}, readings {min(points)}-{max(points)}")
                     self.report("SILENT_WRONG", "first-day-partial",
                                 f"{metric} {day}: {answer['value']:g} from part of the day, whole day {truth:g}")
                 else:
