@@ -10,10 +10,10 @@ oura night-replaced  As night-gone: the old night's readings stay beside the new
 oura gone-record-still-listed  op=oura lists stored records that Oura no longer returns.
 oura session-deleted  Deleted sessions still count.
 oura tag-deleted  Deleted tags still count.
-oura no-personal-scope  Without the "personal info" permission the account can't be checked, so later edits of a session are not taken.
+oura no-personal-scope  Without the "personal info" permission the account can't be checked, so later edits of a session or rest mode are not taken.
 oura machine-day-behind  Records for tomorrow, by the computer's date, wait for the next sync.
 oura late-revision  A baseline moves when night-gone or machine-day-behind changes the nights it is taken from.
-oura rest-mode-end-unseen  Rest mode that ended while no sync ran can still be shown as on.
+oura rest-mode-end-unseen  Rest mode that ended after the last sync that worked is still shown as on.
 oura not-read-again  A session or tag edited in Oura after it was read stays as it was.
 oura late-upload  Records that reach Oura more than 14 days late are not read; the deltas and baselines built on them differ too.
 oura scope-approved-later  A permission approved later reads its own first window; older days are not read again.

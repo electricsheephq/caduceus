@@ -577,9 +577,9 @@ class Person:
         for name in names:
             if FAULT[name](self):
                 self.faults.append(name)
-        if "no-personal-scope" in self.faults:  # it blocks every edit of a stored session, whichever fault made it
+        if "no-personal-scope" in self.faults:  # it blocks every edit of a stored session or rest mode
             for tags in self.touched.values():
-                if "session-edited" in tags:
+                if tags & {"session-edited", "rest-mode-end-unseen"}:
                     tags.add("no-personal-scope")
 
     def zone(self, day):
@@ -1115,6 +1115,11 @@ class Run:
             if name in CORE:
                 first += (name == "sleep") * DAY  # asked a day early for a period that starts after noon
                 person.asked[name] = min(first, person.asked.get(name, first))
+        rests = service.holds("rest_mode_period").values()
+        if self.reply.get("status") == "succeeded" and day not in person.trouble and "daily" in person.scopes[day] and (
+                rests and all(record["end_day"] for record in rests)):
+            for tags in person.touched.values():  # read again for 62 days, so this sync has seen the end
+                tags.discard("rest-mode-end-unseen")
         self._behind()
 
     def _behind(self):
