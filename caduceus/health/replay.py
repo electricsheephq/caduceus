@@ -22,6 +22,14 @@ def inventory(vault):
         "WHERE r.source_id=s.id AND r.parser IN ('fhir','apple_health')) ORDER BY s.id").fetchall()
 
 
+UNREAD = "Files imported earlier have not been read for allergies and operations yet."
+
+
+def pending(vault):
+    """Whether stored clinical files still wait for a replay by this version."""
+    return bool(inventory(vault)) and not _current(vault)
+
+
 def _current(vault):
     row = vault.execute("SELECT value_json FROM settings WHERE key='clinical_replay'").fetchone()
     if row is None:
@@ -135,11 +143,10 @@ def _history(vault, artifacts):
 
 def settings(vault):
     """Cheap accessibility/ZIP-directory checks only; clinical payloads are not parsed."""
-    artifacts = inventory(vault)
-    needed = bool(artifacts) and not _current(vault)
+    needed = pending(vault)
     result = {'needed': needed}
     if needed:
-        _, _, blocked = _history(vault, artifacts)
+        _, _, blocked = _history(vault, inventory(vault))
         if blocked:
             result['blocked'] = list(blocked)
     return result

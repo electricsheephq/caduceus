@@ -150,9 +150,6 @@ def _meds_section(meds, hidden) -> tuple[str, int]:
             "</tr>" + "".join(row(m) for m in meds) + "</table></div>"), hidden
 
 
-_NO_ENTRIES = "<h2>{}</h2><p class='note'>No {} are recorded in Caduceus. That doesn't mean there are none.</p>"
-
-
 def _history(vault, policy, kind) -> tuple[list[dict], int]:
     """The visible entries with their source, last recorded first, and how many the policy hides."""
     from .health import history
@@ -188,7 +185,11 @@ def _none_known(entries) -> str:
     for entry in entries:
         said = "You said" if entry["source"] == "user" else "Your health records say"
         when = entry["when"] or (f"recorded {entry['recorded']}" if entry["recorded"] else "no date given")
-        lines.setdefault((said, entry["name"].casefold()), f"<p>{said} “{_e(entry['name'])}” ({_e(when)}).</p>")
+        when = "; ".join(filter(None, (when, entry["status"] if entry["status"] != "completed" else None)))
+        note = entry["details"].get("note")
+        lines.setdefault((said, entry["name"].casefold(), entry["status"], note),
+                         f"<p>{said} “{_e(entry['name'])}” ({_e(when)}).</p>"
+                         + (f"<p class='note'>Note with it: {_e(note)}</p>" if note else ""))
     return "".join(lines.values())
 
 
@@ -199,13 +200,13 @@ def _allergy_matches(entries, meds) -> str:
     current, lines = set(_current(meds)), {}
     for entry in entries:
         kinds = entry["details"].get("allergens")
-        if kinds and "medication" not in kinds:
+        if kinds and not {"medication", "biologic"} & set(kinds):
             continue
-        name = " ".join(re.sub(r"\b(?:allerg\w*|intoleran\w*|adverse reaction|drug|substance|to)\b|[()]", " ",
+        name = " ".join(re.sub(r"\b(?:allerg\w*|intoleran\w*|adverse reaction|drug|substance|finding|to)\b|[():]", " ",
                                entry["name"].lower()).split())
         if len(name) < 3:
             continue
-        phrase = re.compile(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])")
+        phrase = re.compile(rf"(?<![a-z0-9]){re.escape(name.removesuffix('s'))}s?(?![a-z0-9])")
         for m in meds:
             if m["drug"] in current and any(same_drug(name, n) or phrase.search(n.lower())
                                             for n in (m["drug"], m["brand"]) if n):
@@ -221,11 +222,17 @@ def _allergy_matches(entries, meds) -> str:
 
 
 def _history_section(vault, policy, kind, heading, noun, columns, order, extra=lambda entries: "") -> tuple[str, int]:
+    from .health import replay
+
     shown, hidden = _history(vault, policy, kind)
-    if not shown:
-        return ("" if hidden else _NO_ENTRIES.format(heading, noun)), hidden
+    notes = [replay.UNREAD] if replay.pending(vault) else []
+    if hidden:
+        notes.append(f"{hidden} {'entry here is' if hidden == 1 else 'entries here are'} hidden by your privacy settings.")
+    elif not shown:
+        notes.append(f"No {noun} are recorded in Caduceus. That doesn't mean there are none.")
     entries = sorted((e for e in shown if not e["details"].get("none_known")), key=order)
-    return (f"<h2>{heading}</h2>" + _none_known(e for e in shown if e["details"].get("none_known"))
+    return (f"<h2>{heading}</h2>" + "".join(f"<p class='note'>{note}</p>" for note in notes)
+            + _none_known(e for e in shown if e["details"].get("none_known"))
             + (_history_table(entries, columns) if entries else "") + extra(entries)), hidden
 
 

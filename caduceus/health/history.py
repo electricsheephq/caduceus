@@ -24,28 +24,54 @@ _NONE_CODES = {
     "no-known-food-allergies": "No known food allergies",
     "no-known-environmental-allergies": "No known environmental allergies",
     "no-allergy-info": "No information about allergies", "no-known-procedures": "No known procedures",
-    "no-procedure-info": "No information about past procedures",
+    "no-procedure-info": "No information about past procedures", "1631000175102": "Not asked",
 }
 
 
-def _none_pattern(nouns):
-    # The whole text must be the statement: "no known allergies except penicillin" names an allergy.
-    return re.compile(
-        rf"\W*(?:nk[dfm]?a|none(?: known| reported| recorded)?|(?:(?:the )?(?:patient|pt) )?(?:has |have |reports |i have )?"
-        rf"(?:no|denies|denied)(?: (?!{nouns})[\w/-]+){{0,5}} (?:{nouns})(?: (?:info\w*|data|history|status))?"
-        r"(?: (?:available|on file|recorded|known|identified|reported|listed|at this time))?"
-        rf"(?: (?:to|for|about) (?!.*(?:allerg|except|\bbut\b))[\w ,/-]{{1,60}})?"
-        rf"|(?:{nouns})(?: status| history)?(?: is| are)?\W+(?:none(?: known)?|nil|unknown|not (?:known|on file|recorded|asked)))"
-        r"(?: \([^)]*\))?\W*", re.I)
+_NEGATIONS = frozenset("no not none nil na never negative denies denied unable nka nkda nkfa nkma".split())
+_NOUNS = frozenset("""allergy allergies allergen allergens allergic intolerance intolerances intolerant sensitivity sensitivities
+hypersensitivity surgery surgeries procedure procedures operation operations nka nkda nkfa nkma""".split())
+_NONE_WORDS = _NEGATIONS | _NOUNS | frozenset("""a an active adverse and any anything are ask asked assess at available
+been current currently data do documented drug drugs environmental ever file food foods for had has have history i
+identified info information is know known latex listed m medical medication medications medicine medicines my noted
+obtain of on or past patient per previous prior pt reaction reactions recorded relevant reported reports
+significant situation status surgical that the this time to unknown""".split())
 
 
-_NONE_KNOWN = {"allergy": _none_pattern(r"(?:allerg|intoleranc|hypersensitivit)\w*|adverse reactions?"),
-               "procedure": _none_pattern(r"(?:surger|procedure|operation)\w*|surgical (?:history|procedures?)")}
+def _words(text):
+    return re.findall(r"\w+", text.lower().replace("’", "'").replace("n't", " not").replace("n/a", "na"))
+
+
+def _states_nothing(text):
+    """A statement of nothing holds only words from the closed list, with a negation; any other word names something.
+
+    Two nouns after one negation need an "or" between them: "NKDA, latex allergy" also names an allergy."""
+    words = _words(text)
+    if not words or not _NONE_WORDS.issuperset(words):
+        return False
+    if not _NEGATIONS.intersection(words):
+        noun = f"(?:{'|'.join(_NOUNS)}|surgical history)"
+        return bool(re.fullmatch(rf"unknown|unknown {noun}|{noun}(?: status| history)?(?: is| are)? unknown", " ".join(words)))
+    if words[-1] == "latex" and words[-2] not in ("to", "or"):  # "NKDA, latex"
+        return False
+    nouns, negated = 0, False
+    for word in words:
+        if word in _NEGATIONS:
+            nouns, negated = 0, True
+        elif word == "or":
+            nouns = 0
+        if word in _NOUNS:
+            nouns += 1
+            if nouns > 1 or not negated and "latex" in words:
+                return False
+    return True
+
+
 # Operations whose name alone says something about a sensitive topic, as policy.medication_category does for drugs.
 _SENSITIVE_PROCEDURES = (
-    (re.compile(r"hysterectom|oophorectom|salping|vasectom|tubal (?:ligation|occlusion)|sterili[sz]ation|c(?:a?e)sarean"
-                r"|\bc-section|dilation and curettage|\bd ?& ?c\b|hysteroscop|orchi(?:d?ec|dec)tom|intrauterine|\biud\b"
-                r"|embryo|(?:egg|oocyte) retrieval|(?:vaginal|forceps|breech) delivery", re.I), Category.REPRODUCTIVE),
+    (re.compile(r"hysterectom|oophorectom|salping|vasectom|tubal (?:ligation|occlusion)|sterili[sz]ation|ca?esar[ei]an"
+                r"|\bc[- ]?section|labou?r (?:and|&) delivery|amniocentes|fo?etal monitor|dilation and curettage|\bd ?& ?c\b|hysteroscop|orchi(?:d?ec|dec)tom|intrauterine|\biud\b"
+                r"|embryo|(?:egg|oocyte) retrieval|(?:vaginal|forceps|breech) (?:birth|delivery)", re.I), Category.REPRODUCTIVE),
     (re.compile(r"electroconvulsive|\bect\b|transcranial magnetic|psychotherap", re.I), Category.MENTAL_HEALTH),
     (re.compile(r"(?:prophylactic|risk[- ]reducing) (?:bilateral |double )?(?:mastectom|surger)", re.I),
      Category.CANCER_RISK),
@@ -113,12 +139,12 @@ def _parse(kind, resource):
         if not clinical and not verification:
             for code in _codes(resource.get("status")):
                 (clinical if code in ("active", *_NOT_CURRENT) else verification).append(code)
-        kind_word = resource.get("type")
+        kind_word, criticality = resource.get("type"), fhir._report_label(resource.get("criticality"))
         details.update(
             type=kind_word if kind_word in ("allergy", "intolerance") else None,
             allergens=[a for a in (allergens if isinstance(allergens, list) else [allergens]) if isinstance(a, str)],
             reaction=_reactions(resource.get("reaction")),
-            criticality=fhir._report_label(resource.get("criticality")),
+            criticality={"CRITH": "high", "CRITL": "low", "CRITU": "unable-to-assess"}.get(criticality, criticality),
             clinical=next(iter(clinical), None), verification=next(iter(verification), None))
     else:
         named = _concept(resource.get("code"))
@@ -131,7 +157,10 @@ def _parse(kind, resource):
     stated = next((c for c in (code, *sorted(filter(None, codes))) if c in _NONE_CODES), None)
     if stated is not None and name == code:
         name = _NONE_CODES[stated]
-    details.update(note=note, none_known=stated is not None or bool(_NONE_KNOWN[kind].fullmatch(name)))
+    # A code states nothing for wording in any language, but never over English text that goes on to name something.
+    words = set(_words(name))
+    named_too = words & _NEGATIONS and words & _NOUNS
+    details.update(note=note, none_known=_states_nothing(name) or stated is not None and not named_too)
     return {"kind": kind, "code_system": system, "code": code, "name": name, "occurred": occurred,
             "recorded": _day(resource.get("recordedDate")), "details": {k: v for k, v in details.items() if v}}
 
@@ -312,26 +341,17 @@ def import_resource(vault, resource, source_id, counts, full_url=None):
     count(f"{kind}_updated" if replaced else count_name(kind, entry["details"]))
 
 
-def save_user(vault, entry, row=None):
-    """Store what the user confirmed: a new entry, more detail for the same one, or a correction of *row*.
+def user_row(vault, kind, name, occurred, details):
+    """The user's entry for the same allergy, or the same operation at the same date and site."""
+    return vault.execute("SELECT * FROM health_history WHERE dedupe_key=?",
+                         (_user_key(kind, name, occurred, details),)).fetchone()
 
-    Returns ``(row, outcome)``. ValueError when a correction would repeat another entry."""
-    details = {k: v for k, v in entry["details"].items() if v}
-    if row is None:  # the same allergy, or the same operation at the same date and site, is one entry
-        key = _user_key(entry["kind"], entry["name"], entry["occurred"], details)
-        row = vault.execute("SELECT * FROM health_history WHERE dedupe_key=?", (key,)).fetchone()
-        if row is not None:
-            entry = {**entry, "name": row["name"], "occurred": entry["occurred"] or row["occurred"]}
-            old = json.loads(row["details_json"])
-            if entry["occurred"] != row["occurred"]:
-                old.pop("approximate", None)
-            details = {**old, **details}
-    details.pop("none_known", None)
-    if _NONE_KNOWN[entry["kind"]].fullmatch(entry["name"]):
-        details["none_known"] = True
+
+def save_user(vault, entry, row=None):
+    """Store what the user confirmed: a new entry, or the new content of *row*. Returns ``(row, outcome)``."""
+    details = {**entry["details"], **({"none_known": True} if _states_nothing(entry["name"]) else {})}
     entry = {**entry, "code_system": None, "code": None, "details": details, "recorded": sources.now_iso()[:10]}
-    category = _category(entry)
-    key = _user_key(entry["kind"], entry["name"], entry["occurred"], details)
+    category, key = _category(entry), _user_key(entry["kind"], entry["name"], entry["occurred"], details)
     if row is None:
         ref, outcome = _insert(vault, entry, category, source="user", key=key), "recorded"
     else:

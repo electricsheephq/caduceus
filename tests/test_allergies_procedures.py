@@ -126,7 +126,7 @@ def test_apple_health_clinical_records(vault, samples, tmp_path):
     assert result.status == "succeeded" and result.counts["allergy"] == result.counts["procedure"] == 1
     peanut, = _entries(vault)
     assert peanut["name"] == "Peanut" and peanut["occurred"] == "2004" and peanut["recorded"] == "2015-02-03"
-    assert peanut["details"] == {"allergens": ["food"], "clinical": "active", "criticality": "CRITH", "note": "Avoids it"}
+    assert peanut["details"] == {"allergens": ["food"], "clinical": "active", "criticality": "high", "note": "Avoids it"}
     assert [e["name"] for e in _entries(vault, "procedure")] == ["Hernia repair"]
 
 
@@ -188,7 +188,7 @@ def test_no_known_allergies_is_kept_as_a_statement(load, vault, tmp_path, captur
     assert _entries(vault)[0]["details"]["none_known"] is True
     assert capture(op="settings")["counts"]["allergies"] == 0
     page = _page(vault, tmp_path)
-    assert f"Your health records say “{name}” (recorded 2023-04-05)." in page
+    assert f"Your health records say “{name}” (recorded 2023-04-05; active, confirmed)." in page
     assert "<th>Substance" not in page and "No allergies or intolerances are recorded" not in page
 
 
@@ -210,6 +210,53 @@ def test_malformed_resources_never_fail_an_import(load, vault):
     result = load(*odd, _allergy(category=7, reaction=[{"severity": 3, "manifestation": "x"}], note="x"), _procedure(bodySite=4))
     assert [e["name"] for e in _entries(vault) if e["name"] == "Penicillin"] == ["Penicillin"]
     assert any("no readable name" in warning for warning in result.warnings)
+
+
+STATEMENTS = """No Known Allergies|NKA|NKDA|None|No known allergy (situation)|Allergies not on file|No allergy information available
+No known food, drug, or latex allergies|NKDA - No Known Drug Allergies|Allergies: NKDA|No allergies noted|Not on File|Unknown
+I'm not allergic to anything|I’m not allergic to anything|I don't have any allergies|No known allergies to medications|N/A
+Patient not asked|Unknown allergies|Allergy status unknown|No past surgical history|No surgeries|Surgical history: none
+Never had an operation"""
+ENTRIES = """No known drug allergies (except penicillin)|No known allergies to medications other than penicillin
+no allergies to food, penicillin gives me hives|NKDA (codeine intolerance)|No scalpel vasectomy procedure
+No surgery (hernia repair 2019)|No stitch cataract surgery|Unknown medication|No known drug allergies except penicillin
+NKDA, latex allergy|NKDA, latex|Latex allergy, no known drug allergies|No known drug allergies, food intolerance
+Allergy to unknown medication|No other known allergies|Nickel|Hernia repair"""
+
+
+@pytest.mark.parametrize("text,nothing", [(t, n) for table, n in ((STATEMENTS, True), (ENTRIES, False))
+                                          for t in table.replace("\n", "|").split("|")])
+def test_which_texts_state_nothing(load, capture, find, text, nothing):
+    counts = load({**_allergy(), "code": _coded(text)}).counts
+    assert ("no_known_allergies" in counts, "allergy" in counts) == (nothing, not nothing)
+    assert capture(op="allergy", name=text, confirm=True).get("none_known", False) is nothing
+    assert {r["title"] for r in find(kinds=["allergy"])["results"]} == {text}  # the full words, either way
+
+
+def test_not_asked_code_is_a_statement(load, vault):
+    code = {"text": "Not on File", "coding": [{"system": "http://snomed.info/sct", "code": "1631000175102",
+                                               "display": "Patient not asked"}]}
+    load({**_allergy("a"), "code": code}, {**_allergy("b"), "code": {"coding": [{"code": "1631000175102"}]}},
+         {**_allergy("c"), "code": _coded("No known drug allergies (except penicillin)", "409137002")})
+    assert [(e["name"], e["details"].get("none_known", False)) for e in _entries(vault)] == [
+        ("Not on File", True), ("Not asked", True), ("No known drug allergies (except penicillin)", False)]
+
+
+def test_quoted_statement_keeps_its_note_and_status(load, vault, tmp_path):
+    same = dict(name="No Known Drug Allergies", recordedDate="2020-01-02")
+    load(_allergy("a", note=[{"text": "Codeine gives <hives>"}], **same), _allergy("b", clinicalStatus=_state("inactive"), **same),
+         _allergy("c", **same))
+    page = _page(vault, tmp_path)
+    assert page.count("“No Known Drug Allergies”") == 3
+    assert "(recorded 2020-01-02; inactive, confirmed)" in page
+    assert page.count("Note with it: Codeine gives &lt;hives&gt;") == 1
+
+
+def test_dstu2_criticality_is_mapped_and_sorted(load, vault, tmp_path):
+    load(_allergy("a", "Apple", criticality="CRITL"), _allergy("b", "Zinc", criticality="CRITH"))
+    assert [e["details"]["criticality"] for e in _entries(vault)] == ["low", "high"]
+    page = _page(vault, tmp_path)
+    assert page.index("Zinc") < page.index("Apple") and "CRIT" not in page
 
 
 # ---------------------------------------------------------------- chat
@@ -259,6 +306,35 @@ def test_correct_and_remove_own_entry(capture, find, vault):
     assert capture(op="procedure", ref=ref, remove=True, confirm=True) == {"removed": True, "ref": ref}
     assert find(query="hernia")["results"] == [] and _entries(vault, "procedure") == []
     assert "hernia" not in str([tuple(r) for r in vault.execute("SELECT * FROM audit_event")])
+
+
+def test_adding_a_known_allergy_previews_a_correction(capture, fake_ctx, vault):
+    ref = capture(op="allergy", name="penicillin", reaction="anaphylaxis", confirm=True)["ref"]
+    asked = capture(op="allergy", name="Penicillin", reaction="rash")
+    assert asked["action"] == "correct" and asked["stored"]["reaction"] == "anaphylaxis"
+    assert asked["preview"]["reaction"] == "rash" and _entries(vault)[0]["details"]["reaction"] == "anaphylaxis"
+    assert capture(op="allergy", name="Penicillin", reaction="rash", confirm=True)["ref"] == ref
+    capture(op="allergy", name="sertraline", reaction="tremor", confirm=True)
+    fake_ctx.config["privacy_level"] = "standard"  # a hidden entry is never mentioned
+    hidden = capture(op="allergy", name="Sertraline")
+    assert hidden["action"] == "add" and "stored" not in hidden and "tremor" not in str(hidden)
+    assert set(capture(op="allergy", name="Sertraline", text="again", confirm=True)) == {"saved", "note"}
+    assert _entries(vault)[1]["details"] == {"reaction": "tremor", "note": "again"}
+
+
+def test_search_counts_what_the_limit_left_out(load, capture, find):
+    load(*[_allergy(f"a{i}", f"Substance {i}") for i in range(28)], _allergy("s", "Sertraline"))
+    listed = find(kinds=["allergy"], limit=25)
+    assert len(listed["results"]) == 25 and listed["not_listed"] == 4 and "4 more matching" in listed["scope_note"]
+    assert find(query="substance", kinds=["allergy"], limit=2)["not_listed"] == 26
+    assert "not_listed" not in find(query="sertraline", kinds=["allergy"])
+
+
+def test_hidden_entries_are_not_counted_as_left_out(load, find, fake_ctx):
+    load(_allergy("a", "Nickel"), _allergy("b", "Sertraline"))
+    fake_ctx.config["privacy_level"] = "standard"
+    listed = find(kinds=["allergy"], limit=1)
+    assert listed["withheld"] == 1 and "not_listed" not in listed
 
 
 def test_correction_never_merges_two_entries(capture, vault):
@@ -322,6 +398,18 @@ def test_stopped_medication_is_not_matched(load, capture, vault, tmp_path):
     assert "On both lists" not in _page(vault, tmp_path)
 
 
+@pytest.mark.parametrize("name,category,medication,paired", [
+    ("Penicillins", None, "penicillin v potassium", True), ("Allergy to penicillin (finding)", None, "penicillin v", True),
+    ("Drug allergy: penicillin", None, "penicillin v", True), ("Adalimumab", ["biologic"], "adalimumab", True),
+    ("Aspirin", None, "aspirin 81 mg", True), ("Milk", ["food"], "milk thistle", False),
+    ("Red", ["environment"], "red yeast rice", False), ("Milk", None, "milk thistle", True),
+    ("Penicillin", None, "amoxicillin", False)])
+def test_allergy_and_medication_names(load, capture, vault, tmp_path, name, category, medication, paired):
+    load(_allergy(name=name, **({"category": category} if category else {})))
+    capture(op="medication", drug=medication, event="start", date="2026-01-02", confirm=True)
+    assert ("On both lists" in _page(vault, tmp_path)) is paired
+
+
 def test_brief_escapes_text(load, vault, tmp_path):
     load(_allergy(name="<script>x</script>", note=[{"text": "<b>n</b>"}]), {**_allergy("n"), "code": _coded("None <i>")})
     page = _page(vault, tmp_path)
@@ -360,9 +448,25 @@ def test_hidden_category_never_reads_as_none_recorded(load, vault, tmp_path, fin
         "query": "", "results": [], "match": "browse", "withheld": 1, "withheld_note": "hidden by your privacy settings",
         "scope_note": 0, "note": 0}
     page = _page(vault, tmp_path, ops.policy_for(fake_ctx))
-    assert "Operations and procedures" not in page and "No operations" not in page and "Cesarean" not in page
+    assert "No operations" not in page and "Cesarean" not in page
+    assert "<h2>Operations and procedures</h2><p class='note'>1 entry here is hidden by your privacy settings.</p>" in page
     # With records hidden, the lab section counts once too, as before.
     assert f"{'2 items' if hidden == 'records' else '1 item'} hidden by your privacy settings" in page
+
+
+@pytest.mark.parametrize("name", ["C section", "Caesarian", "Caesarean delivery", "Spontaneous vaginal birth", "Labor and delivery",
+                                  "Labour & delivery", "Amniocentesis", "Fetal monitoring", "Foetal monitoring"])
+def test_birth_and_pregnancy_procedures_are_reproductive(load, vault, name):
+    load(_procedure(name=name))
+    assert vault.execute("SELECT category FROM health_history").fetchone()[0] == "reproductive"
+
+
+def test_section_says_entries_are_hidden_beside_a_statement(load, vault, tmp_path):
+    load(_allergy("a", "No Known Allergies"), _allergy("b", "Sertraline"), _allergy("c", "Lithium"))
+    page = _page(vault, tmp_path, STANDARD)
+    allergies = page[page.index("<h2>Allergies"):page.index("<h2>Medications")]
+    assert "2 entries here are hidden by your privacy settings." in allergies and "“No Known Allergies”" in allergies
+    assert "Sertraline" not in page and "Lithium" not in page
 
 
 def test_second_topic_in_the_words_is_checked_on_read(load, find, fake_ctx):
@@ -439,11 +543,18 @@ def test_upgrade_in_place_replay_and_rollback(tmp_path, monkeypatch, fake_ctx, o
         assert not vault.execute("SELECT 1 FROM sqlite_master WHERE name='health_history'").fetchone()
         vault.close()
     capture = lambda **args: ops.capture_tool(fake_ctx, args)
+    unread, call = replay.UNREAD, lambda **args: ops.search_tool(fake_ctx, args)
+    brief = lambda: open(capture(op="brief")["path"], encoding="utf-8").read()
+    assert unread in call(kinds=["allergy"])["note"] and unread in call(query="hernia")["note"]
+    assert brief().count(unread) == 2  # both sections, beside "none are recorded"
+    assert "note" not in call(query="asthma")
     settings = capture(op="settings")  # the first open after the update adds the table
     assert settings["clinical_replay"] == {"needed": True} and settings["counts"]["allergies"] == 0
     assert capture(op="replay")["added"] == {"condition": 0, "observation": 0, "report": 0, "allergy": 1, "procedure": 1,
                                              "no_known_allergies": 1}
     assert capture(op="replay")["status"] == "nothing_to_replay"
+    assert unread not in brief() and "note" not in call(kinds=["allergy"])
+    assert unread not in call(query="nothing like this")["note"]
     assert ops.search_tool(fake_ctx, {"kinds": ["procedure"]})["results"][0]["date"] == "2019"
     vault = db.open_vault(data_dir / "vault.db")
     before = [tuple(r) for r in vault.execute("SELECT * FROM health_history")]

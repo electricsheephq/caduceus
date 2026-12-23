@@ -32,8 +32,9 @@ TOOLS = (
             "results, conditions, medications, allergies and intolerances, past operations and procedures, journal and "
             "phenotype notes. Returns cited snippets; fetch one record in full "
             'with ref. List recorded kinds with kinds=["medication"] and no query. '
-            'For "what am I allergic to?" or past operations, list kinds=["allergy"] or ["procedure"]; an empty list '
-            "means none are recorded, not that there are none. " + NEVER_READ
+            'For "what am I allergic to?" or past operations, list kinds=["allergy"], then ["procedure"], '
+            "each with limit=25; an empty list means none are recorded, not that there are none. not_listed counts the "
+            "matches the limit left out. " + NEVER_READ
         ),
         "parameters": _obj({
             "query": {"type": "string", "description": "Words to find, e.g. 'simvastatin' or 'GLP1R weight'; omit to list kinds."},

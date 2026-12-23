@@ -283,6 +283,8 @@ def search_tool(ctx, args: dict) -> dict:
             raise ToolError("give a query, or a ref to fetch")
         for item in found["results"]:
             item.update(_history_source(store.vault, item["kind"], item["ref"]))
+        unread = ((not listed and not found["results"] or {"allergy", "procedure"} & set(listed))
+                  and _need("health.replay", "pending")(store.vault))
     out = {"query": query, "results": found["results"], "match": found.get("match")}
     out.update(_withheld(found["withheld"]))
     if not query:
@@ -292,8 +294,14 @@ def search_tool(ctx, args: dict) -> dict:
                              'call caduceus_search with kinds=["medication"] and no query.')
     if any(item["kind"] == "medication" for item in found["results"]):
         out["guidance"] = GUIDANCE
+    if found.get("not_listed"):
+        out["not_listed"] = found["not_listed"]
+        out["scope_note"] = f"{out.get('scope_note', '')} {found['not_listed']} more matching records are not listed.".strip()
     if not found["results"]:
         out["note"] = "Nothing matched. Try fewer or different words, or import more data."
+    if unread:
+        out["note"] = " ".join(filter(None, (out.get("note"), _need("health.replay", "UNREAD"),
+                                            "Offer caduceus_capture op=replay to read them.")))
     return out
 
 
@@ -1553,6 +1561,12 @@ def _history(ctx, kind: str, args: dict) -> dict:
         elif not name:
             raise ToolError("give the name of the " + ("substance" if kind == "allergy" else "operation or procedure"))
         stored = None
+        if row is None:
+            row = history.user_row(vault, kind, name, when, details)
+            if row is not None and args.get("confirm") is not True and not history.shown(policy, row):
+                row = None  # a hidden entry takes the new details on saving, and is never mentioned before that
+            elif row is not None:
+                name = row["name"]
         if row is not None:
             stored = history.entry_of(row)
             name, when = name or row["name"], when or row["occurred"]
