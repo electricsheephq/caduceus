@@ -25,7 +25,8 @@ the brief now carry notes: a day that isn't over, readings left out, or a last s
   brief could leave out the only HbA1c without saying so.
 - **Allergies and operations** are read from FHIR records and Apple Health clinical records, and your agent can record
   what you tell it. The brief shows both near the top, and shows when an allergy has the same name as a current
-  medication. Files you imported earlier need one `caduceus_capture op=replay`; your agent offers it.
+  medication. If a journal note mentions an allergy, the brief names its date. Files you imported earlier need one
+  `caduceus_capture op=replay`; your agent offers it.
 - **A second Apple Health export:** each day answers with the newest export that has data for it. Before, corrected or
   deleted readings were added to the old ones.
 - **The last day of an Apple Health export** is usually half a day. For daily totals and sleep, the source with the
