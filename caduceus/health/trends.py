@@ -128,6 +128,12 @@ _CONVERSIONS = {
 }
 
 
+# The date of each Apple Health export that was read to its end (health/apple.py stores them). Of the Apple rows of one
+# type and day, only those of the export with the latest date count; a source without a date comes before all others.
+APPLE_EXPORTS = ("SELECT CAST(substr(key,14) AS INTEGER) AS source_id, value AS exported FROM oura_ext_state "
+                 "WHERE key GLOB 'apple_export:*'")
+
+
 def _converted(metric) -> str:
     return "CASE " + _CONVERSIONS.get(metric, f"WHEN unit='{METRICS[metric][1]}' THEN value") + " END"
 
@@ -136,6 +142,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
     """Every daily rollup computed from the stored samples, and the sleep warnings. Reads only.
 
     One SQL scan; choose one daily source for sums, all sources for means.
+    An Apple reading that a newer export of the same type and day no longer has does not count.
     An Apple export stops part-way through its last day, so where Apple ranks best on that day, a sum or a night
     takes the largest total of any provider instead.
 
@@ -153,13 +160,18 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         "FROM json_each(?) AS metric, json_each(metric.value) AS provider), "
         "mapped AS (SELECT *, CASE type " + cases + " END AS metric FROM sample), "
         "normalized AS (SELECT metric,local_day AS day,source_name,provider, "
-        "CASE WHEN provider IN ('conduit','eva01','phone') THEN source_id END AS device_source,CASE metric " + normal + " END AS v "
+        "CASE WHEN provider IN ('apple','conduit','eva01','phone') THEN source_id END AS device_source,CASE metric " + normal + " END AS v "
         "FROM mapped WHERE metric IS NOT NULL), "
         "source_totals AS (SELECT metric,day,source_name,provider,device_source,SUM(v) AS total,COUNT(v) AS n "
-        "FROM normalized WHERE v IS NOT NULL GROUP BY metric,day,source_name,provider,device_source), "
+        "FROM normalized GROUP BY metric,day,source_name,provider,device_source), "
+        "dated AS (SELECT t.*,COALESCE(e.exported,'') AS exported FROM source_totals AS t "
+        "LEFT JOIN (" + APPLE_EXPORTS + ") AS e ON t.provider='apple' AND e.source_id=t.device_source), "
+        "counted AS (SELECT metric,day,source_name,provider,CASE WHEN provider<>'apple' THEN device_source END AS device_source,"
+        "total,n FROM (SELECT *,MAX(exported) OVER (PARTITION BY metric,day) AS newest FROM dated) "
+        "WHERE n>0 AND (provider<>'apple' OR exported=newest)), "
         "priorities AS (SELECT s.*, COALESCE(p.priority,CASE WHEN s.provider<>'oura' THEN a.priority END, "
         "json_array_length(json_extract(?, '$.' || s.metric))) "
-        "AS priority FROM source_totals AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
+        "AS priority FROM counted AS s LEFT JOIN prefs AS p ON p.metric=s.metric AND p.provider=s.provider "
         "LEFT JOIN prefs AS a ON a.metric=s.metric AND a.provider='apple'), "
         "preferred AS (SELECT *, CASE WHEN metric IN (" + summed + ") AND day=MAX(CASE WHEN provider='apple' THEN day END) "
         "OVER (PARTITION BY metric) AND MIN(priority) OVER (PARTITION BY metric,day)="
@@ -175,10 +187,11 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
               "HKCategoryValueSleepAnalysisAsleepUnspecified", "HKCategoryValueSleepAnalysisAsleepCore",
               "HKCategoryValueSleepAnalysisAsleepDeep", "HKCategoryValueSleepAnalysisAsleepREM")
     asleep = samples.execute(
-        "SELECT tz_offset_min,source_name,start_utc,end_utc,provider,local_day,source_id FROM sample "
-        "WHERE type='HKCategoryTypeIdentifierSleepAnalysis' AND value_text IN ("+
-        ",".join("?" for _ in stages)+")", stages)
+        "SELECT tz_offset_min,source_name,start_utc,end_utc,provider,local_day,source_id,value_text IN ("+
+        ",".join("?" for _ in stages)+") AS asleep FROM sample "
+        "WHERE type='HKCategoryTypeIdentifierSleepAnalysis' AND (asleep OR provider='apple')", stages)
     grouped, best_ranks = {}, {}
+    exports, by_export = dict(map(tuple, samples.execute(APPLE_EXPORTS))), {}
     sleep_ranks = {name: rank for rank, name in enumerate(order["sleep_hours"])}
     fallback = sleep_ranks.get("apple", len(sleep_ranks))
 
@@ -188,7 +201,7 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
         grouped.setdefault((night, rank, source, device_source), []).append((start, end))
 
     for row in asleep:
-        offset_min, source, first, last, provider, day, source_id = row
+        offset_min, source, first, last, provider, day, source_id, is_asleep = row
         offset = timezone(timedelta(minutes=offset_min))
         start = datetime.fromisoformat(first).astimezone(offset)
         end = datetime.fromisoformat(last).astimezone(offset)
@@ -200,8 +213,13 @@ def _rollup_rows(samples, preference=None) -> tuple[list[tuple], list[str]]:
             morning = sleep_morning(start)
             noon = datetime.combine(morning, time(12), tzinfo=offset)
             stop = min(end, noon)
-            add_interval(morning.isoformat(), source, provider, start, stop)
+            export = by_export.setdefault((morning.isoformat(), provider), {}).setdefault(exports.get(source_id, ""), [])
+            if is_asleep:  # awake or in bed still says that this Apple export has the night
+                export.append((start, stop, source))
             start = stop
+    for (night, provider), found in by_export.items():
+        for start, stop, source in found[max(found)]:
+            add_interval(night, source, provider, start, stop)
     last_apple = max((night for night, rank, _, _ in grouped if rank == fallback), default=None)
     nights = {}
     for (night, rank, source, _), intervals in sorted(grouped.items()):  # on a tie the higher rank stays
@@ -358,10 +376,16 @@ def stored_readings(samples, metrics, start=None, end=None) -> list[tuple]:
     sleep = type_id("sleep_hours")
     day = f"CASE type WHEN '{sleep}' THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') ELSE local_day END"
     rows = samples.execute(
-        f"SELECT type,source_id,source_name,unit,MAX({day}),MAX(MAX(CASE WHEN provider='apple' THEN {day} END)) "
-        f"OVER (PARTITION BY type,source_name),SUM(local_day BETWEEN ? AND ? AND value IS NOT NULL "
-        f"AND type<>'{sleep}' AND CASE type {cases or 'WHEN 0 THEN 0'} END IS NULL) FROM sample "
-        f"WHERE type IN ({','.join('?' * len(kinds))}) GROUP BY 1,2,3,4 ORDER BY 1,2,3,4",
+        f"WITH daily AS (SELECT type,source_id,source_name,unit,local_day,provider,MAX({day}) AS last,"
+        f"SUM(local_day BETWEEN ? AND ? AND value IS NOT NULL "
+        f"AND type<>'{sleep}' AND CASE type {cases or 'WHEN 0 THEN 0'} END IS NULL) AS unread FROM sample "
+        f"WHERE type IN ({','.join('?' * len(kinds))}) GROUP BY 1,2,3,4,5,6), "
+        "dated AS (SELECT d.*,COALESCE(e.exported,'') AS exported FROM daily AS d "
+        f"LEFT JOIN ({APPLE_EXPORTS}) AS e ON d.provider='apple' AND e.source_id=d.source_id) "
+        "SELECT type,source_id,source_name,unit,MAX(last),MAX(MAX(CASE WHEN provider='apple' THEN last END)) "
+        "OVER (PARTITION BY type,source_name),SUM(CASE WHEN provider<>'apple' OR exported=newest THEN unread ELSE 0 END) "
+        "FROM (SELECT *,MAX(exported) OVER (PARTITION BY type,local_day) AS newest FROM dated) "
+        "GROUP BY 1,2,3,4 ORDER BY 1,2,3,4",
         (str(start or date.min), str(end or date.max), *kinds))
     return [(kinds[row[0]], *tuple(row)[1:]) for row in rows]
 

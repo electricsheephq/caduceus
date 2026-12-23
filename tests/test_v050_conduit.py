@@ -28,6 +28,8 @@ def overview(metrics=("steps",), zone="America/Los_Angeles"):
 
 
 def server(*, device=None, days=None, nights=None, workouts=None):
+    if days is nights is workouts is None:
+        days = [{"date": DAY, "steps": 1}]  # a first sync with nothing in Conduit fails
     records = {"days": days or [], "nights": nights or [], "workouts": workouts or []}
 
     def call(args):
@@ -133,7 +135,10 @@ def test_daily_sleep_and_workout_rows_replace_on_overlap(samples, vault):
     new_sleep = samples.execute("SELECT * FROM sample WHERE type=?", (trends.type_id("sleep_hours"),)).fetchone()
     assert (new_sleep["id"], new_sleep["start_utc"], new_sleep["end_utc"]) == (
         sleep["id"], "2024-03-10T06:00:00Z", "2024-03-10T19:00:00Z")
-    assert samples.execute("SELECT count(*) FROM sample").fetchone()[0] == 4
+    # The day came back without the body fat and heart rate that were requested, so those two are gone.
+    assert second.counts["samples_deleted"] == 2
+    assert {row[0] for row in samples.execute("SELECT type FROM sample")} == {
+        trends.type_id("steps"), trends.type_id("sleep_hours")}
     assert samples.execute("SELECT count(*) FROM workout").fetchone()[0] == 1
     points = trends.trend(samples, "sleep_hours", bucket="day")["points"]
     assert [(point["day"], point["value"]) for point in points] == [(DAY, 13)]

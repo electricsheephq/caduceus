@@ -156,18 +156,25 @@ defaults to `health-auto-export`. If your server has another name, put that name
 `hae_mcp_server` to it too: the allowlist grants access, and the setting picks the server. `hae_backfill_days`
 defaults to 90 for the first sync, and a first sync that fails or is interrupted keeps that start for the next try.
 Later syncs start two days before the last day read in full. A day whose reply was too large is read again by the
-next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. When
+next sync. A sync in which no reply could be read fails and says so, and the next one reads those days again. If only some
+replies could not be read, later syncs ask for those days up to three more times, then say once that they are missing.
+If one kind of data was never readable, those days are asked for again as soon as it is. A
+sync whose replies were all empty does not count its days as read. When
 the server answers with an error, Caduceus reports a fixed message and never passes on the server's own text.
 The sync asks for whole days in the phone's own time zone. If no entry of one kind (health metrics, sleep or
 workouts) can be read, the sync fails, says which kind, and the next one reads those days again.
 If a file holds a night's sleep summary and that night's stages from the same source, the summary is used, so the
-night counts once.
+night counts once. On its first and last day a file replaces only the time it covers, so a morning and an evening export
+add up. An older file never replaces data that goes later in the day; the import then says which days it kept.
 
 ### Conduit
 
 Install the `conduit_push` plugin in the same Hermes profile. Turn on Health sharing in the Conduit app on your
 iPhone and let it sync. In the main conversation, ask for `caduceus_capture op=sync source=conduit`. The first sync
-reads 365 days by default (`conduit_backfill_days`). Later syncs start two days before the last synced day.
+reads 365 days by default (`conduit_backfill_days`). Later syncs read again from 62 days before the last successful sync
+(or `conduit_backfill_days`, if shorter), so a day that reached Conduit late is still picked up. A first sync that finds
+no values fails, and the next one reads those days again. If you delete a value on the phone, such as a weight, the next
+sync removes it here too, unless Conduit sends nothing else for that day or says its reply is incomplete.
 Caduceus reads the data already in Hermes, so the phone can be offline during this step.
 
 Caduceus copies Conduit's day buckets, sleep nights and workouts into the vault. From there, Caduceus's own privacy
@@ -250,6 +257,7 @@ each trend metric and day, the default order is Apple Health export, Conduit, EV
 Export, then Oura. Sleep hours prefer Oura first. An Apple Health export stops part-way through its last day. Where it
 ranks best on that day, steps, energy, protein and sleep take the largest total of any source. To change a metric's order, add a
 `source_preference` entry such as `steps:conduit,apple,hae,oura`.
+After a newer Apple Health export, each day and metric answers with that export; days it has nothing for keep the older one's.
 
 ## Tools
 

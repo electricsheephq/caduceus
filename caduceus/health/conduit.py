@@ -18,6 +18,7 @@ PARSER = "conduit_sync"
 PARSER_VERSION = "1"
 MISSING = "Conduit is not installed in this Hermes profile."
 CONDUIT_PLUGIN = "conduit_push"  # the Conduit plugin that provides the conduit_health tool
+_REREAD_DAYS = 62  # as EVA01: a phone may upload up to 60 days late, plus a day each way for time zones
 _UNKNOWN_TOOL = "Unknown tool: conduit_health"  # Hermes's reply when no conduit_health tool is registered
 _CTX = ContextVar("caduceus_conduit_ctx", default=None)
 _ERRORS = {
@@ -158,12 +159,22 @@ def _sample(source_id, label, kind, unit, start, end, offset, day, key, *, value
             day, value, text, _key(key))
 
 
-def _day_rows(entry, names, zone, device, source_id, label, counts):
+def _incomplete(sent):
+    return bool(sent.get("error") or sent.get("partial"))
+
+
+def _day_rows(entry, names, zone, device, source_id, label, counts, absent):
     day = _day(entry["date"])
     start = datetime.combine(day, time.min, zone)
     end = datetime.combine(day + timedelta(days=1), time.min, zone)
     for name in names:
         raw = entry.get(name)
+        suffix, unit = _METRICS[name]
+        kind = "HKQuantityTypeIdentifier" + suffix
+        key = ["conduit", device, kind, entry["date"]]
+        if raw is None:
+            absent[_key(key)] = name in entry  # requested, but no value: sent as null, or left out
+            continue
         if isinstance(raw, dict):
             raw = raw.get("avg")
         if raw is None:
@@ -173,12 +184,9 @@ def _day_rows(entry, names, zone, device, source_id, label, counts):
         except _EntryError as exc:
             _skip_entry(counts, "metrics", exc.code)
             continue
-        suffix, unit = _METRICS[name]
         if name == "body_fat_percentage" and value > 1:
             value /= 100
-        kind = "HKQuantityTypeIdentifier" + suffix
-        yield _sample(source_id, label, kind, unit, start, end, start.utcoffset(), entry["date"],
-                      ["conduit", device, kind, entry["date"]], value=value)
+        yield _sample(source_id, label, kind, unit, start, end, start.utcoffset(), entry["date"], key, value=value)
 
 
 def _sleep_row(entry, zone, device, source_id, label):
@@ -221,7 +229,7 @@ def _workout_row(entry, device, source_id):
             json.dumps(stats, sort_keys=True), _key(["conduit", "workout", device, name, first, last]))
 
 
-def _ingest(samples, entries, action, names, zone, device, source_id, label, seen, counts, cancel):
+def _ingest(samples, entries, action, names, zone, device, source_id, label, seen, counts, cancel, window):
     kind = _KINDS[action]
     tally = counts["entries_by_kind"][kind]
     rows = []
@@ -232,8 +240,14 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
             entry = {}
         try:
             if action == "daily":
-                day_rows = list(_day_rows(entry, names, zone, device, source_id, label, counts))
+                absent = {}
+                day_rows = list(_day_rows(entry, names, zone, device, source_id, label, counts, absent))
                 rows.extend(day_rows)
+                unread = _incomplete(entry) or any(
+                    isinstance(value, (dict, list)) for name, value in entry.items() if name not in _METRICS)
+                if window and window[0] <= _day(entry["date"]) <= window[1] and not unread:
+                    # A null says the phone has no value. A name left out says so only beside a value we did read.
+                    delete_keys.update(key for key, sent in absent.items() if sent or day_rows)
                 tally["parsed"] += len(day_rows)
                 continue
             if action == "sleep":
@@ -248,6 +262,8 @@ def _ingest(samples, entries, action, names, zone, device, source_id, label, see
             continue
         rows.append(row)
         tally["parsed"] += 1
+    if action == "daily":
+        delete_keys -= {row[-1] for row in rows}  # a value sent in the same reply wins
     if not rows and not delete_keys:
         return
     _check_cancel(cancel)
@@ -328,7 +344,8 @@ def _read_windows(call, samples, vault, run, device, label, names, zone, since, 
             warnings.append(f"{action} {start} to {end}: no data in the reply")
         else:
             readable += 1
-            _ingest(samples, entries, action, batch, zone, device, run.source_id, label, seen, counts, cancel)
+            _ingest(samples, entries, action, batch, zone, device, run.source_id, label, seen, counts, cancel,
+                    None if _incomplete(reply) else (start, end))
         sources.update_progress(vault, run.id, {"windows_done": counts["windows"], "windows_total": total})
     bad_kinds = {_KINDS[action] for action in unreadable}
     bad_kinds.update(kind for kind, tally in counts["entries_by_kind"].items() if tally["skipped"] and not tally["parsed"])
@@ -363,6 +380,17 @@ def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None,
             try:
                 since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts,
                                     first_retry_since=_first_retry_start(vault, device_id))
+                last_success = vault.execute(
+                    "SELECT json_extract(counts_json,'$.through') FROM import_run WHERE source_id=? AND parser=? "
+                    "AND status='succeeded' ORDER BY id DESC LIMIT 1", (src.id, PARSER)).fetchone()
+                if last_success is not None:
+                    reread = date.fromisoformat(last_success[0]) - timedelta(
+                        days=max(2, min(_REREAD_DAYS, backfill_days)))
+                    since = max(min(since, reread), today - timedelta(days=3650))
+                    counts["since"] = since.isoformat()
+                    with write_txn(vault):  # an interrupted run keeps the start it actually used
+                        vault.execute("UPDATE import_run SET counts_json=json_set(counts_json,'$.since',?) WHERE id=?",
+                                      (counts["since"], run.id))
                 _check_reply(overview)
                 if not device:
                     raise _ConduitError("Conduit's overview could not be read. The next sync reads these days again.")
@@ -375,6 +403,10 @@ def sync_conduit(call, samples, vault, *, backfill_days, today, preference=None,
                 names = [name for name in _METRICS if isinstance(metrics, dict) and name in metrics]
                 status = _read_windows(call, samples, vault, run, device_id, label, names, zone, since, today,
                                        counts, warnings, cancel)
+                if status == "succeeded" and last_success is None and not any(
+                        tally["parsed"] for tally in counts["entries_by_kind"].values()):
+                    status = "failed"  # nothing in Conduit yet: keep these days for the next sync
+                    warnings.append("Conduit has no health data for these days yet. The next sync reads them again.")
             except _Cancelled:
                 raise
             except _ConduitError as exc:

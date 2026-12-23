@@ -812,10 +812,12 @@ def test_daily_syncs_with_old_unreadable_windows_do_not_drift(samples, vault):
     def call(tool, args):
         calls.append((tool, dict(args)))
         start = date.fromisoformat(args["start"][:10])
-        return {"ok": True, "result": "No data" if start < first_data else {"data": {}}}
+        if start < first_data:
+            return {"ok": True, "result": "No data"}
+        return {"ok": True, "result": payload(metric(day=str(start)))} if args.get("aggregate") else empty(tool, args)
 
     previous = None
-    call_counts = []
+    call_counts, calls_warned = [], []
     for day in range(5):
         calls.clear()
         today = TODAY + timedelta(days=day)
@@ -829,8 +831,11 @@ def test_daily_syncs_with_old_unreadable_windows_do_not_drift(samples, vault):
             assert any(args.get("metrics") == "sleep_analysis" and
                        date.fromisoformat(args["start"][:10]) < first_data for _, args in calls)
         call_counts.append(len(calls))
+        calls_warned.append("".join(w for w in out.warnings if "no longer ask" in w))
         previous = out
-    assert call_counts[1:] == [3] * 4
+    assert call_counts[1:4] == [call_counts[1]] * 3 and 3 < call_counts[1] < call_counts[0]  # the old days, 3 more times
+    assert "no longer ask for them: quantity " in calls_warned[3] and calls_warned[0] == calls_warned[4] == ""
+    assert call_counts[4] == 3
 
 
 def test_all_unreadable_sync_after_success_retries_same_start(samples, vault):
