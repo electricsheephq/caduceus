@@ -2,33 +2,45 @@
 
 Off unless ``refresh_after_hours`` is set. It runs the ordinary ``op=sync`` with the caller's session, so a source that
 answers only the main conversation still decides for itself, and nothing goes anywhere a sync you ask for wouldn't go.
-Each source has its own age. One sync serves every question asked meanwhile, and no question waits longer than
-``WAIT_S`` after it began; the sync then finishes in the background.
+Each source has its own age and its own job; the jobs take turns. A question waits at most ``WAIT_S``, and the sync then
+finishes in the background. What an answer says about a source comes from the record of its syncs, not from memory.
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 
 from .core import jobs, paths
-from .core.db import open_samples, open_vault
+from .core.db import open_samples, open_vault, write_txn
 from .core.policy import Category, allowed
 
 LOG = logging.getLogger(__name__)
 WAIT_S = 10.0
 RETRY_S = 900.0         # after a try that failed, was refused or brought nothing for today
+_LONGEST_S = 1800.0     # how long a job follows a sync that outlives its call
 _HAE_LIVE_DAYS = 30     # Health Auto Export can't be asked whether it is still in use
 _MORNING = 5            # before this hour nobody expects today's data
 _SOURCES = {"oura": ("oura_sync", "Oura"), "conduit": ("conduit_sync", "Conduit"),
             "eva01": ("eva01_sync", "EVA01 Connect"), "hae": ("hae_sync", "Health Auto Export")}
 _OURA_OPS = ("scores", "tags", "oura", "sleep_timing", "recovery", "strain", "breathing_review", "checkin")
-_REFUSED = ("subagent", "unauthorized")
-_LOCK = threading.Lock()
-_tried: dict = {}       # (data folder, source) -> (monotonic time, outcome, session)
-_began: dict = {}       # data folder -> monotonic time
+_OURA_SHARED = ("steps", "active_energy", "sleep_hours")   # the only metrics Oura and the phone sources both answer
+_NIGHT_OPS = ("scores", "sleep_timing", "recovery", "breathing_review", "checkin", "check", "brief")
+_UNREAD = ("windows_failed", "windows_skipped", "windows_empty", "documents_skipped", "entries_skipped")
+_TURN = threading.Lock()
+_began: dict = {}       # job key -> monotonic time
+_no_record: dict = {}   # (data folder, source, "failed" or "nothing_shared", or "refused" and the session) -> when
+
+
+class Source(NamedTuple):
+    good: datetime          # when the last good sync began
+    failed: datetime | None  # when a newer sync failed
+    unread: bool            # the last sync could not read everything
+    newest: str             # the newest day it has sent; for Oura the newest night
 
 
 def _hours(ctx) -> float:
@@ -38,40 +50,49 @@ def _hours(ctx) -> float:
     return hours if isinstance(hours, (int, float)) and not isinstance(hours, bool) and hours > 0 else 0
 
 
-def _recent(args) -> bool:
-    """Whether the question reaches yesterday or later. A malformed date is the tool's own error to report."""
-    limit = date.today() - timedelta(days=1)
+def _recent(ctx, args) -> bool:
+    """Whether the question reaches yesterday or later. A bad date or drug is the tool's own error to report."""
+    from . import ops
+
+    limit, op = date.today() - timedelta(days=1), args.get("op")
+    if op == "check":
+        return True
     try:
-        for key in ("end", "to"):
-            if args.get(key) and date.fromisoformat(str(args[key])[:10]) < limit:
-                return False
-        if args.get("op") == "compare" and args.get("pivot"):
-            after = args.get("after_days") or 365  # a compare without after_days covers at most 365 days
-            return date.fromisoformat(str(args["pivot"])[:10]) + timedelta(days=int(after) - 1) >= limit
-    except (ValueError, TypeError, OverflowError):
+        if op == "compare":
+            pivot = ops._date(args.get("pivot"), "pivot")
+            if pivot is None:
+                with ops._Store() as store:
+                    pivot, _ = ops._drug_start(store.vault, str(args.get("drug") or "").strip(), ops.policy_for(ctx))
+            # Without after_days a compare covers at most 365 days.
+            return pivot is not None and pivot + timedelta(days=int(args.get("after_days") or 365) - 1) >= limit
+        ends = [ops._date(args.get(key), key) for key in ("end", "to")]
+    except (ops.ToolError, ValueError, TypeError, OverflowError):
         return False
-    return True
+    return all(end is None or end >= limit for end in ends)
 
 
-def sources_for(tool, args) -> tuple:
+def sources_for(ctx, tool, args) -> tuple:
     """The live sources that can change this answer; none for DNA, labs, records or a time long past."""
-    op = args.get("op")
+    from .health import oura_metrics, trends
+
+    op, metric = args.get("op"), str(args.get("metric") or "").strip()
     if tool == "caduceus_capture":
         return tuple(_SOURCES) if op == "brief" else ()
-    if tool != "caduceus_trend" or not _recent(args):
+    if tool != "caduceus_trend" or (op == "oura" and not args.get("collection")):
         return ()
     if op in _OURA_OPS:
-        return ("oura",)
-    if op == "check":
-        return tuple(_SOURCES)
-    if op in ("series", "compare"):
-        from .health import oura_metrics, trends
-
-        metric = str(args.get("metric") or "").strip()
-        if metric in oura_metrics.NEW_METRICS or (metric in trends.METRICS and trends.METRICS[metric][0].startswith("oura:")):
-            return ("oura",)
-        return tuple(_SOURCES) if metric in trends.METRICS else ()
-    return ()
+        names = ("oura",)
+    elif op == "check":
+        names = tuple(_SOURCES)
+    elif op not in ("series", "compare"):
+        names = ()
+    elif metric in oura_metrics.NEW_METRICS or trends.METRICS.get(metric, ("",))[0].startswith("oura:"):
+        names = ("oura",)
+    elif metric in trends.METRICS:
+        names = tuple(name for name in _SOURCES if name != "oura" or metric in _OURA_SHARED)
+    else:
+        names = ()
+    return names if names and _recent(ctx, args) else ()
 
 
 def _in_use(ctx, name, good) -> bool:
@@ -86,25 +107,42 @@ def _in_use(ctx, name, good) -> bool:
     return datetime.now(UTC) - good < timedelta(days=_HAE_LIVE_DAYS)
 
 
-def _good(names) -> dict:
-    """When each source's last good sync began. A source nobody has synced yet stays the user's own step."""
-    with closing(open_vault()) as vault:
-        rows = dict(vault.execute("SELECT parser,max(started_at) FROM import_run WHERE status='succeeded' GROUP BY parser"))
-    return {name: datetime.fromisoformat(rows[_SOURCES[name][0]]) for name in names if rows.get(_SOURCES[name][0])}
+def _states(home, names) -> dict:
+    """What is on record for each source. One that nobody has synced yet stays the user's own step."""
+    from .health.trends import type_id
+
+    found = {}
+    with jobs.preparing(), closing(open_vault()) as vault, closing(open_samples()) as samples:
+        for name in names:
+            parser = _SOURCES[name][0]
+            good = vault.execute("SELECT max(started_at) FROM import_run WHERE parser=? AND status='succeeded'", (parser,)).fetchone()[0]
+            if good is None:
+                continue
+            good = datetime.fromisoformat(good)
+            status, started, finished, counts = vault.execute(
+                "SELECT status,started_at,finished_at,counts_json FROM import_run WHERE parser=? AND status<>'running' "
+                "ORDER BY id DESC LIMIT 1", (parser,)).fetchone()
+            failed = None
+            # One of several devices that failed in the same sync has its own note (ops._sync_notes).
+            if status != "succeeded" and datetime.fromisoformat(started) - good > timedelta(minutes=1):
+                failed = datetime.fromisoformat(finished or started)
+            unrecorded = _no_record.get((home, name, "failed"))
+            if unrecorded and unrecorded > good:
+                failed = max(failed or unrecorded, unrecorded)
+            counts = json.loads(counts or "{}")
+            today = date.today().isoformat()
+            if name == "oura":
+                newest = samples.execute("SELECT max(day) FROM oura_document WHERE collection='sleep' AND day<=?", (today,))
+            else:  # a night belongs to the day it ends, as in trends
+                newest = samples.execute(
+                    "SELECT max(day) FROM (SELECT CASE type WHEN ? THEN date(end_utc,(tz_offset_min*60+43199)||' seconds') "
+                    "ELSE local_day END AS day FROM sample WHERE provider=?) WHERE day<=?", (type_id("sleep_hours"), name, today))
+            found[name] = Source(good, failed, any(counts.get(key) for key in _UNREAD), newest.fetchone()[0] or "")
+    return found
 
 
-def _newest(names) -> dict:
-    """The newest day each source has sent: for Oura the newest night, else the newest day with any reading."""
-    with closing(open_samples()) as samples:
-        found = {name: samples.execute("SELECT max(day) FROM oura_document WHERE collection='sleep'").fetchone()[0]
-                 if name == "oura" else
-                 samples.execute("SELECT max(date(start_utc, tz_offset_min || ' minutes')) FROM sample WHERE provider=?",
-                                 (name,)).fetchone()[0] for name in names}
-    return {name: day for name, day in found.items() if day}
-
-
-def _refused(ctx, name, session_id) -> bool:
-    """Ask first, so a scheduled job or a helper leaves no failed sync behind."""
+def _overview_error(ctx, name, session_id) -> str | None:
+    """Ask first, so a scheduled job, a helper or a phone that shares nothing leaves no failed sync behind."""
     from .health import conduit, eva01
 
     if name == "eva01":
@@ -112,88 +150,125 @@ def _refused(ctx, name, session_id) -> bool:
     elif name == "conduit":
         reply = conduit.dispatch_conduit({"action": "overview"}, session_id=session_id, ctx=ctx)
     else:
-        return False
-    return isinstance(reply, dict) and reply.get("error") in _REFUSED
+        return None
+    error = reply.get("error") if isinstance(reply, dict) else None
+    return "refused" if error in ("subagent", "unauthorized") else error if error == "nothing_shared" else None
 
 
-def _sync_one(ctx, name, session_id) -> str:
+def _sync(ctx, home, name, session_id) -> None:
     from . import ops
 
-    try:
-        if _refused(ctx, name, session_id):
-            return "refused"
-        status = ops._bound_sync(ctx, {"op": "sync", "source": name}, session_id).get("status")
-    except Exception as exc:  # the answer from stored data matters more
-        LOG.info("sync before an answer failed for %s (%s)", name, type(exc).__name__)
-        return "failed"
-    return status if status in ("succeeded", "running", "busy") else "failed"
+    parser = _SOURCES[name][0]
+    with _TURN:
+        try:
+            if error := _overview_error(ctx, name, session_id):
+                _no_record[(home, name, error) + ((session_id,) if error == "refused" else ())] = datetime.now(UTC)
+                return
+            status = ops._bound_sync(ctx, {"op": "sync", "source": name}, session_id).get("status")
+            deadline = time.monotonic() + _LONGEST_S
+            while status in ("running", "busy") and _active(parser) and time.monotonic() < deadline:
+                time.sleep(0.2)
+        except Exception as exc:  # the answer from stored data matters more
+            LOG.info("sync before an answer failed for %s (%s)", name, type(exc).__name__)
+            _no_record[home, name, "failed"] = datetime.now(UTC)
+        with closing(open_vault()) as vault, write_txn(vault):  # nobody may have seen it fail: the next op=sync says so
+            vault.execute("UPDATE import_run SET progress_json=json_remove(progress_json,'$.reported') WHERE id="
+                          "(SELECT max(id) FROM import_run WHERE parser=?) AND status IN ('failed','interrupted') "
+                          "AND progress_json IS NOT NULL", (parser,))
 
 
-def _outcome(home, name, session_id) -> str | None:
-    """What the last try brought, while it still counts. A refusal counts only for the conversation that got it."""
-    at, outcome, session = _tried.get((home, name), (None, None, None))
-    if at is None or time.monotonic() - at >= RETRY_S or (outcome == "refused" and session != session_id):
-        return None
-    return outcome
+def _active(parser) -> bool:
+    """Whether a sync of this kind runs in this process, for example one the user asked for."""
+    with jobs._LOCK:
+        return any(key.startswith(parser.replace("_", "-")) and job.is_alive() for key, job in jobs._ACTIVE.items())
 
 
-def _due(home, name, good, newest, hours, session_id) -> bool:
-    if _outcome(home, name, session_id):
-        return False
-    age = datetime.now(UTC) - good[name]
-    return age >= timedelta(hours=hours) or (age >= timedelta(seconds=RETRY_S) and _waiting_for_today(name, newest))
+def _waiting_for_today(source) -> bool:
+    return datetime.now().hour >= _MORNING and source.newest < date.today().isoformat()
 
 
-def _waiting_for_today(name, newest) -> bool:
-    return name != "hae" and datetime.now().hour >= _MORNING and newest.get(name, "") < date.today().isoformat()
+def _just(when) -> bool:
+    return when is not None and datetime.now(UTC) - when < timedelta(seconds=RETRY_S)
+
+
+def _unanswered(home, name, session_id, source) -> str | None:
+    """Why the source gave nothing at a recent try that left no record. A refusal counts for that conversation only."""
+    for kind, key in (("subagent", (home, name, "refused", session_id)), ("nothing_shared", (home, name, "nothing_shared"))):
+        when = _no_record.get(key)
+        if _just(when) and when > source.good:
+            return kind
+    return None
 
 
 def refresh(ctx, tool, args, session_id=None) -> list[str]:
     """Sync what is due, then say per source what the answer could not include."""
     from . import ops
+    from .health import oura_auth, oura_metrics
 
-    hours = _hours(ctx)
-    names = sources_for(tool, args) if hours else ()
-    if not names or not allowed(ops.policy_for(ctx), Category.WELLNESS):
+    hours, until = _hours(ctx), time.monotonic() + WAIT_S
+    if not hours or not allowed(ops.policy_for(ctx), Category.WELLNESS):
         return []
-    chosen = ops._sync_sources(ctx)
-    good = {name: at for name, at in _good([n for n in names if "auto" in chosen or n in chosen]).items()
-            if _in_use(ctx, name, at)}
-    home, key = str(paths.data_dir()), "refresh"
-    newest = _newest(good)
-    with _LOCK:
-        due = [name for name in good if _due(home, name, good, newest, hours, session_id)]
-        if due and not jobs.is_active(key):
-            def run():
-                for name in due:
-                    outcome = _sync_one(ctx, name, session_id)
-                    _tried[home, name] = time.monotonic(), outcome, session_id
+    chosen, metric = ops._sync_sources(ctx), str(args.get("metric") or "")
+    names = [name for name in sources_for(ctx, tool, args) if "auto" in chosen or name in chosen]
+    if not names:
+        return []
+    home, nights = str(paths.data_dir()), args.get("op") in _NIGHT_OPS or "sleep" in metric or metric.startswith("night_")
+    extension = args.get("op") in _OURA_OPS or metric in oura_metrics.NEW_METRICS  # stored by a second Oura pass
+    reconnect = "oura" in names and oura_auth.status()["needs_reconnect"]
+    keys = {name: f"refresh:{home}:{name}" for name in names}
 
-            _began[home] = time.monotonic()
-            jobs.submit(key, run, wait_s=0)
-    if home in _began:
-        jobs.join(key, max(0.0, _began[home] + WAIT_S - time.monotonic()))
-    about_nights = names == ("oura",) or "sleep" in str(args.get("metric"))
-    return _notes(home, good, hours, session_id, jobs.is_active(key), about_nights)
+    def look():
+        return {name: source for name, source in _states(home, names).items() if _in_use(ctx, name, source.good)}
+
+    def due(name, source):
+        age = datetime.now(UTC) - source.good
+        if (name == "oura" and reconnect) or _just(source.failed) or _unanswered(home, name, session_id, source):
+            return False
+        return age >= timedelta(hours=hours) or (
+            not _just(source.good) and (nights or name != "oura") and _waiting_for_today(source))
+
+    def pending(name):
+        return jobs.is_active(keys[name]) or (name == "oura" and extension and jobs.is_active("oura-ext"))
+
+    states = look()
+    for _ in range(2):  # a second time for a source that another conversation's job could not read
+        for name, source in states.items():
+            if due(name, source) and not jobs.is_active(keys[name]):
+                _began[keys[name]] = time.monotonic()
+                jobs.submit(keys[name], lambda name=name: _sync(ctx, home, name, session_id), wait_s=0)
+        waited = [name for name in states if pending(name)]
+        for name in waited:
+            end = min(until, _began.get(keys[name], time.monotonic()) + WAIT_S)
+            jobs.join(keys[name], max(0.0, end - time.monotonic()))
+            if name == "oura" and extension:
+                jobs.join("oura-ext", max(0.0, end - time.monotonic()))
+        if not waited:
+            break
+        states = look()
+    return [note for name, source in states.items()
+            if (note := _note(home, name, source, hours, session_id, pending(name), name == "oura" and reconnect, nights))]
 
 
-def _notes(home, before, hours, session_id, running, about_nights) -> list[str]:
-    good, newest, notes = _good(before), _newest(before), []
-    for name, at in good.items():
-        label = _SOURCES[name][1]
-        old = datetime.now(UTC) - at >= timedelta(hours=hours)
-        stored = f"{label}: the data here is from the sync of {at.astimezone():%Y-%m-%d %H:%M}."
-        outcome = _outcome(home, name, session_id)
-        if old and (running or outcome in ("running", "busy")):
-            notes.append(f"{stored} A new sync is still running; ask again in a minute.")
-        elif outcome == "failed":
-            notes.append(f"{stored} A newer sync failed. Caduceus tries again at a question in about {RETRY_S / 60:.0f} minutes.")
-        elif outcome == "refused":
-            notes.append(f"{stored} {label} can be read only from the main conversation.")
-        elif not old and _waiting_for_today(name, newest) and name in newest and (name != "oura" or about_nights):
-            notes.append(
-                f"Oura: read at {at.astimezone():%H:%M} without a problem, but it has no night after {newest[name]} yet. "
-                "The ring may not have passed it on to the Oura app." if name == "oura" else
-                f"{label}: read at {at.astimezone():%H:%M} without a problem, but the phone hasn't sent anything after "
-                f"{newest[name]} yet.")
-    return notes
+def _note(home, name, source, hours, session_id, running, reconnect, nights) -> str | None:
+    from .health import conduit, eva01, oura_auth
+
+    label, at = _SOURCES[name][1], source.good.astimezone()
+    stored = f"{label}: the data here is from the sync of {at:%Y-%m-%d %H:%M}."
+    if running:
+        return f"{stored} A new sync is still running; ask again in a minute."
+    if reconnect:
+        return f"{stored} {oura_auth.RECONNECT}"
+    if reason := _unanswered(home, name, session_id, source):
+        return f"{stored} {(conduit if name == 'conduit' else eva01)._ERRORS[reason]}"
+    if source.failed:
+        return f"{stored} A newer sync failed. Caduceus tries again at a question about {RETRY_S / 60:.0f} minutes later."
+    if datetime.now(UTC) - source.good >= timedelta(hours=hours):
+        return stored
+    if source.unread or not source.newest or not _waiting_for_today(source) or (name == "oura" and not nights):
+        return None
+    read = f"{label}: read at {at:%H:%M} without a problem, but"
+    if name == "oura":
+        return f"{read} it has no night after {source.newest} yet. The ring may not have passed it on to the Oura app."
+    if name == "hae":
+        return f"{read} it had nothing after {source.newest} yet."
+    return f"{read} the phone hasn't sent anything after {source.newest} yet."

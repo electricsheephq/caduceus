@@ -25,7 +25,8 @@ class World:
 
     def __init__(self, ctx):
         self.ctx, self.nights, self.steps, self.asked, self.phone_asked = ctx, [night(YESTERDAY, 7)], {str(YESTERDAY): 9000}, 0, 0
-        self.down, self.gate, self.cut = False, None, False
+        self.down, self.gate, self.cut, self.shares, self.heart = False, None, False, True, []
+        self.sleep, self.phones = [], ["d"]
 
     def oura(self, request, *, timeout=None):
         import io
@@ -41,17 +42,21 @@ class World:
         if name == "personal_info":
             return io.BytesIO(b'{"id": "invented"}')
         rows = [n for n in self.nights if query["start_date"][0] <= n["day"] <= query["end_date"][0]] if name == "sleep" else []
+        if name == "heartrate":
+            rows = self.heart
         return io.BytesIO(json.dumps({"data": rows, "next_token": None}).encode())
 
     def phone(self, args, session_id=None, **_kw):
         self.phone_asked += 1
         if session_id != "main":
             return json.dumps({"ok": False, "error": "subagent"})
+        if not self.shares:
+            return json.dumps({"ok": False, "error": "nothing_shared"})
         if args["kind"] == "overview":
-            return json.dumps({"ok": True, "devices": [{"id": "d", "name": "Phone", "time_zone": "UTC"}]})
-        if self.cut:
+            return json.dumps({"ok": True, "devices": [{"id": i, "name": f"Phone {i}", "time_zone": "UTC"} for i in self.phones]})
+        if self.cut is True or self.cut == args["device_id"]:
             return "cut off"
-        days = [{"date": day, "steps": n} for day, n in self.steps.items()] if args["kind"] == "daily" else []
+        days = {"daily": [{"date": day, "steps": n} for day, n in self.steps.items()], "sleep": self.sleep}.get(args["kind"], [])
         return json.dumps({"ok": True, {"daily": "days", "sleep": "nights", "workouts": "workouts"}[args["kind"]]: days})
 
     def call(self, tool="caduceus_trend", session="main", **args):
@@ -64,8 +69,9 @@ class World:
         return {p["day"]: p["value"] for p in reply.get("points", [])}, " ".join(reply.get("notes", []))
 
     def settle(self):
-        for key in ("refresh", "oura-sync", "oura-ext", "eva01-sync:d"):
-            assert jobs.join(key, 30)
+        while jobs.any_active():
+            for key in list(jobs._ACTIVE):
+                assert jobs.join(key, 30)
 
     def age(self, hours, parser="%"):
         self.settle()
@@ -74,7 +80,7 @@ class World:
         vault.execute("UPDATE import_run SET started_at=?,finished_at=? WHERE parser LIKE ?", (at, at, parser))
         vault.commit()
         vault.close()
-        fresh._tried.clear()
+        fresh._no_record.clear()
 
     def statuses(self, parser):
         vault = open_vault()
@@ -85,7 +91,7 @@ class World:
 
 
 @pytest.fixture
-def world(fake_ctx, monkeypatch):
+def world(fake_ctx, monkeypatch, caplog):
     world = World(fake_ctx)
     monkeypatch.setattr(oura, "open_request", world.oura)
     monkeypatch.setattr(oura_auth, "open_request", world.oura)
@@ -99,12 +105,13 @@ def world(fake_ctx, monkeypatch):
     for source in ("oura", "eva01"):
         assert world.call("caduceus_capture", op="sync", source=source)["status"] == "succeeded"
     world.settle()
-    fresh._tried.clear()
+    fresh._no_record.clear()
     fresh._began.clear()
     yield world
     if world.gate:
         world.gate.set()
     world.settle()
+    assert "could not check how old" not in caplog.text  # tools.py would hide the error from the answer
 
 
 def test_off_by_default(world):
@@ -231,7 +238,7 @@ def test_a_scheduled_job_leaves_no_failed_phone_sync_behind(world):
     world.age(10)
     values, notes = world.ask("steps", session="cron-7")
     assert values == {str(YESTERDAY): 9000}
-    assert "EVA01 Connect can be read only from the main conversation" in notes
+    assert "EVA01 Connect shares health data only with the main conversation" in notes
     assert world.statuses("eva01_sync") == ["succeeded"]
 
 
@@ -260,9 +267,11 @@ def test_sources_never_synced_or_left_out_stay_the_users_step(world):
     assert world.statuses("oura_sync") == ["succeeded", "succeeded"]
 
 
-def test_the_check_never_costs_the_answer(world, monkeypatch):
-    monkeypatch.setattr(fresh, "_good", lambda _names: 1 / 0)
+def test_the_check_never_costs_the_answer(world, monkeypatch, caplog):
+    monkeypatch.setattr(fresh, "_states", lambda *_: 1 / 0)
     assert world.ask("sleep_hours")[0] == {str(YESTERDAY): 7}
+    assert "could not check how old" in caplog.text
+    caplog.clear()
 
 
 def test_the_brief_syncs_too(world):
@@ -270,3 +279,127 @@ def test_the_brief_syncs_too(world):
     assert world.call("caduceus_capture", op="brief").get("path")
     assert world.statuses("oura_sync") == ["succeeded", "succeeded"]
     assert open_samples().execute("SELECT count(*) FROM sample").fetchone()[0] and trends.METRICS
+
+
+# ---------------------------------------------------------------- what the notes may claim
+
+def test_a_sync_the_user_ran_afterwards_ends_the_failure_note(world):
+    world.age(10)
+    world.down = True
+    assert "Oura" in world.ask("sleep_hours")[1]
+    world.down = False
+    world.nights.append(night(TODAY, 8))
+    assert world.call("caduceus_capture", op="sync", source="oura")["status"] == "succeeded"
+    values, notes = world.ask("sleep_hours")
+    assert values[str(TODAY)] == 8 and "Oura" not in notes
+
+
+def test_a_sync_that_outlives_its_call_and_then_fails_is_called_failed(world, monkeypatch):
+    from caduceus import ops
+
+    monkeypatch.setattr(ops, "IMPORT_WAIT_S", 0.1)
+    monkeypatch.setattr(fresh, "WAIT_S", 0.5)
+    world.age(10)
+    world.gate, world.down = threading.Event(), True
+    assert "still running" in world.ask("sleep_score")[1]
+    world.gate.set()
+    world.settle()
+    notes = world.ask("sleep_score")[1]
+    assert "A newer sync failed" in notes and "running" not in notes
+
+
+def test_one_failed_phone_of_two_is_not_a_failed_app(world):
+    world.phones = ["d", "e"]
+    world.age(10)
+    world.cut = "e"
+    notes = world.ask("steps")[1]
+    assert "Phone e" in notes and "A newer sync failed" not in notes
+
+
+def test_a_source_that_was_not_started_is_not_running(world, monkeypatch):
+    monkeypatch.setattr(fresh, "WAIT_S", 0.3)
+    world.age(10)
+    world.gate = threading.Event()
+    assert "Oura" in world.call(op="scores")["notes"][-1]
+    world.steps[str(TODAY)] = 1200
+    world.gate.set()
+    monkeypatch.setattr(fresh, "WAIT_S", 10)
+    values, notes = world.ask("steps")
+    assert values[str(TODAY)] == 1200 and "EVA01" not in notes
+
+
+def test_two_questions_at_once_both_get_their_sources(world):
+    world.age(10)
+    world.steps[str(TODAY)] = 1200
+    world.nights.append(night(TODAY, 8))
+    world.gate, found = threading.Event(), {}
+    asked = [threading.Thread(target=lambda m=m: found.update({m: world.ask(m)[0]})) for m in ("sleep_score", "steps")]
+    for thread in asked:
+        thread.start()
+    world.gate.set()
+    for thread in asked:
+        thread.join(30)
+    assert found["steps"][str(TODAY)] == 1200
+
+
+def test_the_second_oura_pass_belongs_to_the_answer(world):
+    world.age(10)
+    world.heart = [{"timestamp": f"{TODAY}T00:05:00+00:00", "bpm": 61, "source": "awake"}]
+    world.nights.append(night(TODAY, 8))
+    values, notes = world.ask("heart_rate_oura")
+    assert values.get(str(TODAY)) == 61 or "still running" in notes
+
+
+@pytest.mark.parametrize(("start", "after", "syncs"), [("2020-01-05", 28, False), (str(TODAY - timedelta(days=40)), None, True)])
+def test_compare_with_a_drug_goes_by_its_start(world, start, after, syncs):
+    world.call("caduceus_capture", op="medication", drug="semaglutide", event="start", date=start, confirm=True)
+    world.age(10)
+    before = world.phone_asked
+    world.call(op="compare", metric="steps", drug="semaglutide", **({"after_days": after} if after else {}))
+    assert (world.phone_asked > before) == syncs
+
+
+def test_last_night_from_the_phone_counts_as_sent(world):
+    world.steps, world.sleep = {}, [{"date": str(TODAY), "asleep_min": 420, "wake_time": f"{TODAY}T00:30:00+00:00"}]
+    world.age(10)
+    assert "hasn't sent anything" not in world.ask("steps")[1]
+
+
+def test_a_phone_that_shares_nothing_did_not_fail(world):
+    world.age(10)
+    world.shares = False
+    notes = world.ask("steps")[1]
+    assert eva01._ERRORS["nothing_shared"] in notes and "failed" not in notes
+    assert world.statuses("eva01_sync") == ["succeeded"]
+
+
+def test_oura_stays_out_of_questions_it_cannot_answer(world):
+    world.age(10)
+    world.down, before = True, world.asked
+    assert "Oura" not in world.ask("weight")[1] and world.asked == before
+    assert fresh._OURA_SHARED == tuple(m for m in ("steps", "active_energy", "sleep_hours") if m in trends.METRICS)
+    assert {m for fields in oura._DAY_FIELDS.values() for m in fields if not trends.METRICS[m][0].startswith("oura:")} | {
+        "sleep_hours"} == set(fresh._OURA_SHARED)
+
+
+def test_a_failure_nobody_saw_is_still_reported_by_the_next_sync(world):
+    world.age(10)
+    world.down = True
+    world.ask("sleep_score")
+    world.settle()
+    world.down = False
+    assert world.call("caduceus_capture", op="sync", source="oura")["previous_sync"]["status"] == "failed"
+
+
+def test_oura_that_needs_a_new_login_says_so(world, monkeypatch):
+    world.age(10)
+    real, before = oura_auth.status, world.asked
+    monkeypatch.setattr(oura_auth, "status", lambda: {**real(), "needs_reconnect": True})
+    assert oura_auth.RECONNECT in world.ask("sleep_score")[1] and world.asked == before
+
+
+def test_listing_the_oura_collections_does_not_sync(world):
+    world.age(10)
+    before = world.asked
+    world.call(op="oura")
+    assert world.asked == before

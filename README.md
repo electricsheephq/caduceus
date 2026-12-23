@@ -140,9 +140,10 @@ steps, heart rate and other trends, the daily check, the brief) then first syncs
   synced them yourself. If `sync_sources` doesn't contain `auto`, only the sources it lists. Listed phone apps are not included.
 - **How long you wait:** at most about 10 seconds. After that the answer comes from the stored data, says per source how
   old it is, and the sync finishes in the background.
-- **When there is nothing new:** the answer tells a failed sync apart from a phone or ring that hasn't sent its data yet.
-  Either way, Caduceus tries again at a question about 15 minutes later.
-- **Never** for DNA, labs, records or a time long past, and never on a timer.
+- **When there is nothing new:** the answer tells a failed sync apart from a source that has nothing for today yet, for
+  example because the phone hasn't sent it. Either way, a question about 15 minutes later tries again.
+- **Never** for DNA, labs, records or a time long past, and never on a timer of its own. A schedule you created counts
+  as asking: the daily check then syncs first too.
 - **Where the data goes:** nowhere new. It is the same sync as `op=sync`, into the vault on your machine.
 
 ### Health Auto Export
