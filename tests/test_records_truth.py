@@ -366,3 +366,36 @@ def test_a_failed_import_that_stored_samples_rebuilds_the_daily_summaries(chart)
     weigh(chart, "2026-01-01", "2026-01-02", "2026-02-01", records=("{cut off",), name="later.zip", status="failed")
     days = [p["day"] for p in chart.trend(op="series", metric="weight", bucket="day")["points"]]
     assert days == ["2026-01-01", "2026-01-02", "2026-02-01"]
+
+
+# 9. Planted bugs that no earlier test noticed
+
+def test_oura_durations_are_in_minutes(chart, samples):
+    night = {"id": "s1", "day": "2026-03-10", "type": "long_sleep", "deep_sleep_duration": 5400, "total_sleep_duration": 25200}
+    samples.execute("INSERT INTO oura_document(source_id,collection,document_id,day,record_json,fetched_at) VALUES "
+                    "(1,'sleep','s1','2026-03-10',?,'2026-03-11T00:00:00+00:00')", (json.dumps(night),))
+    samples.commit()
+    reply = chart.trend(op="series", metric="night_deep_sleep_duration", bucket="day")
+    assert (reply["unit"], [p["value"] for p in reply["points"]]) == ("min", [90])
+
+
+def test_a_night_across_the_clock_change_keeps_its_length(chart, samples, vault):
+    from caduceus.health import eva01
+
+    night = {"date": "2026-03-29", "asleep_min": 420, "wake_time": "2026-03-29T05:00:00Z"}  # Berlin springs forward at 02:00
+
+    def phone(args):
+        if args["kind"] == "overview":
+            return {"ok": True, "devices": [{"id": "p1", "name": "Phone", "time_zone": "Europe/Berlin", "days": 1, "nights": 1, "workouts": 0}]}
+        rows = {"daily": "days", "sleep": "nights", "workouts": "workouts"}[args["kind"]]
+        return {"ok": True, rows: [night] if rows == "nights" else []}
+
+    assert eva01.sync_eva01(phone, samples, vault, backfill_days=7, today=date(2026, 3, 30)).status == "succeeded"
+    assert [p["value"] for p in chart.trend(op="series", metric="sleep_hours", bucket="day")["points"]] == [7]
+
+
+def test_the_brief_counts_only_gaps_inside_the_data(chart):
+    weigh(chart, *map(ago, range(30, 37)))
+    assert f"7 days with data from {ago(36)} to {ago(30)}; 0 gaps of a week or more" in chart.page()
+    weigh(chart, *map(ago, range(10, 12)), name="later.zip")
+    assert "1 gap of a week or more" in chart.page()
