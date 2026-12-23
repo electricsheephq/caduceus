@@ -46,7 +46,7 @@ config_schema:
     type: int
     default: 365
     label: "Conduit first sync (days)"
-    description: "How many days the first Conduit sync reads, from 1 to 3650. Later syncs start two days before the last synced day."
+    description: "How many days the first Conduit sync reads, from 1 to 3650. Later syncs read again from 62 days before the last successful sync (or conduit_backfill_days, if shorter)."
   eva01_backfill_days:
     type: int
     default: 365

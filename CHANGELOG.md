@@ -8,52 +8,62 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 exports are doubled, half-finished, late or wrongly dated, and fixed the cases that can happen in real use. Answers and
 the brief now carry notes: a day that isn't over, readings left out, or a last sync that failed.
 
-- **Lab results print as recorded:** `0.004` no longer becomes `0`, and `<9.1` keeps its sign. The newest version of a
-  result is the one shown. The brief says how many results it leaves out and why, and names the same test filed under
-  another name. If a laboratory gives several ranges, for example by sex, the brief says so and doesn't pick one.
-- **A lab asked for by name answers only with that test.** "AST" could return "Fasting glucose". Now a value comes from a
-  code, a known short name or the same test name ("total cholesterol", "platelets" and "hemoglobin A1c" find the usual
-  spellings). A ratio or a percentage is never the test itself. Anything else returns names without values, and your
-  agent asks. Results that say they are from urine or another specimen are kept out of a blood series or carry a note.
+- **Lab results print as recorded:** `0.004` no longer becomes `0`, and `<9.1` is no longer left out of the general
+  brief. The newest version of a result is the one shown. The brief says how many results it leaves out and why, and
+  names the same test filed under another name. If a laboratory gives several ranges, for example by sex, the brief says
+  so and doesn't pick one.
+- **A lab asked for by name answers only with that test.** "AST" could return "Fasting glucose". Now a value comes from
+  a code, a known short name or the same test name ("total cholesterol", "platelets" and "hemoglobin A1c" find the usual
+  spellings). A test whose name says ratio or % is not taken for the plain test. Anything else returns names without
+  values, and your agent asks. Results that say they are from urine or another specimen are kept out of a blood series
+  or carry a note.
 - **Repeat prescriptions of one medicine share a row** in the brief, with a count. A new strength or a combination keeps
   its own row. "Before and after" starts on the first day of the course, whatever the strength, and lists the other
   starts. A recorded stop, or more than 400 days after a completed prescription, begins a new course.
-- **The brief is easier to read:** `7.999999999999999` prints as `8`, and medicine labels under a chart no longer overlap.
+- **Medicine labels** under the brief's charts no longer overlap.
 - **Allergies and operations** are read from FHIR records and Apple Health clinical records, and your agent can record
   what you tell it. The brief shows both near the top, and shows when an allergy has the same name as a current
   medication. Files you imported earlier need one `caduceus_capture op=replay`; your agent offers it.
 - **A second Apple Health export:** each day answers with the newest export that has data for it. Before, corrected or
   deleted readings were added to the old ones.
-- **The last day of an Apple Health export** is usually half a day. Another source with a fuller day now answers for it,
-  unless you ranked that source yourself.
+- **The last day of an Apple Health export** is usually half a day. For daily totals and sleep, the source with the
+  fullest day now answers for it, unless you ranked another source above Apple Health.
 - **Body fat** is answered in percent. Before, 22 % came back as `0.22 %`.
-- **Units:** calories written `Cal` and weights in stone are read. Readings in a unit Caduceus can't convert are counted
-  in the answer.
-- **Oura:** another account can no longer overwrite your data. Each sync reads the last 14 days again, so late and
-  corrected records arrive. Nights marked as deleted stop counting, and workouts Oura no longer returns are left out,
-  with a note.
+- **Units:** calories written `Cal` and weights in stone are read. Readings in a unit Caduceus can't convert are left
+  out, and the answer says how many.
+- **Oura:** another account can no longer overwrite your data. Each sync reads the last 14 days of scores, nights and
+  workouts again (7 days for daytime heart rate, tags and sessions), so late and corrected records arrive. Nights marked
+  as deleted stop counting, and workouts Oura no longer returns are left out, with a note.
 - **Health Auto Export:** a file replaces only the part of a day it covers, an older file no longer overwrites newer
-  data, and nights that cross noon stay whole. A sync asks again for days it could not read. Conduit reads the last 62
-  days again.
+  data, and the summary of a night that crosses noon stays whole. A sync asks again for days it could not read.
+- **Conduit:** each sync reads the last 62 days again, so a day that arrived late is picked up.
 - **One malformed health record** no longer stops a file: it is skipped and counted.
 
 **Known limits**
-- An empty day in a new export or sync can also mean missing history, so the older value stays. Deleting the only reading
-  of a day therefore doesn't remove it. Deleted Oura sessions and tags still count.
+- An empty day in a new export or sync can also mean missing history, so the older value stays. Deleting the only
+  reading of a day therefore doesn't remove it. Deleted Oura sessions and tags still count.
 - A reading you delete on the phone keeps its last daily value if it came through EVA01 Connect. That app can't yet say
   "deleted", and it looks the same as a sync during which the phone was locked.
-- A night that disappears from Oura without being marked as deleted keeps its heart readings.
+- A night that disappears from Oura without being marked as deleted loses its hours but keeps its other readings, such
+  as heart rate, breathing and deep sleep.
+- A workout deleted in Oura still counts if that sync returned no other workout, or if it is older than 14 days.
 - Without Oura's "personal info" permission, or if Oura rejects a login before it expires, the account can't be checked.
-- Oura data that arrives more than 14 days late isn't read, and neither is phone data more than 62 days late.
-- A lab result that was withdrawn returns if you import an older file afterwards. Two final versions with the same id and
-  no version or issue date are both shown.
-- Lab names have no list of synonyms: "TSH" doesn't find "Thyrotropin", but the answer says how to list the names on file.
+- Data that arrives very late isn't read: after 14 days for Oura (7 for daytime heart rate, tags and sessions), 62 days
+  for Conduit, EVA01 Connect and phone apps (less if you set a shorter first sync), and about 2 days for the Health Auto
+  Export sync. Importing a Health Auto Export file fills such a gap.
+- A night that Health Auto Export sends as single sleep stages is still split at noon.
+- Two short cures of the same medicine less than 400 days apart count as one course; the other start is listed.
+- A lab result that was withdrawn returns if you import an older file afterwards. Two final versions with the same id
+  and no version or issue date are both shown.
+- Lab names have no list of synonyms: "TSH" doesn't find "Thyrotropin", but the answer says how to list the names on
+  file.
 - The allergy and medication match is by name only, not by drug family.
 - The notes use this computer's time zone, so someone far west of it isn't told in the evening that the day isn't over.
 
-**Upgrading:** daily summaries are rebuilt once on first open. Stored readings don't change. If you have imported two
-Apple Health exports, the days they share are corrected by your next export. Going back to 0.10.1 brings the old numbers
-back; allergies and operations stay stored but aren't shown.
+**Upgrading:** daily summaries are rebuilt once, the first time you ask for a trend or a brief. Stored readings don't
+change. If you have imported two Apple Health exports, the days they share are corrected by your next export. Going back
+to 0.10.1 brings the old numbers back; allergies and operations stay stored and can turn up in a search, but the brief
+doesn't show them.
 
 ## 0.10.1 — 2026-12-23
 
