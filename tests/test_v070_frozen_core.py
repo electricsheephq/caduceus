@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 W = {
     'caduceus/health/oura.py': 'd0f67699e5ac91d09dfc2c210421bb977e79436a911d28bbe8ad99b76bc982a9',  # sync_oura passes reread_days (default 2) on
     # Changed after 0.10.0: late, unreadable and part-day data are kept (tests/test_import_gaps.py); _sync_start takes reread_days.
-    'caduceus/health/hae.py': '9c7dbe5615194af217d1a7bf81522d116709e38dbe024d099bee428af45ad597',
+    'caduceus/health/hae.py': '96cdae5c5191e3d2c4da2b262fbd4bb778bfc24c0f9588851b4f3f81cb6978f7',
     'caduceus/core/sources.py': '3aeb088bc9a477821d7a0b695c47677b8241b237ac1ab2b89cc7aa4017805062',
     'caduceus/core/jobs.py': '63f52e0e327ad05ff97b5d9214adcfebc5254e7d66b8f755dbabadf602f96ef4',
     'caduceus/core/contracts.py': '8a578e498908e06540f9e003acfe039e6b0b4debeb8284d4b009f3bf1218414c',

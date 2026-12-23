@@ -762,13 +762,13 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
             while windows:
                 _check_cancel(cancel)
                 start, end, kind, old = windows.pop(0)
-                # A night starts the evening before. So sleep is asked from one day earlier, and the half night dated on
-                # that day is left out. A gap replaces the nights dated inside it, and only adds to the night after it,
-                # whose morning was read separately.
+                # A night starts the evening before. So sleep is asked from one day earlier, and stages of the night dated
+                # on that day may be only its second half. A gap leaves that night out, replaces the nights dated inside
+                # it, and only adds to the night after it, whose morning was read separately.
                 again = kind == "sleep" and old
                 before, after = ((start if again else since) - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
-                state.update(sleep_clear_from=start if again else since, sleep_keep={after} if again else set(),
-                             stops={(_SLEEP, before): ""})
+                state.update(sleep_clear_from=start if again else since, sleep_keep={after if again else before},
+                             stops={(_SLEEP, before): ""} if again else {})
                 args = {"start": before if again else start.isoformat(), "end": after}
                 if kind == "workouts":
                     tool = "get_workouts"
@@ -800,6 +800,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, preference=N
                     readable_replies += 1
                     read.append((start, end, kind))
                     state["sync_kind"] = "metrics" if kind == "quantity" else kind
+                    # The day before `since`: a night's summary replaces that source's night, stages only add to it.
+                    state["sleep_summaries"] = {} if again else {before: _sleep_nights(data)[1].get(before, set())}
                     ingest_payload(samples, data, src.id, run_state=state, counts=counts, warnings=warnings, cancel=cancel)
                 done += 1
                 sources.update_progress(vault, run.id, {"windows_done": done, "windows_total": total})

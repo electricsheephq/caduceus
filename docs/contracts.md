@@ -244,8 +244,8 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   for a stored night that is longer and ends later than the file's last summary. If two zip members give the
   same entry, the one whose data of that type goes later that day wins, then the later one in the zip.
 - **`sync_hae`:** `call(tool, arguments)` supplies Hermes MCP envelopes. Sleep requests start one day before
-  `since`, in seven-day windows, with `sleep_clear_from=since` and no `sleep_keep`; what they return for the day
-  before `since` is only part of a night and is not stored. Quantity windows span 14 days,
+  `since`, in seven-day windows, with `sleep_clear_from=since`. For the day before `since`, a night's summary replaces
+  that source's night, and stages, which can be half a night, only add to it. Quantity windows span 14 days,
   workout windows 31 days. A logical window S–E sends plain-date `start=S`, `end=E+1 day`, including after
   truncation splits, so the boundary day is requested on both sides when end dates are inclusive and no day is
   lost when they are exclusive. Duplicate buckets upsert the same natural key without doubling rollups.
