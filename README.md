@@ -234,7 +234,7 @@ If Hermes runs on another machine and the callback page doesn't load, copy the f
 `/caduceus oura finish <address>`.
 
 Ask for `caduceus_capture op=sync source=oura` to sync Oura on its own. The first sync reads 365 days by default
-(`oura_backfill_days`). The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
+(`oura_backfill_days`). Later syncs start 14 days before the last synced day. The API requires an active Oura membership. Use `caduceus_trend op=scores` for up to 31 days
 of scores and contributors, and `op=series` for a metric over time. [Oura fields](docs/oura-fields.md) lists the
 collections and metrics.
 

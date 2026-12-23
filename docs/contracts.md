@@ -298,9 +298,19 @@ def sync_hae(call, samples, vault, *, server, backfill_days, today, cancel=None,
   offset: the date plus one day when the hour is at least 12. Used by both HAE partitions and sleep rollups.
 
 **Oura API v2.** `oura.sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None,
-scopes=())` retains the 0.5.1 collections, rollup rules and import history. A separate `oura-ext` job fetches the
+scopes=(), reread_days=2)` retains the 0.5.1 collections, rollup rules and import history. `op=sync` passes
+`reread_days=14`. A separate `oura-ext` job fetches the
 additional collections using a stored credential with more than 300 seconds remaining. It does not refresh
-credentials. The extension records its own result in `oura_ext_state`.
+credentials. The extension records its own result in `oura_ext_state`. It retries a 429 or 5xx reply twice within its
+180-second limit. When its last pass could not read a collection, `op=series`, `compare`, `tags` and `oura` answers
+from that collection say so under `notes`.
+
+Before a sync writes anything, it reads `personal_info` and compares the account with the stored one. A different
+account ends the sync with `status: failed` and changes nothing. If either account is unknown, the sync continues.
+
+Sync deletes no Oura documents. Reads leave out a workout or night last fetched before the latest successful core
+sync that covered its day. That sync must have returned at least one record of the collection and skipped none. A
+deleted night's `hrv_rmssd_sleep`, heart rate and breathing are also left out once its hours are gone.
 
 The extension checks account identity before publishing a window. An unverified response can add new keys.
 Both versions of a verified conflict with an unowned row are retained, and the window stays retryable.
@@ -347,7 +357,8 @@ is between its two sidecar files. A damaged database file gives the tool's error
   **Your notes**. Hidden notes are counted. A journal that cannot be opened is identified in the report; a damaged
   journal database gives the tool's error and no report (#86).
 - `checkin` defaults off through `checkin_signal`. When enabled, it uses the strain rule on a night that
-  ended within 24 hours. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
+  ended within 24 hours. If there is none and the last sync left out records dated after the computer's day, `reason`
+  says so. The caller deduplicates by `night`. Daily stress and recovery minutes are context.
 
 The winning sleep period qualifies as a night when it is marked `long_sleep` or contains at least three hours
 of sleep. Robust z uses the median and 1.4826 times the median absolute deviation (MAD) of the preceding 28
