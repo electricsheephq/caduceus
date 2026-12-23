@@ -333,7 +333,7 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
 
 def warning_messages(counts):
     reasons = {"date": "missing or invalid date", "status": "excluded resource status",
-               "name": "missing medication display name",
+               "name": "missing medication display name", "unnamed": "no readable name",
                "attachment_unreadable": "unreadable inline text attachment"}
     return [f"{key.split(':')[1]}: skipped {n} resource(s) ({reasons[key.split(':')[2]]})"
             for key, n in sorted(counts.items()) if key.startswith("skipped:")]
@@ -1135,6 +1135,12 @@ def ingest(vault, document, source_id, *, cancel=None, run_id=None):
                     _retract_report(vault, resource, counts, full_url, resolver)
                 else:
                     _report(vault, resource, source_id, counts, full_url, resolver)
+            continue
+        if kind in ("AllergyIntolerance", "Procedure"):
+            from . import history
+
+            with write_txn(vault):
+                history.import_resource(vault, resource, source_id, counts, full_url)
             continue
         if kind not in ("Observation", "Condition", "MedicationRequest", "MedicationStatement"):
             counts["ignored"] += 1

@@ -1,6 +1,6 @@
 """The health brief: one self-contained local HTML page to read, or to show a clinician (orchestrator-owned).
 
-It puts the user's medications, health trends (charted against medication dates), lab results and the
+It puts the user's allergies, medications, past operations, health trends (charted against medication dates), lab results and the
 gene–drug evidence for their current medications on one page. Everything passes through the privacy policy;
 hidden sections say only how many items were left out. No external resources; all text is escaped.
 """
@@ -10,6 +10,7 @@ import html
 import json
 import math
 import os
+import re
 import tempfile
 from datetime import date, timedelta
 from pathlib import Path
@@ -147,6 +148,110 @@ def _meds_section(meds, hidden) -> tuple[str, int]:
     heads = ["Drug"] + (["Brand"] if brand else []) + ["Event"] + (["Dose"] if dose else []) + ["Date", "Source"]
     return ("<h2>Medications</h2><div class='panel'><table><tr>" + "".join(f"<th>{h}</th>" for h in heads) +
             "</tr>" + "".join(row(m) for m in meds) + "</table></div>"), hidden
+
+
+def _history(vault, policy, kind) -> tuple[list[dict], int]:
+    """The visible entries with their source, last recorded first, and how many the policy hides."""
+    from .health import history
+
+    rows = vault.execute("SELECT * FROM health_history WHERE kind=? ORDER BY recorded DESC, id DESC", (kind,)).fetchall()
+    shown = [{**history.entry_of(row), "source": row["source"], "when": history.when_text(history.entry_of(row)),
+              "status": history.status_text(history.entry_of(row))} for row in rows if history.shown(policy, row)]
+    return shown, len(rows) - len(shown)
+
+
+def _history_table(entries, columns) -> str:
+    """Entries that read the same (one allergy listed by two providers) take one row, with the last recorded date."""
+    rows, seen = [], set()
+    for entry in entries:
+        cells = [get(entry) or "" for _head, get in columns]
+        mark = (entry["name"].casefold(), entry["details"].get("note"), entry["when"], *cells[1:], entry["source"])
+        if mark in seen:
+            continue
+        seen.add(mark)
+        when = entry["when"] or "not known" + (f"; recorded {entry['recorded']}" if entry["recorded"] else "")
+        note = entry["details"].get("note")
+        first = _e(cells[0]) + (f"<div class='note'>{_e(note)}</div>" if note else "")
+        rows.append([first, *map(_e, cells[1:]), _e(when), _e(_SOURCE.get(entry["source"], entry["source"]))])
+    heads = [head for head, _get in columns] + ["Onset" if entries[0]["kind"] == "allergy" else "Date", "Source"]
+    keep = [i for i in range(len(heads)) if any(row[i] for row in rows)]  # no empty columns
+    return ("<div class='panel'><table><tr>" + "".join(f"<th>{heads[i]}</th>" for i in keep) + "</tr>"
+            + "".join("<tr>" + "".join(f"<td>{row[i]}</td>" for i in keep) + "</tr>" for row in rows) + "</table></div>")
+
+
+def _none_known(entries) -> str:
+    """Statements such as "No known allergies", word for word with their date, never as an entry."""
+    lines = {}
+    for entry in entries:
+        said = "You said" if entry["source"] == "user" else "Your health records say"
+        when = entry["when"] or (f"recorded {entry['recorded']}" if entry["recorded"] else "no date given")
+        when = "; ".join(filter(None, (when, entry["status"] if entry["status"] != "completed" else None)))
+        note = entry["details"].get("note")
+        lines.setdefault((said, entry["name"].casefold(), entry["status"], note),
+                         f"<p>{said} “{_e(entry['name'])}” ({_e(when)}).</p>"
+                         + (f"<p class='note'>Note with it: {_e(note)}</p>" if note else ""))
+    return "".join(lines.values())
+
+
+def _allergy_matches(entries, meds) -> str:
+    """Each allergy that shares its name with a current medication, as two recorded facts side by side."""
+    from .ops import display_drug, same_drug
+
+    current, lines = set(_current(meds)), {}
+    for entry in entries:
+        kinds = entry["details"].get("allergens")
+        if kinds and not {"medication", "biologic"} & set(kinds):
+            continue
+        name = " ".join(re.sub(r"\b(?:allerg\w*|intoleran\w*|adverse reaction|drug|substance|finding|to)\b|[():]", " ",
+                               entry["name"].lower()).split())
+        if len(name) < 3:
+            continue
+        phrase = re.compile(rf"(?<![a-z0-9]){re.escape(name.removesuffix('s'))}s?(?![a-z0-9])")
+        for m in meds:
+            if m["drug"] in current and any(same_drug(name, n) or phrase.search(n.lower())
+                                            for n in (m["drug"], m["brand"]) if n):
+                extra = "; ".join(x for x in (entry["details"].get("reaction"), entry["status"]) if x)
+                lines[(entry["name"], m["drug"])] = (
+                    f"<tr><td>{_e(entry['name'])}{' (' + _e(extra) + ')' if extra else ''}</td>"
+                    f"<td>{_e(display_drug(m['drug']))}{' (' + _e(m['brand']) + ')' if m['brand'] else ''}</td></tr>")
+    if not lines:
+        return ""
+    return ("<div class='panel warn'><h3>On both lists</h3><table><tr><th>Recorded allergy or intolerance</th>"
+            f"<th>Recorded current medication</th></tr>{''.join(lines.values())}</table><p class='note'>Matched by name "
+            "only; related medicines are not compared.</p></div>")
+
+
+def _history_section(vault, policy, kind, heading, noun, columns, order, extra=lambda entries: "") -> tuple[str, int]:
+    from .health import replay
+
+    shown, hidden = _history(vault, policy, kind)
+    notes = [replay.UNREAD] if replay.pending(vault) else []
+    if hidden:
+        notes.append(f"{hidden} {'entry here is' if hidden == 1 else 'entries here are'} hidden by your privacy settings.")
+    elif not shown:
+        notes.append(f"No {noun} are recorded in Caduceus. That doesn't mean there are none.")
+    entries = sorted((e for e in shown if not e["details"].get("none_known")), key=order)
+    return (f"<h2>{heading}</h2>" + "".join(f"<p class='note'>{note}</p>" for note in notes)
+            + _none_known(e for e in shown if e["details"].get("none_known"))
+            + (_history_table(entries, columns) if entries else "") + extra(entries)), hidden
+
+
+def _allergies_section(vault, policy, meds) -> tuple[str, int]:
+    detail = lambda key: lambda e: e["details"].get(key)
+    columns = (("Substance", lambda e: e["name"]), ("Type", lambda e: ", ".join(
+        [*filter(None, [e["details"].get("type")]), *e["details"].get("allergens", ())])),
+        ("Reaction", detail("reaction")), ("Criticality", detail("criticality")), ("Status", lambda e: e["status"]))
+    return _history_section(vault, policy, "allergy", "Allergies and intolerances", "allergies or intolerances", columns,
+                            lambda e: (e["details"].get("criticality") != "high", e["name"].casefold()),
+                            lambda entries: _allergy_matches(entries, meds))
+
+
+def _procedures_section(vault, policy) -> tuple[str, int]:
+    columns = (("Operation or procedure", lambda e: e["name"]), ("Body site", lambda e: e["details"].get("body_site")),
+               ("Status", lambda e: e["status"]))
+    newest_first = lambda e: tuple(-int(part) for part in (e["occurred"] or e["details"].get("until") or "0").split("-"))
+    return _history_section(vault, policy, "procedure", "Operations and procedures", "operations or procedures", columns,
+                            newest_first)
 
 
 def _compare_text(cmp: dict, unit: str, drug: str) -> str:
@@ -395,16 +500,19 @@ def write_brief(vault, samples, out_dir, *, policy, today=None, specialty="gener
     meds = [m for m in recorded if medication_visible(policy, m["category"], text=medication_text(vault, m))]
     hidden_meds = len(recorded) - len(meds)
     sections, withheld = [], 0
-    for build in (lambda: _meds_section(meds, hidden_meds), lambda: _trend_section(vault, samples, meds, policy, today),
+    for build in (lambda: _allergies_section(vault, policy, meds), lambda: _meds_section(meds, hidden_meds),
+                  lambda: _procedures_section(vault, policy), lambda: _trend_section(vault, samples, meds, policy, today),
                   lambda: _labs_section(vault, policy, selected["labs"]),
                   lambda: _genes_section(vault, meds, policy, selected["genes"])):
         body, hidden = build()
         withheld += hidden
         if body:
             sections.append(body)
-    if not recorded and len(sections) <= 1:  # only the "no medications" placeholder, or nothing at all
+    history = vault.execute("SELECT count(*) FROM health_history").fetchone()[0]
+    if not recorded and not history and len(sections) <= 3:  # only the "none recorded" placeholders
         sections = ["<p>Nothing to show yet. Import an Apple Health export, your records or your DNA raw "
-                    "data first, or ask your agent to record a medication.</p>"]
+                    "data first, or ask your agent to record a medication, an allergy or an operation.</p>",
+                    *(s for s in sections if "<h2>Medications" not in s)]
     shown_questions = [q for q in questions if text_visible(policy, q)
                        and (allowed(policy, Category.GENERAL) or categorize(text=q) != Category.GENERAL)]
     withheld += len(questions) - len(shown_questions)

@@ -668,14 +668,14 @@ def _unwrap(envelope):
     return unwrap(envelope)
 
 
-def _sync_start(vault, run, parser, version, backfill_days, through, counts, *, first_retry_since=None):
+def _sync_start(vault, run, parser, version, backfill_days, through, counts, *, first_retry_since=None, reread_days=2):
     """Record a retryable start before fetching any data windows."""
     previous = vault.execute(
         "SELECT counts_json,parser_version FROM import_run WHERE source_id=? AND parser=? AND status='succeeded' "
         "ORDER BY id DESC LIMIT 1", (run.source_id, parser)).fetchone()
     since = through - timedelta(days=backfill_days - 1)
     if previous:
-        since = date.fromisoformat(json.loads(previous[0])["through"]) - timedelta(days=2)
+        since = date.fromisoformat(json.loads(previous[0])["through"]) - timedelta(days=reread_days)
         if previous[1] != version:
             earliest = vault.execute(
                 "SELECT min(json_extract(counts_json,'$.since')) FROM import_run WHERE source_id=? AND parser=?",

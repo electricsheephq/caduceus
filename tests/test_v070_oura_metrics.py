@@ -103,7 +103,7 @@ def test_hrv_source_and_deleted_night(samples, vault, fake_ctx):
     oura.sync_oura(client, samples, vault, today=MARCH, backfill_days=1)
     assert _trend(fake_ctx, "hrv_rmssd")["points"] == []
     assert _trend(fake_ctx, "night_total_sleep_duration")["points"] == []
-    assert _trend(fake_ctx, "hrv_rmssd_sleep")["points"][0]["value"] == 61
+    assert _trend(fake_ctx, "hrv_rmssd_sleep")["points"] == []
 
 
 @pytest.mark.parametrize("old,new,skip", [("-11:00", "+14:00", True), ("+14:00", "-11:00", False),
