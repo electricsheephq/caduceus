@@ -292,10 +292,15 @@ def _pivot_start(starts):
 
 def _course_day(vault, meds, latest) -> str | None:
     """The day the chat compares around for this medicine: the first of its course, whatever the strength."""
-    from .ops import canonical_drug, course_starts, same_drug, short_drug
+    from .ops import canonical_drug, course_starts, same_drug
 
-    asked = canonical_drug(latest["drug"]) or short_drug(latest["drug"])
-    events = [e for m in meds for e in (m, *m["renewed"]) if any(same_drug(asked, n) for n in (e["drug"], e["brand"]) if n)]
+    def stem(name):
+        return re.split(r"\s+\d[\d.,]*\s*(?:mg|mcg|ug|g|ml|iu|units?|meq|mmol|%)", " ".join(name.casefold().split()))[0]
+
+    asked = canonical_drug(latest["drug"]) or stem(latest["drug"])
+    # A name of several words ("insulin glargine") must agree as a whole: its first word is not the medicine.
+    events = [e for m in meds for e in (m, *m["renewed"])
+              if stem(e["drug"]) == stem(latest["drug"]) or any(same_drug(asked, n) for n in (e["drug"], e["brand"]) if n)]
     days = [course["date"] for course in course_starts(vault, events) if _is_day(course["date"])]
     return days[-1][:10] if days else None
 

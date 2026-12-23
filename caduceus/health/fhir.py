@@ -262,6 +262,7 @@ def _replaces(new, old, identity):
         return False  # the row keeps another resource's document, whose status and dates say nothing about this one
     order = _order(document, old_document)
     patients = {_report_object(d.get("subject")).get("reference") for d in (document, old_document)}
+    patients = {None if str(p).startswith(("#", "resource:")) else p for p in patients}  # these name a patient only inside one file
     if len(patients - {None}) > 1:
         return False
     if _instant(row["effective_at"]) == _instant(old_row["effective_at"]):

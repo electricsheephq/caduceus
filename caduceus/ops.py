@@ -729,7 +729,9 @@ def courses(vault, events) -> list[dict]:
     for event in ({**event, "renewed": [], "own_note": event["note"]} for event in events):
         name = " ".join(event["drug"].casefold().split())
         first = begun.get(name)
-        if event["event"] == "start" and first and event["source"] == "fhir" and str(event["id"]) in written:
+        # A record that says "no longer taken" is not hidden under a start the user recorded.
+        joins = first and (first["source"] == "fhir" or '"current": false' not in (event["note"] or ""))
+        if event["event"] == "start" and joins and event["source"] == "fhir" and str(event["id"]) in written:
             first["renewed"].append(event)
             if first["source"] == "fhir":  # what the user said about their own start stays
                 first["note"] = event["note"]
@@ -752,7 +754,9 @@ def course_starts(vault, events) -> list[dict]:
     for event in sorted(events, key=lambda e: (e["occurred_on"] or "", e["event"] == "stop", e["id"])):
         name = " ".join(event["drug"].casefold().split())
         if event["event"] == "stop":
-            taking = taking - {name} if event["source"] == "fhir" else set()
+            again = any(e["event"] == "start" and e["drug"] == event["drug"] and e["occurred_on"] == event["occurred_on"] and
+                        str(e["id"]) in written for e in events)  # one prescription ended the day the next was written
+            taking = set() if event["source"] != "fhir" else taking if again else taking - {name}
         elif event["event"] == "start":
             if taking and event["source"] == "fhir" and str(event["id"]) in written:
                 found[-1]["renewals"].append(event["occurred_on"])
