@@ -363,7 +363,8 @@ def _sync_windows(client, collections, samples, vault, run, src, since, today, c
         since = end + timedelta(days=1)
 
 
-def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None, scopes=()) -> ImportResult:
+def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, cancel=None, scopes=(),
+              reread_days=2) -> ImportResult:
     src = source_for(vault)
     run = sources.begin_run(vault, src, PARSER, PARSER_VERSION)
     counts = {"documents": dict.fromkeys(COLLECTIONS, 0), "documents_skipped": 0, "samples": 0,
@@ -376,7 +377,7 @@ def sync_oura(client, samples, vault, *, backfill_days, today, preference=None, 
                         "run /caduceus oura connect again to approve it.")
     try:
         with _run_lock(samples, vault, run.id, cancel, waiting_for="another health import or sync"):
-            since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts)
+            since = _sync_start(vault, run, PARSER, PARSER_VERSION, backfill_days, today, counts, reread_days=reread_days)
             try:
                 _sync_windows(client, collections, samples, vault, run, src, since, today, counts, warnings, cancel)
             finally:

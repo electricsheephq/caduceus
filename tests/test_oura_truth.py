@@ -1,0 +1,116 @@
+"""Oura answers match Oura: accounts, late data, deletions. A stand-in Oura service; no network."""
+import io
+import json
+import time as clock
+from datetime import date, datetime, timedelta, timezone
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from caduceus import ops
+from caduceus.core import jobs, sources
+from caduceus.health import oura, oura_auth, signals
+
+DAY = timedelta(days=1)
+MARCH = date(2026, 3, 8)
+
+
+def score(day, value):
+    return {"id": f"score-{day}", "day": str(day), "score": value}
+
+
+def workout(ident, day, minutes):
+    return {"id": ident, "day": str(day), "start_datetime": f"{day}T10:00:00+00:00",
+            "end_datetime": f"{day}T10:{minutes:02d}:00+00:00", "calories": 100}
+
+
+def night(ident, day, hours, hrv, **fields):
+    return {"id": ident, "day": str(day), "type": "long_sleep", "bedtime_start": f"{day}T00:00:00+00:00",
+            "bedtime_end": f"{day}T{hours:02d}:00:00+00:00", "total_sleep_duration": hours * 3600,
+            "average_hrv": hrv, "lowest_heart_rate": hrv, "average_breath": hrv, **fields}
+
+
+class Oura:
+    """One stand-in account at a time. ``records`` is what Oura holds now; a sync reads it at ``today`` noon UTC."""
+
+    def __init__(self, ctx, monkeypatch):
+        self.ctx, self.today, self.person = ctx, MARCH, "person-a"
+        self.records, self.failing, self.requests, self.accepted = {}, {}, [], None
+        service = self
+
+        class Day(date):
+            @classmethod
+            def today(cls):
+                return date.fromisoformat(str(service.today))
+
+        class Moment(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                noon = datetime(service.today.year, service.today.month, service.today.day, 12, tzinfo=timezone.utc)
+                return noon.astimezone(tz) if tz else noon.replace(tzinfo=None)
+
+        for module in (ops, oura, sources, signals):
+            monkeypatch.setattr(module, "datetime", Moment)
+        monkeypatch.setattr(ops, "date", Day)
+        monkeypatch.setattr(oura, "open_request", self.reply)
+        monkeypatch.setattr(oura_auth, "open_request", self.reply)
+        ctx.config["oura_backfill_days"] = 7
+        self.connect()
+
+    def connect(self, access="token", **fields):
+        oura_auth.save_token({"access_token": access, "refresh_token": "refresh", "expires_at": clock.time() + 86400,
+                              "scope": " ".join(oura_auth.DEFAULTS["oura_scopes"]), **fields})
+
+    def reply(self, request, *, timeout=None):
+        parts = urlsplit(request.full_url)
+        name, query = parts.path.rsplit("/", 1)[-1], {key: value[0] for key, value in parse_qs(parts.query).items()}
+        self.requests.append((name, query))
+        if name == "token":
+            return io.BytesIO(json.dumps({"access_token": "new", "refresh_token": "refresh", "expires_in": 86400}).encode())
+        if name in self.failing:
+            raise HTTPError(request.full_url, self.failing[name], "stand-in", {}, None)
+        if name == "personal_info":
+            return io.BytesIO(json.dumps({"id": self.person}).encode())
+        low, high = (query.get("start_date") or query.get("start_datetime") or "",
+                     query.get("end_date") or query.get("end_datetime") or "9")
+        rows = [row for row in self.records.get(name, ())
+                if not low or low <= (row.get("day") or row.get("timestamp", ""))[:10] <= high]
+        return io.BytesIO(json.dumps({"data": rows}).encode())
+
+    def sync(self, today=None):
+        self.today = today or self.today
+        result = ops.capture_tool(self.ctx, {"op": "sync", "source": "oura"})
+        assert jobs.join("oura-ext", timeout=30)
+        return result
+
+    def ask(self, op, **args):
+        return ops.trend_tool(self.ctx, {"op": op, **args})
+
+    def values(self, metric):
+        return {point["day"]: point["value"] for point in self.ask("series", metric=metric, bucket="day")["points"]}
+
+
+@pytest.fixture
+def ring(fake_ctx, monkeypatch):
+    return Oura(fake_ctx, monkeypatch)
+
+
+def test_late_data_within_two_weeks_still_arrives(ring):
+    ring.records = {"daily_sleep": [score(MARCH, 80)]}
+    ring.sync()
+    ring.sync(MARCH + 5 * DAY)
+    ring.records = {"daily_sleep": [score(MARCH, 55), score(MARCH + DAY, 81)], "workout": [workout("w", MARCH, 20)]}
+    assert ring.sync(MARCH + 10 * DAY)["status"] == "succeeded"
+    assert ring.values("sleep_score") == {str(MARCH): 55, str(MARCH + DAY): 81}
+    assert ring.values("workout_minutes") == {str(MARCH): 20}
+
+
+def test_a_permission_approved_later_fills_two_weeks(ring):
+    ring.records = {"daily_stress": [{"id": "s", "day": str(MARCH), "stress_high": 600}]}
+    ring.connect(scope="daily personal")
+    ring.sync()
+    ring.sync(MARCH + 9 * DAY)
+    ring.connect()
+    ring.sync(MARCH + 10 * DAY)
+    assert ring.values("stress_high_minutes") == {str(MARCH): 10}

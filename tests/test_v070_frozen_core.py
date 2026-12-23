@@ -8,8 +8,8 @@ from caduceus.health import oura, oura_metrics, trends
 ROOT = Path(__file__).resolve().parents[1]
 
 W = {
-    'caduceus/health/oura.py': '3fecabd070ab2a26090460e933555c4c35f77e6c517f2b34a4ad8f6eb0e3ffcd',
-    'caduceus/health/hae.py': '5d289cdf55858da358f93f9ddaf057b6cb057832918a37557f4a0da542018913',
+    'caduceus/health/oura.py': 'd0f67699e5ac91d09dfc2c210421bb977e79436a911d28bbe8ad99b76bc982a9',  # sync_oura passes reread_days (default 2) on
+    'caduceus/health/hae.py': '13cd0fb284b85d5edb7aad761650760e21d42d0c38078bca47ac7ab395179f14',  # _sync_start takes reread_days (default 2)
     'caduceus/core/sources.py': '3aeb088bc9a477821d7a0b695c47677b8241b237ac1ab2b89cc7aa4017805062',
     'caduceus/core/jobs.py': '63f52e0e327ad05ff97b5d9214adcfebc5254e7d66b8f755dbabadf602f96ef4',
     'caduceus/core/contracts.py': '8a578e498908e06540f9e003acfe039e6b0b4debeb8284d4b009f3bf1218414c',
@@ -70,7 +70,7 @@ F = {
         '_refresh_rollups': 'feedc3c8d21809d50c204a7ae232c9ce5bc7f033b5e7feccb55cd483ca98f28c',
         '_erase': '0d6fa63b3a26af8ad6fb7708464397639d1ca9d4cd2c410b69838128ef3d5530',
         '_ERASE_FILES': '41a85c9d80bdfdbf35466e99d52d26086a7d93f25452e7e7df64470717ff4226',
-        '_sync_oura.run:oura.sync_oura': '45f3f7cb4781b7f6d78fb4e24a4bf2c65dd23da681966745cd54911b08478a04',
+        '_sync_oura.run:oura.sync_oura': '052c922ca11aad31c06276be0dc6e40b7318e14e44110b82755477e0d3ff0be0',  # passes reread_days=14
     },
 }
 

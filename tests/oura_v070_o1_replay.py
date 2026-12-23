@@ -277,6 +277,7 @@ def replay(tree, seed, offsets, inclusive, *, prepare=False):
 
     def invoke(*args, **kwargs):
         nonlocal frozen_result
+        kwargs.pop("reread_days", None)  # O1 proves the default core
         result = sync(*args, **kwargs, cancel=cancel)
         frozen_result = result.as_dict()
         auth.frozen_calls = auth.provider_calls[:]
