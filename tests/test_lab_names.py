@@ -95,6 +95,54 @@ def test_the_brief_gives_every_test_its_own_title(records):
     assert "22 mg/dL" in panels[VLDL[1]] and "183 mg/dL" in panels[AVERAGE[1]]
 
 
+PLT = ("777-3", "Platelets [#/volume] in Blood by Automated count", 250, "10*3/uL")
+VOLUME = ("32623-1", "Platelet mean volume [Entitic volume] in Blood", 9.8, "fL")
+NIH_LDL = ("96259-7", "LDLc SerPl Calc-mCnc", 88, "mg/dL")
+RATIO = ("11054-4", "LDL/HDL Ratio", 1.9, "ratio")
+
+
+@pytest.mark.parametrize(("lab", "stored"), [("platelet", [PLT, VOLUME]), ("LDL", [NIH_LDL, RATIO])])
+def test_a_plural_or_longer_word_is_listed_too(records, lab, stored):
+    records(*stored)
+    assert {m["name"] for m in records.ask(lab)["matches"]} == {test[1] for test in stored}
+
+
+@pytest.mark.parametrize(("lab", "stored"), [
+    ("hepatitis c", "Hepatitis B virus surface Ag in Serum"), ("protein s", "Protein in Serum"),
+    ("troponin i", "Troponin T cardiac"), ("vitamin d", "Vitamin B12 and Folate")])
+def test_a_single_letter_must_be_a_word_of_its_own(records, lab, stored):
+    records(("1111-1", stored, 5, "ng/mL"))
+    reply = records.ask(lab)
+    assert reply["points"] == [] and "No results" in reply["note"]
+
+
+@pytest.mark.parametrize("name", ["Ácido úrico", "Östradiol", "Eiweiß im Urin", "Гемоглобин"])
+def test_names_with_other_letters_are_found_in_any_case(records, name):
+    records(("2222-2", name, 5, "mg/dL"))
+    assert [records.ask(asked)["name"] for asked in (name, name.lower())] == [name, name]
+
+
+def test_one_uncoded_test_in_two_spellings_is_one_panel(records):
+    records((None, "Glucose, POC", 101, "mg/dL"), (None, "GLUCOSE, POC", 102, "mg/dL"))
+    assert [p["value"] for p in records.ask("glucose")["points"]] == [101, 102]
+    assert len(records.brief()) == 1
+
+
+def test_the_brief_names_other_tests_it_does_not_show(records, fake_ctx):
+    records(LDL, NIH_LDL)
+    page = Path(ops.capture_tool(fake_ctx, {"op": "brief"})["path"]).read_text(encoding="utf-8")
+    assert "Also on file, not shown here: LDLc SerPl Calc-mCnc" in page
+
+
+def test_only_hidden_results_in_the_window_are_counted(records, fake_ctx):
+    fake_ctx.config["privacy_level"] = "standard"
+    records(("2106-3", "Choriogonadotropin (pregnancy test) in Urine", 1, "mIU/mL"), day="2010-01-01")
+    records(("9999-1", "Protein in Urine", 5, "mg/dL"), day="2020-01-01")
+    reply = records.ask("urine", start="2026-01-01")
+    assert (reply["name"], reply["note"]) == ("Protein in Urine", "No results for this lab in these dates.")
+    assert "withheld" not in reply
+
+
 def test_hidden_tests_are_counted_not_named(records, fake_ctx):
     fake_ctx.config["privacy_level"] = "standard"
     records(("2106-3", "Choriogonadotropin (pregnancy test) in Urine", 1, "mIU/mL"), ("9999-1", "Protein in Urine", 5, "mg/dL"))

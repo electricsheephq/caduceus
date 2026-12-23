@@ -960,26 +960,32 @@ def default_after_days(samples, metric: str, pivot: date, today: date | None = N
     return min(365, max(28, (last - pivot).days + 1))
 
 
-def _lab_matches(vault, lab: str, policy) -> tuple[list[dict], int]:
+def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
     """Visible tests whose recorded name holds every word of *lab*, closest first, and how many results are hidden.
 
-    Closest: the same name, then the same whole words, then parts of words ("A1c" in "HbA1c", but also "LDL" in "VLDL")."""
+    Closest: the same name, then names with words that start with the typed ones ("platelet" in "Platelets"), then parts
+    of words ("A1c" in "HbA1c", but also "LDL" in "VLDL"). A single letter must be a word of its own ("hepatitis C")."""
     visible, address = _need("health.fhir", "observation_visible"), _need("health.fhir", "observation_query")
-    words = re.findall(r"\w+", lab.casefold())
+    words, asked = re.findall(r"\w+", lab.casefold()), " ".join(lab.casefold().split())
     if not words:
         return [], 0
+    # LIKE ignores case for ASCII only, so any other letter is a wildcard here and compared below.
+    like = ["%" + "".join(c if c.isascii() else "_" for c in word) + "%" for word in re.findall(r"\w+", lab)]
     found, withheld = {}, 0
-    for row in vault.execute("SELECT * FROM observation WHERE " + " AND ".join(["name LIKE ? ESCAPE '\\'"] * len(words)) +
-                             " ORDER BY effective_at,id", ["%" + w.replace("_", "\\_") + "%" for w in words]):
-        if not visible(policy, row):
-            withheld += 1
+    for row in vault.execute("SELECT * FROM observation WHERE " + " AND ".join(["name LIKE ?"] * len(like)) +
+                             " ORDER BY effective_at,id", like):
+        name = " ".join(row["name"].casefold().split())
+        name_words = set(re.findall(r"\w+", name))
+        if not all(word in name if len(word) > 1 else word in name_words for word in words):
             continue
-        name = row["name"]
-        rank = (0 if " ".join(name.casefold().split()) == " ".join(lab.casefold().split())
-                else 1 if set(words) <= set(re.findall(r"\w+", name.casefold())) else 2)
-        query = address(row["code_system"], row["code"], name)
-        test = found.setdefault(query, {"query": query, "count": 0, "rank": rank})
-        test.update(name=name, count=test["count"] + 1, rank=min(rank, test["rank"]))
+        if not visible(policy, row):
+            day = str(row["effective_at"])[:10]
+            withheld += (not start or day >= str(start)) and (not end or day <= str(end))
+            continue
+        rank = 0 if name == asked else 1 if all(any(n.startswith(w) for n in name_words) for w in words) else 2
+        query = address(row["code_system"], row["code"], row["name"])
+        test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
+        test.update(name=row["name"], query=query, rank=min(rank, test["rank"]))
     return sorted(found.values(), key=lambda t: (t["rank"], t["name"], t["query"])), withheld
 
 
@@ -994,11 +1000,11 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
         return _lane(_need("health.fhir", "observation_series"), vault, query, policy=policy, **window, **extra)
 
     def listed(tests):
-        return [{key: test[key] for key in ("name", "query", "count")} for test in tests]
+        return [{key: test[key] for key in ("name", "query")} for test in tests]
 
     result = read(lab, start=start, end=end)
     if by_word and not _LOINC.match(lab) and "|" not in lab:
-        tests, hidden = _lab_matches(vault, lab, policy)
+        tests, hidden = _lab_matches(vault, lab, policy, start, end)
         known = read(lab) if start or end else result  # an empty date range must not turn into another test
         own = [*(known.get("points") or []), *(known.get("unplotted_points") or [])]
         if own or known.get("withheld"):
@@ -1021,11 +1027,13 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
     withheld = int(result.pop("withheld", 0) or 0)
     points = list(result.get("points") or [])
     if withheld and not points and not result.get("unplotted_points"):
-        return {"name": lab, "points": [], **_withheld(withheld)}  # nothing visible: no dates, units or coverage
+        kept = {key: result[key] for key in ("asked", "other_tests") if key in result}
+        return {"name": result.get("name", lab), "points": [], **kept, **_withheld(withheld)}  # no dates, units or coverage
     units = sorted({p["unit"] for p in points if p.get("unit")})
     out = {**result, "points": points, "unit": units[0] if len(units) == 1 else units}
     if not points and not withheld:
-        out["note"] = "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records)."
+        out["note"] = ("No results for this lab in these dates." if start or end else
+                       "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
     return {**out, **_withheld(withheld)}
 
 
