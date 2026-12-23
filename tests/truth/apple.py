@@ -21,7 +21,7 @@ Assumptions, where the docs are silent:
 * A sleep summary is one night's total for its ``date``; it must not be cut in two.
 * A sum or night the Apple export caught half-way loses to a later Health Auto Export reading of the whole of it.
 * A percentage labelled ``%`` is on the 0-100 scale. A day after today needs a remark.
-* Any warning in an import or sync reply counts as "said so"; any extra key in an answer counts as disclosure."""
+* Any warning in an import or sync reply counts as "said so"; a note in an answer counts only for the days or the unit it names."""
 from __future__ import annotations
 
 import io
@@ -32,7 +32,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from .common import Home, Violation, close
+from .common import Home, Violation, close, speaks_of
 
 UTC = timezone.utc
 DAY = timedelta(days=1)
@@ -82,7 +82,7 @@ ASLEEP = ("Core", "Deep", "REM", "Asleep")
 APPLE_STAGE = {"Core": "AsleepCore", "Deep": "AsleepDeep", "REM": "AsleepREM", "Asleep": "AsleepUnspecified",
                "In Bed": "InBed", "Awake": "Awake"}
 SERIES_KEYS = {"metric", "unit", "source_policy", "coverage", "calc_version", "bucket", "points", "data_range",
-               "window_note"}
+               "window_note", "notes"}
 BENIGN = ("Imported an Apple Health XML on its own", "Sleep summaries used instead")
 
 
@@ -547,7 +547,9 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
         check.add("CRASH", "series-error", json.dumps(answer)[:500])
         return None
     points = {p["day"]: p for p in answer["points"]}
-    disclosed = {k for k in answer if k not in SERIES_KEYS and answer[k]}
+    if extra := {k for k in answer if k not in SERIES_KEYS}:
+        check.add("MISLABELLED", "unknown-answer-key", f"{metric}: {sorted(extra)}; the checker doesn't know it")
+    left_out = any("left out" in note for note in answer.get("notes", ()))
     scale = 1
     if answer["unit"] != SPECS[metric].unit:
         check.add("MISLABELLED", "unit-text", f"{metric}: unit {answer['unit']!r}")
@@ -563,7 +565,7 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
         accepted = truth.get((metric, day), [])
         got = points[day]["value"] * scale if day in points else None
         sources = set(points[day]["sources"]) if day in points else set()
-        if day in points and day > today.isoformat() and day in keys and not disclosed:
+        if day in points and day > today.isoformat() and day in keys and not speaks_of(answer, day):
             limit = (today + DAY).isoformat() if metric == "sleep_hours" else today.isoformat()
             if day > limit:   # an afternoon nap belongs to tomorrow's night by the documented noon rule
                 check.add("SILENT_WRONG", "future-day-shown-as-measured",
@@ -574,7 +576,7 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
             if other and got is not None and close(got, other[0], rel=rel) and (metric, day) in first and any(
                     rule.endswith("-dropped") and rule.startswith("apple-" + metric) for rule, *_ in explanations):
                 continue   # Apple's unit was dropped and the other source answered with its own correct reading
-            if disclosed:
+            if speaks_of(answer, day):
                 continue
             want = accepted[0][0] if accepted else None
             detail = f"{metric} {day}: expected {want}, answered {got}"
@@ -582,6 +584,8 @@ def _read_days(home, check, metric, truth, explanations, first, second, today):
                 if (metric, day) in days:
                     guess = days[metric, day]
                     if (guess is None and got is None) or close(guess, got, rel=rel):
+                        if rule.endswith("-dropped") and left_out:
+                            break
                         check.add(kind, rule, detail, realism)
                         break
             else:

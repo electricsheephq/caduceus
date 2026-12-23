@@ -32,7 +32,7 @@ from pathlib import Path
 from statistics import mean, median
 from zoneinfo import ZoneInfo
 
-from .common import Home, Violation, close
+from .common import Home, Violation, close, speaks_of
 
 SURFACE = "phone"
 DAY = timedelta(days=1)
@@ -431,9 +431,16 @@ def ranking(entries):
     return order
 
 
-def choose(metric, cells, order):
-    """The day's documented answer from {(provider, source): Kept}: (value, provider, partial, source names)."""
+def choose(metric, cells, order, last_apple=False):
+    """The day's documented answer from {(provider, source): Kept}: (value, provider, partial, source names).
+
+    On the last day of Apple Health data, if Apple is the best-ranked source, the largest total of any source answers."""
+    if metric == "body_fat":
+        cells = {key: kept._replace(value=kept.value * 100) for key, kept in cells.items()}  # sent as a fraction
     provider = min((key[0] for key in cells), key=order[metric].index)
+    if metric in TOTALS and last_apple and provider == "apple":
+        top = max(kept.value for kept in cells.values())
+        provider = min((key[0] for key, kept in cells.items() if close(kept.value, top)), key=order[metric].index)
     mine = [kept for key, kept in cells.items() if key[0] == provider]
     if metric in TOTALS:
         best = max(mine, key=lambda kept: kept.value)
@@ -729,14 +736,16 @@ class Run:
         for metric in metrics:
             answer, points = self.series(metric)
             daily[metric] = answer, points
-            admits = bool(ADMITS.search(json.dumps({k: v for k, v in answer.items() if k != "points"})))
+            last = max((day for (name, day), cells in want.items() if name == metric
+                        and any(key[0] == "apple" for key in cells)), default=None)
             days = {day for name, day in want if name == metric} | {day for name, day in served if name == metric}
             for day in sorted(days | set(points)):
                 got = points.get(day)
+                admits = bool(ADMITS.search(" ".join(speaks_of(answer, day))))
                 cells, given = want.get((metric, day)), served.get((metric, day))
-                right = choose(metric, cells, order) if cells else None
+                right = choose(metric, cells, order, day == last) if cells else None
                 if (got is None) != (right is None) or got and not close(got["value"], right[0]):
-                    kept = choose(metric, given, order) if given else None
+                    kept = choose(metric, given, order, day == last) if given else None
                     detail = (f"{metric} {day}: got {got and got['value']}, right {right and right[0]}, "
                               f"last handed over {kept and kept[0]}")
                     explained = (got is None) == (kept is None) and (got is None or close(got["value"], kept[0]))
@@ -750,7 +759,7 @@ class Run:
                     continue
                 names = set(got["sources"])
                 if not (names <= right[3] if metric in TOTALS else names == right[3]):
-                    kept = choose(metric, given, order) if given else None
+                    kept = choose(metric, given, order, day == last) if given else None
                     if kept and names <= kept[3] and (metric, day) in why:  # right by chance, from the wrong source
                         self.blame(why[metric, day], False, admits, f"{metric} {day}: from {sorted(names)}")
                     else:
@@ -776,7 +785,7 @@ class Run:
         if metric not in TOTALS or not right[2]:
             return
         full = [kept for key, kept in cells.items() if not kept.partial]
-        note = json.dumps({k: v for k, v in answer.items() if k != "points"}) + json.dumps(got)
+        note = " ".join(speaks_of(answer, day)) + json.dumps(got)
         if ADMITS.search(note):
             return
         better = max(full, key=lambda kept: kept.value, default=None)

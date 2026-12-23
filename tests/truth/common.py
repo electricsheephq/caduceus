@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as _dt
 import importlib
 import json
+import re
 import os
 import pkgutil
 import shutil
@@ -124,3 +125,14 @@ class Home:
 
 def close(a, b, *, rel=1e-6, abs_=1e-6) -> bool:
     return a is not None and b is not None and abs(a - b) <= max(abs_, rel * max(abs(a), abs(b)))
+
+
+def speaks_of(answer, day):
+    """The answer's notes that speak about *day*. A note about other days, or about today in general, excuses nothing."""
+    said = []
+    for note in answer.get("notes", ()):
+        later = re.search(r"dated after today, from (\d{4}-\d\d-\d\d)", note)
+        synced = re.search(r"days (?:from (\d{4}-\d\d-\d\d) )?may be", note)
+        if (str(day) >= later[1] if later else (synced[1] or "") <= str(day) if synced else str(day) in note):
+            said.append(note)
+    return said
