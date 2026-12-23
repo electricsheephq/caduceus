@@ -459,7 +459,7 @@ def _sleep_state(segments, summaries, warnings):
 
 
 def _scan_days(data, *, cancel=None):
-    """Per type in one file: its days, the rows of its first and last day, and whether each entry is a day's total."""
+    """Per type in one file: the coarsest times all its entries share (see _grain) and the figures of each day."""
     found = {}
     for metric in data.get("metrics", []):
         if not isinstance(metric, dict) or not isinstance(metric.get("name"), str) or metric["name"] not in MAPPING:
@@ -471,35 +471,41 @@ def _scan_days(data, *, cancel=None):
             except (KeyError, ValueError, TypeError, OverflowError):
                 continue
             for row in rows:
-                item = found.setdefault(row[1], {"days": set(), "edges": {}, "daily": True})
-                item["days"].add(row[7])
-                item["edges"].setdefault(row[7], []).append(row)
-                item["daily"] = item["daily"] and _at_midnight(row)
-                for middle in sorted(item["edges"])[1:-1]:
-                    del item["edges"][middle]
+                item = found.setdefault(row[1], {"grain": 0 if row[1] == _SLEEP else 2, "days": {}})
+                item["grain"] = item["grain"] and min(item["grain"], _grain(row))
+                _add(item["days"], row)
     return found
 
 
-def _at_midnight(row):
+def _grain(row):
+    """2 for a time at local midnight (a day's figure), 1 on the local hour (an hour's), 0 for a reading."""
     local = datetime.fromisoformat(row[4]) + timedelta(minutes=row[6])
-    return local.hour == local.minute == local.second == 0
+    return 0 if local.minute or local.second else 1 if local.hour else 2
 
 
-def _total(rows):
-    """The largest source's total, as the daily rollup counts it (hours for sleep)."""
-    totals = {}
-    for row in rows:
-        amount = (row[8] or 0) * {"kJ": 1 / 4.184, "mg": 0.001}.get(row[3], 1)
-        if row[1] == _SLEEP:
-            amount = (datetime.fromisoformat(row[5]) - datetime.fromisoformat(row[4])).total_seconds() / 3600
-        totals[row[2]] = totals.get(row[2], 0) + amount
-    return round(max(totals.values(), default=0), 3)
+def _add(days, row):
+    """Add one row to its day: first and last start, latest end, and per source the total and the last entry's figure."""
+    day = days.setdefault(row[7], {"first": "~", "last": "", "end": "", "total": {}, "closing": {}})
+    amount = (row[8] or 0) * {"kJ": 1 / 4.184, "mg": 0.001}.get(row[3], 1)
+    if row[1] == _SLEEP:
+        amount = (datetime.fromisoformat(row[5]) - datetime.fromisoformat(row[4])).total_seconds() / 3600
+    if row[4] > day["last"]:
+        day["last"], day["closing"] = row[4], {}
+    for figures in (day["total"], day["closing"])[:1 + (row[4] == day["last"])]:
+        figures[row[2]] = figures.get(row[2], 0) + amount
+    day["first"], day["end"] = min(day["first"], row[4]), max(day["end"], row[5])
 
 
-def _span(rows, day):
-    """From when to when these rows cover *day*: all of it on a side where they go on."""
-    starts, days = [row[4] for row in rows], [row[7] for row in rows]
-    return "" if min(days) < day else min(starts), "~" if max(days) > day else max(starts)
+def _most(figures):
+    """The largest source's figure, as the daily rollup counts it."""
+    return round(max(figures.values(), default=0), 3)
+
+
+def _span(sources, day):
+    """From when to when these sources' days cover *day*: all of it on a side where they go on."""
+    first_day, first = min((day, days[day]["first"]) for days in sources for day in (min(days),))
+    last_day, last = max((day, days[day]["last"]) for days in sources for day in (max(days),))
+    return "" if first_day < day else first, "~" if last_day > day else last
 
 
 def _plan_part_days(samples, files, state, warnings):
@@ -510,42 +516,48 @@ def _plan_part_days(samples, files, state, warnings):
     two and its overlapping entries are left out. The days in between are replaced whole, as before.
     Returns, per file, the time from which its entries for a (type, day) are left out."""
     whole = {(kind, day) for file in files for kind, item in file.items() for day in item["days"]
-             if day not in item["edges"] or item["daily"] and day != max(item["days"])}
+             if min(item["days"]) < day < max(item["days"]) or item["grain"] == 2 and day != max(item["days"])}
     part_days, stops, kept = state.setdefault("part_days", {}), [{} for _ in files], set()
-    edges = [(file, stop, kind, item, day, rows) for file, stop in zip(files, stops) for kind, item in file.items()
-             for day, rows in item["edges"].items() if (kind, day) not in whole]
+    edges = [(file, stop, kind, item, day) for file, stop in zip(files, stops) for kind, item in file.items()
+             for day in {min(item["days"]), max(item["days"])} if (kind, day) not in whole]
     with write_txn(samples):  # before the first import there is no index, and every lookup would scan the whole table
         samples.execute("CREATE INDEX IF NOT EXISTS sample_hae_type_day ON sample(provider,type,local_day)")
-    for file, stop, kind, item, day, rows in edges:
+    for file, stop, kind, item, day in edges:
         # The fields of _sample in order, with the row id in place of the key.
         near = [tuple(row) for row in samples.execute(
             "SELECT source_id,type,source_name,unit,start_utc,end_utc,tz_offset_min,local_day,value,value_text,id "
             "FROM sample WHERE provider='hae' AND type=? AND local_day BETWEEN date(?,'-1 day') AND date(?,'+1 day')",
-            (kind, day, day))]
-        today = [row for row in near if row[7] == day and row[9] not in (SLEEP["In Bed"], SLEEP["Awake"])]
+            (kind, day, day)) if row["value_text"] not in (SLEEP["In Bed"], SLEEP["Awake"])]
+        mine, stored, sources = item["days"][day], {}, {}
+        for row in near:
+            _add(stored, row)
+            _add(sources.setdefault(row[0], {}), row)
+        if day not in stored:
+            continue
         if kind == _SLEEP:  # edge nights of stages only ever add; a last night's summary would replace
-            if (today and day == max(item["days"]) and {row[2] for row in rows} <= state["sleep_summaries"].get(day, set())
-                    and _total(today) > _total(rows) and max(row[5] for row in today) > max(row[5] for row in rows)):
+            if (day == max(item["days"]) and mine["total"].keys() <= state["sleep_summaries"].get(day, set())
+                    and _most(stored[day]["total"]) > _most(mine["total"]) and stored[day]["end"] > mine["end"]):
                 stop[kind, day] = ""
                 kept.add((kind, day))
             continue
         gone = part_days.setdefault((kind, day), set())
         # Entries of any type given reading by reading show what the file covers; its last one of this type may be partial.
-        covered = [row for name, other in file.items() if name != _SLEEP and not other["daily"]
-                   for edge in other["edges"].values() for row in edge]
-        (first, last), newest = _span(covered or rows, day), max(row[4] for row in rows)
-        for source_id in {row[0] for row in today}:
-            source = [row for row in near if row[0] == source_id]
-            theirs, (begin, end) = [row for row in source if row[7] == day], _span(source, day)
-            if item["daily"] or all(map(_at_midnight, source)):  # one side is a total for the whole day
-                begin, inside = "", theirs
-                newer = _total(today) > _total(rows) if kind in _TOTALS else end == "~"
+        first, last = _span([other["days"] for name, other in file.items() if name != _SLEEP and other["grain"] < 2]
+                            or [item["days"]], day)
+        for source_id, days in sources.items():
+            if day not in days:
+                continue
+            theirs = [row for row in near if row[0] == source_id and row[7] == day]
+            begin, end = _span([days], day)
+            if item["grain"] == 2 or all(_grain(row) == 2 for row in near if row[0] == source_id):
+                begin, inside = "", theirs  # one side is a total for the whole day
+                newer = _most(stored[day]["total"]) > _most(mine["total"]) if kind in _TOTALS else end == "~"
             elif end < first or begin > last:
                 continue  # separate pieces of the day add up
             else:
                 inside = [row for row in theirs if first <= row[4] <= last]
-                newer = end > last or kind in _TOTALS and end == newest and last != "~" and (
-                    _total([row for row in theirs if row[4] == end]) > _total([row for row in rows if row[4] == end]))
+                newer = end > last or kind in _TOTALS and end == mine["last"] and last != "~" and (
+                    _most(days[day]["closing"]) > _most(mine["closing"]))
             if newer:
                 stop[kind, day] = min(begin, stop.get((kind, day), begin))
                 kept.add((kind, day))
@@ -560,9 +572,9 @@ def _plan_part_days(samples, files, state, warnings):
 
 def _age(file):
     """Sort key for the files in one zip: the one that goes later, or has counted further that day, is the newer."""
-    rows = [row for item in file.values() for edge in item["edges"].values() for row in edge]
-    return (max((row[4] for row in rows), default=""),
-            sum(_total(item["edges"][max(item["days"])]) for kind, item in file.items() if kind in _TOTALS))
+    ends = {kind: item["days"][max(item["days"])] for kind, item in file.items()}
+    return (max((day["last"] for day in ends.values()), default=""),
+            sum(_most(day["total"]) for kind, day in ends.items() if kind in _TOTALS))
 
 
 def import_hae(samples, vault, src, *, preference=None, cancel=None) -> ImportResult:

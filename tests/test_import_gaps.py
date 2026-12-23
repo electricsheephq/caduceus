@@ -404,3 +404,10 @@ def test_reading_a_gap_again_replaces_only_its_own_days(samples, vault):
     before = _stored(samples)
     _hae_sync(samples, vault, today=TODAY + timedelta(days=1), night=8)
     assert _gone(before, samples) == [("hae", STEPS, _day(20), 1.0)]  # the day the sync returned, replaced whole
+
+
+# ---------------------------------------------------------------- review round 1
+
+def test_scanning_a_file_keeps_figures_not_rows():
+    entries = [_entry(f"{minute // 60:02}:{minute % 60:02}", 1) for minute in range(1440)]
+    assert len(repr(hae._scan_days(_file(*entries)["data"]))) < 1000
