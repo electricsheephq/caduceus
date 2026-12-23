@@ -1295,7 +1295,7 @@ class Run:
             elif not close(answer["value"], truth):
                 if day in optional and collection in READINGS:
                     points = reading_days(self.truth, collection)[day]
-                    if not min(points) - .01 <= answer["value"] <= max(points) + .01:
+                    if not min(points) - .01 <= answer["value"] <= max(points) + .01 and not self.once_right(metric, day, answer["value"]):
                         self.report("SILENT_WRONG", "unexplained-value-" + metric,
                                     f"{metric} {day}: {answer['value']:g}, readings {min(points)}-{max(points)}")
                     self.report("SILENT_WRONG", "first-day-partial",
