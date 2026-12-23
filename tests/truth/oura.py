@@ -537,6 +537,7 @@ class Person:
         self.rng = rng = random.Random(seed)
         self.seed = seed
         self.touched = defaultdict(set)
+        self.asked = {}  # collection -> earliest day a core request covered
         self.faults = []
         self.zones = [ZoneInfo(rng.choice(ZONES))]
         length = rng.choice((14, 20, 26, 34, 45))
@@ -597,14 +598,15 @@ class Person:
         return self.sync_at(day).astimezone(zone).date()
 
     def start_of(self, collection):
-        """A permission approved later "reads its own back-fill window" (CHANGELOG, 0.6.0), counted from that approval."""
+        """A permission approved later "reads its own back-fill window" (CHANGELOG, 0.6.0), counted from that approval.
+        A later sync reads again the days before it, which can reach further back than a short first window."""
         scope = SCOPE_OF.get(collection, "daily")
         approved = next(day for day in self.sync_days if scope in self.scopes[day])
         start = self.machine_day(approved) - (self.backfill - 1) * DAY
         if approved != self.sync_days[0]:  # the ordinary look-back may already reach further than a short window
             before = self.sync_days[self.sync_days.index(approved) - 1]
             start = min(start, self.machine_day(before) - 2 * DAY)
-        return start
+        return min(start, self.asked.get(collection, start))
 
     def touch(self, collection, day, name):
         self.touched[collection, day].add(name)
@@ -1092,6 +1094,10 @@ class Run:
             person.service.now = self.now
             return
         self.known.take(service.delivered)
+        for name, first, _last, _records in service.delivered:
+            if name in CORE:
+                first += (name == "sleep") * DAY  # asked a day early for a period that starts after noon
+                person.asked[name] = min(first, person.asked.get(name, first))
         self._behind()
 
     def _behind(self):
