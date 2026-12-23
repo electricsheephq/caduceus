@@ -28,14 +28,21 @@ _NONE_CODES = {
 }
 
 
-_NEGATIONS = frozenset("no not none nil na never negative denies denied unable nka nkda nkfa nkma".split())
-_NOUNS = frozenset("""allergy allergies allergen allergens allergic intolerance intolerances intolerant sensitivity sensitivities
-hypersensitivity surgery surgeries procedure procedures operation operations nka nkda nkfa nkma""".split())
-_NONE_WORDS = _NEGATIONS | _NOUNS | frozenset("""a an active adverse and any anything are ask asked assess at available
-been current currently data do documented drug drugs environmental ever file food foods for had has have history i
-identified info information is know known latex listed m medical medication medications medicine medicines my noted
-obtain of on or past patient per previous prior pt reaction reactions recorded relevant reported reports
-significant situation status surgical that the this time to unknown""".split())
+# The sentences that state an absence, word by word after _words(). Anything else is an entry: a missed statement only
+# shows its own words in the table, but a wrong match would hide an allergy.
+_KIND = r"(?:food|drugs?|medications?|medicines?|environmental|latex)"
+_KINDS = rf"{_KIND}(?:(?: or| and)? {_KIND})*"
+_THING = r"(?:allerg(?:y|ies)|intolerances?|reactions?|surger(?:y|ies)|operations?|procedures?|surgical history)"
+_NO = (rf"no (?:(?:known|past|prior|previous|current|active|reported|recorded) )*(?:{_KINDS} )?(?:adverse )?{_THING}"
+       rf"(?: or (?:{_KINDS} )?{_THING})*(?: to (?:any )?{_KINDS})?"
+       r"(?: (?:known|noted|reported|recorded|documented|listed|identified|information|available|on file|at this time|situation))*")
+_NOTHING = re.compile(
+    rf"(?:(?:allerg(?:y|ies)|(?:past )?surgical history|surgeries|operations|procedures) (?:status )?(?:is |are )?)?"
+    rf"(?:nka|nkda|nkfa|nkma|na|nil|none(?: known| reported| recorded| on file| at this time)?|unknown|{_NO}"
+    r"|(?:patient )?(?:not (?:asked|on file|recorded|known)|denies (?:any )?(?:known )?(?:allergies|surgeries)))"
+    rf"(?: (?:nka|nkda|{_NO}))*"
+    r"|unknown allergies|i a?m not allergic to anything|i do not have any allergies"
+    r"|(?:i )?(?:have )?never had (?:an operation|any operations|surgery|any surgery)")
 
 
 def _words(text):
@@ -43,28 +50,7 @@ def _words(text):
 
 
 def _states_nothing(text):
-    """A statement of nothing holds only words from the closed list, with a negation; any other word names something.
-
-    Two nouns after one negation need an "or" between them: "NKDA, latex allergy" also names an allergy."""
-    words = _words(text)
-    if not words or not _NONE_WORDS.issuperset(words):
-        return False
-    if not _NEGATIONS.intersection(words):
-        noun = f"(?:{'|'.join(_NOUNS)}|surgical history)"
-        return bool(re.fullmatch(rf"unknown|unknown {noun}|{noun}(?: status| history)?(?: is| are)? unknown", " ".join(words)))
-    if words[-1] == "latex" and words[-2] not in ("to", "or"):  # "NKDA, latex"
-        return False
-    nouns, negated = 0, False
-    for word in words:
-        if word in _NEGATIONS:
-            nouns, negated = 0, True
-        elif word == "or":
-            nouns = 0
-        if word in _NOUNS:
-            nouns += 1
-            if nouns > 1 or not negated and "latex" in words:
-                return False
-    return True
+    return bool(_NOTHING.fullmatch(" ".join(_words(text))))
 
 
 # Operations whose name alone says something about a sensitive topic, as policy.medication_category does for drugs.
@@ -158,9 +144,9 @@ def _parse(kind, resource):
     if stated is not None and name == code:
         name = _NONE_CODES[stated]
     # A code states nothing for wording in any language, but never over English text that goes on to name something.
-    words = set(_words(name))
-    named_too = words & _NEGATIONS and words & _NOUNS
-    details.update(note=note, none_known=_states_nothing(name) or stated is not None and not named_too)
+    goes_on = {"no", "not", "none", "nka", "nkda"} & set(_words(name))
+    nothing = _states_nothing(name) or stated is not None and not goes_on
+    details.update(note=note, none_known=nothing and not details.get("reaction"))  # someone reacted to something
     return {"kind": kind, "code_system": system, "code": code, "name": name, "occurred": occurred,
             "recorded": _day(resource.get("recordedDate")), "details": {k: v for k, v in details.items() if v}}
 
@@ -349,7 +335,8 @@ def user_row(vault, kind, name, occurred, details):
 
 def save_user(vault, entry, row=None):
     """Store what the user confirmed: a new entry, or the new content of *row*. Returns ``(row, outcome)``."""
-    details = {**entry["details"], **({"none_known": True} if _states_nothing(entry["name"]) else {})}
+    nothing = _states_nothing(entry["name"]) and not entry["details"].get("reaction")
+    details = {**entry["details"], **({"none_known": True} if nothing else {})}
     entry = {**entry, "code_system": None, "code": None, "details": details, "recorded": sources.now_iso()[:10]}
     category, key = _category(entry), _user_key(entry["kind"], entry["name"], entry["occurred"], details)
     if row is None:

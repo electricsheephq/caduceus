@@ -90,7 +90,7 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 | A lab over time (HbA1c, LDL …) | `caduceus_trend op=labs lab=…` |
 | Anything else in the vault | `caduceus_search query=…`, then `ref=…` for the full record |
 | Every recorded medication (or condition, note…) | `caduceus_search kinds=["medication"]` with no query. A search with words returns only matches, never the full list |
-| "What am I allergic to?", past operations | `caduceus_search kinds=["allergy"] limit=25`, then a separate call with `kinds=["procedure"] limit=25`, no query. An empty list means none are recorded in Caduceus, not that there are none. If `not_listed` is there, say how many are missing from the list; the brief shows them all. Relay a `note` about files not read yet |
+| "What am I allergic to?", past operations | `caduceus_search kinds=["allergy"] limit=25`, then a separate call with `kinds=["procedure"] limit=25`, no query. An empty list means none are recorded in Caduceus, not that there are none. If `not_listed` is there, say how many are missing from the list; the brief shows all that your privacy settings allow. Relay a `note` about files not read yet |
 | The user mentions an allergy, an intolerance or a past operation of their own | Offer to record it: `caduceus_capture op=allergy` or `op=procedure`, see below |
 | A one-page brief for a doctor | `caduceus_capture op=brief` |
 

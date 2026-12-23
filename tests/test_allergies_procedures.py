@@ -233,6 +233,16 @@ def test_which_texts_state_nothing(load, capture, find, text, nothing):
     assert {r["title"] for r in find(kinds=["allergy"])["results"]} == {text}  # the full words, either way
 
 
+def test_a_reaction_to_something_unknown_is_never_nothing(load, capture, vault, tmp_path):
+    reacted = {"reaction": [{"manifestation": [{"text": "Anaphylaxis"}], "severity": "severe"}]}
+    load({**_allergy("a", **reacted), "code": _coded("Unknown")},
+         {**_allergy("b", **reacted), "code": _coded("No known allergies", "716186003")})
+    capture(op="allergy", name="unknown", reaction="hives", confirm=True)
+    assert [e["details"].get("none_known", False) for e in _entries(vault)] == [False] * 3
+    page = _page(vault, tmp_path)
+    assert page.count("Anaphylaxis") == 2 and "hives" in page
+
+
 def test_not_asked_code_is_a_statement(load, vault):
     code = {"text": "Not on File", "coding": [{"system": "http://snomed.info/sct", "code": "1631000175102",
                                                "display": "Patient not asked"}]}
