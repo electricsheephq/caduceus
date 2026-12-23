@@ -225,7 +225,7 @@ def test_a_failed_source_is_left_alone_for_a_while(world, monkeypatch):
 def test_not_sent_yet_is_not_a_failure_and_is_asked_again_soon(world):
     world.age(10)
     _, notes = world.ask("sleep_hours")
-    assert f"has no night after {YESTERDAY} yet" in notes and f"the phone hasn't sent anything after {YESTERDAY} yet" in notes
+    assert f"has no night after {YESTERDAY} yet" in notes and f"the phone hasn't sent any readings after {YESTERDAY} yet" in notes
     assert "failed" not in notes
     world.settle()
     before = world.asked
@@ -365,7 +365,7 @@ def test_compare_with_a_drug_goes_by_its_start(world, start, after, syncs):
 def test_last_night_from_the_phone_counts_as_sent(world):
     world.steps, world.sleep = {}, [{"date": str(TODAY), "asleep_min": 420, "wake_time": f"{TODAY}T00:30:00+00:00"}]
     world.age(10)
-    assert "hasn't sent anything" not in world.ask("steps")[1]
+    assert "hasn't sent any" not in world.ask("steps")[1]
 
 
 def test_a_phone_that_shares_nothing_did_not_fail(world):
@@ -421,7 +421,7 @@ def test_a_phone_that_never_sent_anything_is_named(world):
     samples.close()
     world.steps = {}
     world.age(10)
-    assert "the phone hasn't sent anything yet." in world.ask("steps")[1]
+    assert "the phone hasn't sent any readings yet." in world.ask("steps")[1]
 
 
 def test_the_failure_of_the_first_of_two_phones_is_still_reported(world):
@@ -469,3 +469,38 @@ def test_an_unreadable_workout_does_not_hide_missing_steps(world, monkeypatch):
         if args["kind"] == "workouts" else real(args, **kw))
     notes = world.ask("steps")[1]
     assert "could not read everything it sent" in notes and str(YESTERDAY) in notes and "hasn't sent" not in notes
+
+
+def test_a_slow_phone_does_not_keep_oura_out_of_the_answer(world, monkeypatch):
+    """Health syncs take turns, so whoever starts first decides. Oura's first requests must not cost it its turn."""
+    order, real_oura, real_phone = [], world.oura, world.phone
+
+    def slow_oura(request, *, timeout=None):
+        time.sleep(0.05)
+        order.append(request.full_url.split("?")[0].rsplit("/", 1)[1])
+        return real_oura(request, timeout=timeout)
+
+    def phone(args, **kw):
+        order.append("phone")
+        return real_phone(args, **kw)
+
+    world.age(10)
+    monkeypatch.setattr(oura, "open_request", slow_oura)
+    monkeypatch.setattr(oura_auth, "open_request", slow_oura)
+    world.ctx.tool_handlers["eva01_health"] = phone
+    world.nights.append(night(TODAY, 8))
+    assert world.ask("sleep_hours")[0][str(TODAY)] == 8
+    world.settle()
+    assert order.index("sleep") < order.index("phone")
+
+
+def test_another_profile_does_not_wait_for_this_one(world):
+    """The turns are per data folder."""
+    world.age(10)
+    held = threading.Event()
+    jobs.submit(fresh._key("another folder", "oura"), lambda: held.wait(30), wait_s=0)
+    try:
+        world.steps[str(TODAY)] = 1200
+        assert world.ask("steps")[0][str(TODAY)] == 1200
+    finally:
+        held.set()

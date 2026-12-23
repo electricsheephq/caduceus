@@ -155,9 +155,17 @@ def _overview_error(ctx, name, session_id) -> str | None:
     return "refused" if error in ("subagent", "unauthorized") else error if error == "nothing_shared" else None
 
 
+def _key(home, name) -> str:
+    return f"refresh:{home}:{name}"
+
+
 def _sync(ctx, home, name, session_id) -> None:
     from . import ops
 
+    # Health syncs take turns anyway. In this order, so a slow phone can't keep Oura's quick answer waiting.
+    turn = time.monotonic() + WAIT_S
+    for earlier in list(_SOURCES)[:list(_SOURCES).index(name)]:
+        jobs.join(_key(home, earlier), max(0.0, turn - time.monotonic()))
     parser, status = _SOURCES[name][0], "failed"
     with closing(open_vault()) as vault:
         last = vault.execute("SELECT coalesce(max(id),0) FROM import_run").fetchone()[0]
@@ -217,7 +225,7 @@ def refresh(ctx, tool, args, session_id=None) -> list[str]:
     home, nights = str(paths.data_dir()), args.get("op") in _NIGHT_OPS or "sleep" in metric or metric.startswith("night_")
     extension = args.get("op") in _OURA_OPS or metric in oura_metrics.NEW_METRICS  # stored by a second Oura pass
     reconnect = "oura" in names and oura_auth.status()["needs_reconnect"]
-    keys = {name: f"refresh:{home}:{name}" for name in names}
+    keys = {name: _key(home, name) for name in names}
 
     def look():
         return {name: source for name, source in _states(home, names).items() if _in_use(ctx, name, source.good)}
@@ -270,10 +278,10 @@ def _note(home, name, source, hours, session_id, running, reconnect, nights) -> 
         return None
     after = f"after {source.newest} yet" if source.newest else "yet"
     if source.unread:
-        return f"{label}: read at {at:%H:%M}, but Caduceus could not read everything it sent and has nothing {after}."
+        return f"{label}: read at {at:%H:%M}, but Caduceus could not read everything it sent and has no readings {after}."
     read = f"{label}: read at {at:%H:%M} without a problem, but"
     if name == "oura":
         return f"{read} it has no night {after}. The ring may not have passed it on to the Oura app."
     if name == "hae":
-        return f"{read} it had nothing {after}."
-    return f"{read} the phone hasn't sent anything {after}."
+        return f"{read} it had no readings {after}."
+    return f"{read} the phone hasn't sent any readings {after}."

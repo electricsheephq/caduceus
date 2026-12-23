@@ -13,14 +13,14 @@ could leave out last night because nobody had synced, without a warning.
 - **You wait at most about 10 seconds.** After that the answer comes from the stored data and says per source how old it
   is. The sync finishes in the background.
 - **A failed sync and data that was never sent are told apart.** "A newer sync failed" is one note; "the phone hasn't
-  sent anything after 2026-12-24 yet" is another. Either way, a question about 15 minutes later tries again.
+  sent any readings after 2026-12-24 yet" is another. Either way, a question about 15 minutes later tries again.
 - **Never** for DNA, labs, records or a time long past, and never on a timer of its own. The daily check you scheduled
   counts as a question.
 - **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
 
 **Known limits**
 - A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
-- Only the newest day is checked: if the phone sent part of today, or Oura has a nap but not the night, the answer can't
+- Only the newest day is checked: if the phone sent part of today, or Oura counts a nap as sleep but the night is missing, the answer can't
   tell that more is on its way.
 - If one of two phones on the same app fails, the note names that phone, and it is asked again with the next sync.
 - Tested with invented data. How long a real first sync of the morning takes depends on Oura and your connection.

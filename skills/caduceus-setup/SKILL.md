@@ -93,7 +93,7 @@ before the next. Never ask the user to paste health data into the conversation.
    check fails, read the message to the user as it is: Caduceus called nothing else for that app, and any data it
    read before the failure stays stored.
 
-Caduceus never syncs by itself unless the user switched on `refresh_after_hours` (sync when I ask): new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first. With `refresh_after_hours` on, questions about recent days sync by themselves: read the answer's `notes` and tell the user when data is old, a sync failed, or the phone or ring hasn't sent anything yet.
+Caduceus never syncs by itself unless the user switched on `refresh_after_hours` (sync when I ask): new Health Auto Export, Conduit, EVA01 and Oura data arrives only when `caduceus_capture op=sync` runs, or from a schedule the user creates. EVA01 is the exception: it syncs only in the main conversation, never from a schedule. Before a morning summary or check-in, sync first. With `refresh_after_hours` on, questions about recent days sync by themselves: read the answer's `notes` and tell the user when data is old, a sync failed, or the phone or ring hasn't sent new readings yet.
 
 ### Oura Ring
 
