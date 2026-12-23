@@ -980,6 +980,9 @@ def trend_tool(ctx, args: dict) -> dict:
             points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
                       for row in result["checked"]}
             notes = answer_notes(store.vault, store.samples, points, first, today, today)
+            if any(row["metric"] == "steps" and row["recent"] is not None for row in result["checked"]):
+                notes = [*notes, "The recent steps average counts today as a full day although it isn't over, so it can be "
+                                 "far too low: don't call the steps lower than usual because of it."]
             return {**result, "notes": notes} if notes else result
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")

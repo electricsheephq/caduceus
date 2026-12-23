@@ -203,8 +203,16 @@ def test_today_is_named_as_unfinished(samples, fake_ctx, today):
     said = [f"{LAST} is not over: its values are unfinished and can still change."]
     assert series(fake_ctx, "steps")["notes"] == said
     assert ops.trend_tool(fake_ctx, {"op": "compare", "metric": "steps", "pivot": BEFORE})["notes"] == said
-    assert ops.trend_tool(fake_ctx, {"op": "check"})["notes"] == said
+    checked = ops.trend_tool(fake_ctx, {"op": "check"})["notes"]
+    assert checked[:-1] == said and checked[-1].startswith("The recent steps average counts today as a full day")
     assert "notes" not in series(fake_ctx, "steps", end=BEFORE)
+
+
+def test_the_check_says_nothing_about_todays_steps_without_an_average(samples, fake_ctx, today):
+    for day in ("2026-03-08", BEFORE):
+        add(samples, "steps", "hae", 5000, day=day)
+    rolled(samples)
+    assert not any("steps average" in note for note in ops.trend_tool(fake_ctx, {"op": "check"}).get("notes", ()))
 
 
 def test_days_after_today_are_named(samples, fake_ctx, today):
