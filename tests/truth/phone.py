@@ -779,12 +779,12 @@ class Run:
         return daily
 
     def day_ended(self, day, point):
-        """(a later day came from the source of this steps total, the source had sent the whole day), from what was sent."""
-        mine = {key: kept for key, kept in self.sent_steps.get(day, {}).items()
-                if kept.label in point["sources"] and close(kept.value, point["value"])}
-        last = {provider: max(d for d, cells in self.sent_steps.items() if any(key[0] == provider for key in cells))
-                for provider, _ in mine}
-        return all(d > day for d in last.values()), not any(kept.partial for kept in mine.values())
+        """(whoever counted this steps total sent a later day too, one of them had sent the whole day), from what was sent."""
+        mine = {key: kept for key, kept in self.sent_steps.get(day, {}).items() if close(kept.value, point["value"])}
+        same = lambda one, other: one == other or one[0] == other[0] == "apple"  # an export holds all of a phone's sources
+        later = any(same(key, other) for d, cells in self.sent_steps.items() if day < d <= self.home.today + DAY
+                    for other in cells for key in mine)
+        return later or not mine, not mine or any(not kept.partial for kept in mine.values())
 
     def blame(self, cause, missing, admits, detail):
         kind, rule, realism, path = cause

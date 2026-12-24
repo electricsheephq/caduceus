@@ -287,16 +287,16 @@ def test_the_daily_check_takes_no_half_yesterday_for_a_full_day(samples):
     assert result["signals"] == [] and steps["recent"] is None
 
 
-def _steps(samples, provider, days, source=None):
+def _steps(samples, provider, days, source=None, device=1):
     """Stored readings, {days ago: steps}, so that the rollup chooses the source of each day itself."""
     today = date(2024, 1, 31)
     with write_txn(samples):
         for ago, value in days.items():
             day = today-timedelta(days=ago)
             samples.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
-                            "local_day,value,dedupe_key) VALUES (1,?,?,?,'count',?,?,0,?,?,?)",
-                            (provider, trends.type_id("steps"), source or provider, f"{day}T08:00:00Z", f"{day}T09:00:00Z",
-                             str(day), value, f"{provider}{source}{ago}"))
+                            "local_day,value,dedupe_key) VALUES (?,?,?,?,'count',?,?,0,?,?,?)",
+                            (device, provider, trends.type_id("steps"), source or provider, f"{day}T08:00:00Z", f"{day}T09:00:00Z",
+                             str(day), value, f"{provider}{source}{device}{ago}"))
     trends.recompute_rollups(samples)
     result = daily_check(samples, today=today)
     return next(m for m in result["checked"] if m["metric"] == "steps"), [s["metric"] for s in result["signals"]]
@@ -324,6 +324,33 @@ def test_a_watch_left_at_home_today_does_not_stop_the_check(samples):
     _steps(samples, "hae", {i: 8000 for i in range(1, 21)}, source="Watch")
     steps, _ = _steps(samples, "hae", {0: 200}, source="Phone")
     assert steps["recent"] == 8000
+
+
+@pytest.mark.parametrize(("export", "recent"), [({}, 2000), ({i: 1900 for i in range(1, 5)}, pytest.approx(5800/3))])
+def test_an_export_and_a_live_source_with_one_name_are_told_apart(samples, export, recent):
+    """Both call themselves "Ada's iPhone". The export ended yesterday or before; the live source counted yesterday and goes on."""
+    _steps(samples, "apple", {i: 8000 for i in range(5, 21)} | export, source="Ada's iPhone")
+    steps, signals = _steps(samples, "hae", {i: 8000 if i > 3 else 2000 for i in range(5)}, source="Ada's iPhone")
+    assert (steps["recent"], signals) == (recent, ["steps"])
+
+
+def test_the_same_total_from_a_source_that_goes_on_is_a_full_day(samples):
+    """An export made after a day was over, and a live source with the very same steps."""
+    _steps(samples, "apple", {i: 8000 for i in range(1, 21)})
+    steps, _ = _steps(samples, "hae", {i: 8000 for i in range(5)})
+    assert steps["recent"] == 8000
+
+
+def test_a_second_phone_in_the_same_app_does_not_vouch_for_the_first(samples):
+    _steps(samples, "conduit", {i: 8000 for i in range(4, 21)} | {3: 4600, 2: 4600, 1: 300}, device=1)
+    steps, signals = _steps(samples, "conduit", {0: 100}, device=2)
+    assert steps["recent"] is None and signals == []
+
+
+def test_a_reading_dated_far_ahead_is_no_sign_of_a_full_day(samples):
+    _steps(samples, "eva01", {i: 8000 for i in range(4, 21)} | {3: 4600, 2: 4600, 1: 300, -3000: 50})
+    steps, signals = _steps(samples, "oura", {1: 4600, 0: 100})
+    assert steps["recent"] is None and signals == []
 
 
 @pytest.mark.parametrize("so_far", [10, 9000])

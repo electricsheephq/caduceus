@@ -138,8 +138,8 @@ def trend_svg(points, *, unit, title, markers=()) -> str
 ```
 
 **`daily_check`:** compares the last 3 days, today included, with the days before (weight: with the days 7 to 9 days ago; sleep: with a
-fixed limit). For steps these are the last 3 full days, and only if today has steps too and the provider that
-answered each of these days has steps on a later day, a sign that the day arrived in full (0.12.1). `op=check` names these days in a note, and in another which recorded metrics it could not compare and what they need.
+fixed limit). For steps these are the last 3 full days, and only if today has steps too and whoever counted each
+day's total (an Apple export, Health Auto Export or Oura, or one device of the other apps) has steps on a later day, a sign that the day arrived in full (0.12.1). `op=check` names these days in a note, and in another which metrics it could not compare and what they need. A metric without values in the last 30 days gets no such note.
 
 **`import_apple_health`:**
 - **Run:** the `import_run` lives in the vault; samples go to `samples`.
