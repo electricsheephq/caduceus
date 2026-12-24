@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from caduceus import ops
 from caduceus.core.db import open_vault
 from tests.test_records_truth import chart, lab  # noqa: F401  (chart is a fixture)
 
@@ -32,18 +33,11 @@ def test_the_withdrawal_can_arrive_before_the_older_file(chart):
     assert values(chart) == [90]
 
 
-def test_a_withdrawal_that_only_gives_the_id_is_remembered_for_the_result_it_removed(chart):
-    chart(lab(250))
-    chart({"resourceType": "Observation", "id": "o1", **GONE})
-    chart(lab(250), lab(90, rid="o2", when="2025-03-01"))
-    assert values(chart) == [90]
-
-
-def test_the_value_before_a_correction_does_not_return_either(chart):
-    chart(lab(250))
-    chart(lab(150, status="corrected"))
-    chart(lab(150, **GONE))
-    chart(lab(250), lab(90, rid="o2", when="2025-03-01"))
+def test_a_withdrawal_that_only_gives_the_address_is_remembered_for_the_result_it_removed(chart):
+    base = "https://one.example"
+    chart(lab(250), base=base)
+    chart({"resourceType": "Observation", "id": "o1", **GONE}, base=base)
+    chart(lab(250), lab(90, rid="o2", when="2025-03-01"), base=base)
     assert values(chart) == [90]
 
 
@@ -52,10 +46,10 @@ def test_a_newer_version_is_shown_again_and_an_older_one_is_not(chart):
     chart(dated(lab(250, **GONE), 5))
     chart(dated(lab(250), 3), lab(90, rid="o2", when="2025-03-01"))
     assert values(chart) == [90]
-    chart(dated(lab(120), 7))
-    assert values(chart) == [90, 120]
-    chart(dated(lab(250, **GONE), 9))
-    chart(dated(lab(120), 7), lab(91, rid="o3", when="2025-03-02"))
+    chart(dated(lab(250), 7))
+    assert values(chart) == [90, 250]
+    chart(lab(250, **GONE))  # the second withdrawal has no date; the version it removed has
+    chart(dated(lab(250), 7), lab(91, rid="o3", when="2025-03-02"))
     assert values(chart) == [90, 91]
 
 
@@ -126,4 +120,66 @@ def test_the_import_counts_what_it_left_out(chart):
     chart(lab(250))
     with open_vault() as vault:
         counts = json.loads(vault.execute("SELECT counts_json FROM import_run ORDER BY id DESC LIMIT 1").fetchone()[0])
-    assert counts["observation_ignored_after_withdrawal"] == 1 and counts["observation"] == 0
+    assert counts["skipped:Observation:withdrawn"] == 1 and counts["observation"] == 0
+
+
+# A valid result must not be hidden: only exactly what was withdrawn stays away
+
+@pytest.mark.parametrize("valid", [lab(120), lab(120, status="corrected"), dated(lab(120), 1), lab(250, status="corrected"),
+                                   lab(250, when="2025-01-03")], ids=["final", "corrected", "older", "same-value-corrected", "other-day"])
+@pytest.mark.parametrize("base", [None, "https://one.example"])
+def test_another_value_time_or_a_correction_after_an_undated_withdrawal_is_shown(chart, valid, base):
+    chart(lab(250), base=base)
+    chart(lab(250, **GONE), base=base)
+    chart(valid, base=base)
+    assert len(values(chart)) == 1
+
+
+def test_withdrawal_and_new_value_in_one_file(chart):
+    chart(lab(250, **GONE), lab(120))
+    assert values(chart) == [120]
+
+
+def test_a_preliminary_result_that_was_cancelled_can_become_final(chart):
+    chart(lab(130, status="preliminary"))
+    chart(lab(130, status="cancelled"))
+    chart(lab(130))
+    assert values(chart) == [130]
+
+
+def test_a_withdrawal_never_marks_another_test_with_the_same_short_id(chart):
+    potassium = lab(4.1, "2823-3", rid="1", unit="mmol/L", name="Potassium")
+    chart(potassium)
+    chart(lab(250, rid="1", **GONE))
+    chart(potassium, lab(90, rid="o2", when="2025-03-01"))
+    assert [p["value"] for p in chart.ask("potassium")["points"]] == [4.1]
+
+
+@pytest.mark.parametrize("code", [{"coding": {"code": "2345-7"}}, {"coding": ["2345-7"]}, {"coding": [None]}, "2345-7", ["2345-7"], 7])
+def test_a_withdrawal_with_an_unreadable_test_still_withdraws(chart, code):
+    chart(lab(250))
+    chart({**lab(250, **GONE), "code": code}, lab(90, rid="o2", when="2025-03-01"))
+    assert values(chart) == [90]
+
+
+def test_an_unreadable_component_does_not_undo_a_withdrawal(chart):
+    chart(lab(250))
+    chart({**lab(250, **GONE), "component": [{"code": {"coding": ["q"]}}, "x", None]}, lab(90, rid="o2", when="2025-03-01"))
+    assert values(chart) == [90]
+
+
+def test_a_report_that_links_to_a_withdrawn_sensitive_result_stays_hidden(chart):
+    score = {**lab(18, "44261-6", rid="p1", unit="{score}", name="PHQ-9 total score")}
+    report = {"resourceType": "DiagnosticReport", "id": "r1", "status": "final", "effectiveDateTime": "2025-01-02",
+              "code": {"text": "Visit panel"}, "conclusion": "Score 18, follow up in two weeks", "result": [{"reference": "Observation/p1"}]}
+    chart.ctx.config["hidden_categories"] = ["mental_health"]
+    chart({**score, **GONE})
+    chart(score, report)
+    assert "follow up in two weeks" not in json.dumps(ops.search_tool(chart.ctx, {"kinds": ["report"]}))
+
+
+def test_only_dates_are_kept_from_the_withdrawal(chart):
+    chart(lab(250, issued="Jane Smith glucose 250", **GONE))
+    with open_vault() as vault:
+        [row] = vault.execute("SELECT * FROM settings WHERE key LIKE 'fhir_withdrawn:%'").fetchall()
+    assert "Jane" not in row["value_json"]

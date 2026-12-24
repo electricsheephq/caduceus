@@ -315,11 +315,20 @@ def _stale(document, identity, *keys):
     return superseded is not None and superseded in keys
 
 
+def _versions(document):
+    """When this version was written: ``meta.lastUpdated`` and ``issued``, None where it doesn't say."""
+    return [_instant(v) for v in (_report_object(document.get("meta")).get("lastUpdated"), document.get("issued"))]
+
+
+def _later(new, old):
+    """Above 0 when the version dates *new* are later than *old*, 0 when they can't tell."""
+    return next(((a > b) - (a < b) for a, b in zip(new, old) if a and b and a != b), 0)
+
+
 def _order(new, old):
     """Above 0 when document *new* is the newer version: by status (preliminary, final, corrected), then by
     ``meta.lastUpdated`` or ``issued`` where both give it."""
-    times = [[_instant(v) for v in (_report_object(d.get("meta")).get("lastUpdated"), d.get("issued"))] for d in (new, old)]
-    return _report_rank(new) - _report_rank(old) or next(((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
+    return _report_rank(new) - _report_rank(old) or _later(_versions(new), _versions(old))
 
 
 def _patients(*documents):
@@ -485,7 +494,7 @@ def left_out(vault, policy, kind):
 def warning_messages(counts):
     reasons = {"date": "missing or invalid date", "status": "excluded resource status",
                "name": "missing medication display name", "unnamed": "no readable name", "unreadable": "could not be read",
-               "attachment_unreadable": "unreadable inline text attachment"}
+               "withdrawn": "withdrawn by the hospital in another file", "attachment_unreadable": "unreadable inline text attachment"}
     return [f"{key.split(':')[1]}: skipped {n} resource(s) ({reasons[key.split(':')[2]]})"
             for key, n in sorted(counts.items()) if key.startswith("skipped:")]
 
@@ -527,8 +536,9 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
         typed_ids = {f"Observation/{rid}"} if (rid := _identity(resource)) else set()
         source_ids = {source_id} - {None}
         superseded = {}  # resource -> content key of its identical copy that a correction replaced
-        if identity and _is_withdrawn(vault, resource, identity, system, code, name, when):
-            counts["observation_ignored_after_withdrawal"] = counts.get("observation_ignored_after_withdrawal", 0)+1
+        # A sensitive result is let in: a report that links to it is only hidden while the result is on file.
+        if identity and category not in SENSITIVE and _is_withdrawn(vault, resource, identity, key):
+            _skip(counts, "Observation", "withdrawn")
             continue
         if identity:
             previous = [row for row in vault.execute(
@@ -659,39 +669,64 @@ def _withdraw_row(vault, table, row, identity):
     return True
 
 
-def _withdrawn_key(identity, system, code, name, when):
-    """What a withdrawal covers. A URL names one record everywhere; a bare id repeats across hospitals, so there it is the
-    id with this test at this time, as for corrections. It is a hash: no id, name or value is kept."""
-    if "://" in identity or identity.startswith("urn:"):
-        return "fhir_withdrawn:" + _key([identity])
-    return "fhir_withdrawn:" + _key([identity, system, code, None if system or code else _normalized_name(name), _instant(when)])
+def _withdrawn_key(identity, content):
+    """One withdrawn result: the record's id with the hash of its test, time and value. No id, name or value is kept."""
+    return "fhir_withdrawn:" + _key([identity, content])
+
+
+def keep_withdrawal(vault, key, versions, rank):
+    """Remember a withdrawn result with the latest dates and the highest status known for it. The caller owns the transaction."""
+    stored = vault.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+    if stored is not None:
+        old = json.loads(stored["value_json"])
+        versions = [max(filter(None, pair), default=None) for pair in zip(versions, old["versions"])]
+        rank = max(rank, old["rank"])
+    vault.execute("INSERT OR REPLACE INTO settings(key,value_json,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+                  (key, json.dumps({"versions": versions, "rank": rank}, sort_keys=True)))
 
 
 def _remember_withdrawal(vault, resource, identity, rows):
-    """Keep that these results were withdrawn. *rows* are the stored ones it matched.
+    """Keep exactly what was withdrawn, so that an older file can't bring it back. Any other value stays welcome: whether it
+    is older or newer than the withdrawal often can't be known, and a valid result must not be hidden.
 
-    entered-in-error is final, so it also counts when the result itself has not arrived yet. A cancelled test can still
-    be done later, so it counts only for a result that was on file."""
-    tests = [(row["code_system"], row["code"], row["name"], row["at"]) for row in rows]
+    *rows* are the stored results that the withdrawal matched. entered-in-error also counts before the result has arrived;
+    a cancelled test can still be done."""
+    tests, contents = set(), set()
     when = _date_value(resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
                        or resource.get("issued"))[0]
+    for part in (resource, *_read_objects(resource.get("component"))):
+        with suppress(Exception):  # an unreadable part must never undo the withdrawal itself
+            system, code, name = _concept(part.get("code") or {}, loinc=True)
+            num, text, unit = _observation_value(part)
+            tests.add((system, code or _normalized_name(name)))
+            if when is not None and (num, text) != (None, None):
+                contents.add(_observation_key(system, code, when, num, text, unit, part is not resource, name))
+    versions = _versions(resource)
+    for row in rows:
+        # A bare id repeats across hospitals: a row of another test may be another hospital's.
+        if not ("://" in identity or identity.startswith("urn:") or (
+                row["code_system"], row["code"] or _normalized_name(row["name"])) in tests):
+            continue
+        key, document = _withdrawn_key(identity, row["dedupe_key"]), json.loads(row["raw_json"])
+        contents.discard(row["dedupe_key"])
+        if _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity:
+            keep_withdrawal(vault, key, versions, _report_rank(document))
+            keep_withdrawal(vault, key, _versions(document), 0)
+        else:  # the row kept another record's document, so this one's status isn't known
+            keep_withdrawal(vault, key, versions, 2)
     if resource.get("status") == "entered-in-error":
-        concepts = [part["code"] for part in (resource, *_read_objects(resource.get("component"))) if isinstance(part.get("code"), dict)]
-        tests += [(*_concept(concept, loinc=True), when) for concept in concepts if when is not None] or [(None, None, "", when)]
-    version = {"meta": {"lastUpdated": _report_object(resource.get("meta")).get("lastUpdated")}, "issued": resource.get("issued")}
-    for key in {_withdrawn_key(identity, *test) for test in tests}:
-        stored = vault.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
-        if stored is None or _order(version, json.loads(stored["value_json"])) > 0:
-            vault.execute("INSERT OR REPLACE INTO settings(key,value_json,updated_at) "
-                          "VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", (key, json.dumps(version, sort_keys=True)))
+        for content in contents:
+            keep_withdrawal(vault, _withdrawn_key(identity, content), versions, 2)
 
 
-def _is_withdrawn(vault, resource, identity, system, code, name, when):
-    """Whether the hospital withdrew this result and this copy isn't dated later than the withdrawal."""
-    stored = vault.execute("SELECT value_json FROM settings WHERE key=?",
-                           (_withdrawn_key(identity, system, code, name, when),)).fetchone()
-    return stored is not None and _order({"meta": resource.get("meta"), "issued": resource.get("issued")},
-                                         json.loads(stored["value_json"])) <= 0
+def _is_withdrawn(vault, resource, identity, content):
+    """Whether the hospital withdrew exactly this result, and nothing says that this copy is newer."""
+    stored = vault.execute("SELECT value_json FROM settings WHERE key=?", (_withdrawn_key(identity, content),)).fetchone()
+    if stored is None:
+        return False
+    marker = json.loads(stored["value_json"])
+    later = _later(_versions(resource), marker["versions"])
+    return later < 0 or (later == 0 and _report_rank(resource) <= marker["rank"])
 
 
 def _retract(vault, resource, kind, counts, full_url=None):
@@ -728,7 +763,7 @@ def _retract(vault, resource, kind, counts, full_url=None):
         except (AttributeError, TypeError, IndexError):
             pass
     rows = vault.execute(
-        f"SELECT id, code_system, code, name, {column} AS at, raw_json FROM {table} WHERE source='fhir' AND EXISTS "
+        f"SELECT id, code_system, code, name, {column} AS at, dedupe_key, raw_json FROM {table} WHERE source='fhir' AND EXISTS "
         "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (identity,)).fetchall()
     removed, matched = 0, []
     for row in rows:

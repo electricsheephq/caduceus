@@ -7,16 +7,20 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 **A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
 nothing in the answer said so. Found with invented people: 35 of 1,500.
 
-- **The order doesn't matter.** It also holds if the withdrawal arrives before the older file.
-- **A newer version counts.** If the hospital sends the result again with a later date, it is shown.
-- **Only that result is affected.** Another hospital that happens to use the same short number keeps its results.
-- **What is remembered** is a hash and the date of the withdrawal: no name, no value.
+- **Only exactly that result** stays away: the same record with the same test, time and value. A different value or time, a
+  correction, or a copy with a later date than the withdrawal is shown, so a valid result isn't hidden.
+- **The import says so:** "Observation: skipped 1 resource(s) (withdrawn by the hospital in another file)".
+- **It also works in the other order,** when a result marked as entered in error arrives before the older file and names the
+  test, the time and the value.
+- **What is remembered** is a hash, the dates of the withdrawal and a status number: no name, no value.
 
 **Known limits**
-- A withdrawal that you imported before this version isn't remembered, until a newer export repeats it. Importing the same file
-  again changes nothing.
-- Diagnoses, medicines and reports are not covered: an older file can still bring those back.
-- If a hospital gives every record a new number in each export, a withdrawal can't be matched.
+- A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
+- If the hospital sends exactly the same result again as valid, without a date or a correction, it stays away.
+- The value from before a correction can still come back, if the correction was withdrawn later.
+- Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
+  is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
+- If a hospital gives a record a new number in each export, a withdrawal can't be matched.
 
 ## 0.13.0 — 2026-12-27
 
