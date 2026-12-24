@@ -185,20 +185,20 @@ def _other_value(part):
     """(number, text) of a value sent as a whole number, a titer, a range, yes or no, or a date, in the record's own form."""
     def amount(value):
         value = _report_object(value)
-        number, unit = value.get("value"), value.get("unit") or value.get("code")
-        if isinstance(number, bool) or _number(number) is None:
+        number, unit, sign = value.get("value"), value.get("unit") or value.get("code"), value.get("comparator") or ""
+        if isinstance(number, bool) or _number(number) is None or not isinstance(sign, str):
             return ""
-        sign = value["comparator"] if value.get("comparator") in ("<", "<=", ">=", ">") else ""
         return f"{sign}{number}" + (f" {unit}" if isinstance(unit, str) and unit not in ("", "1") else "")
 
     whole, ratio, bounds = part.get("valueInteger"), _report_object(part.get("valueRatio")), _report_object(part.get("valueRange"))
-    if isinstance(whole, int) and not isinstance(whole, bool):
+    if isinstance(whole, (int, float)) and not isinstance(whole, bool):
         return _number(whole), None
     top, bottom = amount(ratio.get("numerator")), amount(ratio.get("denominator"))
     if top and bottom:  # never divided: a titer of 1:80 is not 0.0125
         return None, f"{top} / {bottom}" if " " in top + bottom else f"{top}:{bottom}"
     low, high = amount(bounds.get("low")), amount(bounds.get("high"))
-    if low or high:
+    if (low or high) and bool(low) == bool(bounds.get("low")) and bool(high) == bool(bounds.get("high")):
+        # "at least 3" only if no upper end was given, not if it can't be read
         return None, f"{low} to {high}" if low and high else f"at least {low}" if low else f"at most {high}"
     if isinstance(part.get("valueBoolean"), bool):
         return None, "yes" if part["valueBoolean"] else "no"
@@ -209,20 +209,23 @@ def fill_other_values(vault):
     """Once per vault: give results stored before 0.13.0 the value that so far only their record holds. The caller owns
     the transaction.
 
-    All such results of one code and time shared one row. Where several resources state it, or the one whose record was
-    kept has been withdrawn, whose value it is isn't known: that row stays without one until a file sends it again."""
+    All such results of one code and time shared one row. Where several resources state it, one without an id does, or the
+    one whose record was kept has been withdrawn, whose value it is isn't known: that row stays without one until a file
+    sends it again."""
     for row in vault.execute("SELECT * FROM observation WHERE source='fhir' AND value_num IS NULL AND value_text IS NULL").fetchall():
         try:
             document = json.loads(row["raw_json"] or "{}")
             part, ids = _stored_part(document), _resource_ids(document)
             own = _identity(document, _report_object(document.get("_caduceus")).get("full_url"))
             num, text = _other_value(part)
-            if (num, text) == (None, None) or ids != ({own} if own else set()):
+            if (num, text) == (None, None) or not own or ids != {own}:
                 continue
             key = _observation_key(row["code_system"], row["code"], row["effective_at"], num, text, row["unit"],
                                    part is not document, row["name"])
             vault.execute("UPDATE OR IGNORE observation SET value_num=?,value_text=?,dedupe_key=? WHERE id=?",
                           (num, text, key, row["id"]))
+        except sqlite3.Error:  # a full disk ends the transaction: going on would save the "done" mark without the values
+            raise
         except Exception:  # one unreadable record stays as it is; it must never keep the vault from opening
             continue
 

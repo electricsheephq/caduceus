@@ -40,6 +40,10 @@ QUANTITY = {"value": 5, "unit": "mg"}
     ("valueRange", {"low": {"value": 3}, "high": {"value": 5}}, None, "3 to 5"),
     ("valueRange", {"low": {"value": 100, "unit": "/uL"}}, None, "at least 100 /uL"),
     ("valueRange", {"high": {"value": 5}}, None, "at most 5"),
+    ("valueRatio", {"numerator": {"value": 1}, "denominator": {"value": 640, "comparator": "\u2265"}}, None, "1:\u2265640"),
+    ("valueRatio", {"numerator": {"value": 1}, "denominator": {"value": 640, "comparator": ["<"]}}, None, None),
+    ("valueRange", {"low": {"value": 3}, "high": {"value": "n/a"}}, None, None), ("valueRange", {"low": "?", "high": {"value": 5}}, None, None),
+    ("valueInteger", 7.0, 7, None),
     ("valueBoolean", True, None, "yes"), ("valueBoolean", False, None, "no"),
     ("valueDateTime", "2025-01-01", None, "2025-01-01"),
     ("valueInteger", True, None, None), ("valueInteger", "7", None, None), ("valueRatio", {"numerator": {"value": 1}}, None, None),
@@ -159,6 +163,68 @@ def test_an_interrupted_fill_changes_nothing_and_runs_again(chart, monkeypatch):
         assert not raw.execute("SELECT 1 FROM settings WHERE key='migration:fhir_other_values_v1'").fetchone()
     monkeypatch.setattr(fhir, "fill_other_values", fill)
     assert scores(chart) == [7]
+
+
+@pytest.mark.parametrize("pages", [0, 1, 40])
+def test_a_full_disk_never_marks_the_fill_as_done(chart, monkeypatch, pages):
+    """SQLite ends the transaction by itself then; the fill must stop, not go on and save its mark without the values."""
+    from caduceus.core import db
+
+    n = 1500
+    chart(pain(1, "a"))
+    age()
+    with open_vault() as vault, write_txn(vault):
+        [row] = vault.execute("SELECT * FROM observation").fetchall()
+        for i in range(n):
+            document = {**json.loads(row["raw_json"]), "id": f"r{i}", "valueInteger": i, "note": [{"text": "x" * 300}]}
+            document["_caduceus"] = {**document["_caduceus"], "resource_ids": [f"r{i}"]}
+            vault.execute("INSERT INTO observation(code_system,code,name,effective_at,category,source,source_id,dedupe_key,raw_json) "
+                          "VALUES (?,?,?,?,?,'fhir',?,?,?)", (row["code_system"], row["code"], row["name"], f"2025-01-02T08:00:00.{i:06d}Z",
+                                                              row["category"], row["source_id"], f"old{i}", json.dumps(document)))
+        vault.execute("DELETE FROM settings WHERE key='migration:fhir_other_values_v1'")
+    connect = db.connect
+
+    def nearly_full(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.execute("PRAGMA cache_size=5")
+        conn.execute(f"PRAGMA max_page_count={conn.execute('PRAGMA page_count').fetchone()[0] + pages}")
+        return conn
+
+    monkeypatch.setattr(db, "connect", nearly_full)
+    with pytest.raises(sqlite3.OperationalError):
+        open_vault().close()
+    monkeypatch.setattr(db, "connect", connect)
+    with open_vault() as vault:  # there is space again
+        assert vault.execute("SELECT count(*) FROM observation WHERE value_num IS NULL").fetchone()[0] == 0
+
+
+def test_an_old_row_whose_record_has_no_id_does_not_show_one_value_as_the_only_one(chart):
+    """Two results without an id shared the row, and only the first one's record was kept."""
+    chart({k: v for k, v in pain(3).items() if k != "id"})
+    age()
+    assert scores(chart) == [None]
+    chart(*({k: v for k, v in pain(value).items() if k != "id"} for value in (3, 8)))
+    assert [v for v in scores(chart) if v is not None] == [3, 8]
+
+
+def test_a_vault_from_before_names_were_kept_apart_gives_both_values_back(chart):
+    """An uncoded row that two resources shared, last opened before 0.3.1, goes through both changes at once."""
+    def score(value, rid):
+        return {**{k: v for k, v in pain(value, rid).items() if k != "code"}, "code": {"text": "Pain"}}
+    def pains():
+        with open_vault() as vault:
+            return sorted(r[0] for r in vault.execute("SELECT value_num FROM observation WHERE value_num IS NOT NULL"))
+    chart(score(3, "a"))
+    with open_vault() as vault, write_txn(vault):
+        [row] = vault.execute("SELECT * FROM observation").fetchall()
+        document = json.loads(row["raw_json"])
+        document["_caduceus"]["resource_ids"] = ["a", "b"]
+        vault.execute("UPDATE observation SET value_num=NULL,dedupe_key=?,raw_json=? WHERE id=?", (
+            _key(["Observation", None, None, row["effective_at"], [None, None], row["unit"], None]), json.dumps(document), row["id"]))
+        vault.execute("DELETE FROM settings WHERE key IN ('migration:fhir_uncoded_names_v1','migration:fhir_other_values_v1')")
+    assert pains() == []
+    chart(score(3, "a"), score(8, "b"), lab(90))
+    assert [v for v in pains() if v != 90] == [3, 8]
 
 
 def test_an_old_row_of_two_resources_has_no_value_until_they_are_sent_again(chart):
