@@ -19,11 +19,12 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
 Until now, withdrawing one hospital's glucose also deleted the other's potassium of the same time.
 
 - **Another test or another patient stays,** if codes, names and values, or the patients, show that the result is another
-  hospital's. In doubt it goes, as before.
+  hospital's. In doubt it goes, as before, for example if the withdrawal gives no value.
 - **A time written differently is recognised:** a withdrawal that gives only the day, or only an issue date, finds its result
   if test and value agree. Before, the withdrawn result stayed.
 
 **Known limits**
+- A withdrawal that gives only an issue date takes every result with its number, test and value.
 - If an older withdrawal is imported after a newer version of the same result, the newer version goes until the next export.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both

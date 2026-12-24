@@ -41,7 +41,7 @@ def test_withdrawing_one_patients_result_leaves_another_hospitals(chart, referen
 
 
 @pytest.mark.parametrize("old,new", [("Patient/5", "https://one.example/Patient/5"), ("urn:uuid:a", "urn:uuid:b"), ("Patient/5", None),
-                                     ("Patient/5", "Patient/5/_history/2"), ("Patient/5", ["Patient/7"]), ("Patient/5", {"a": 1}), ("Patient/5", 7)])
+                                     ("Patient/5", "Patient/5/_history/2"), ("Patient/5", ["Patient/7"]), ("Patient/5", {"a": 1}), ("Patient/5", 7), ("Patient/5", "Patient/5\n")])
 def test_one_patient_written_in_two_ways_does_not_stop_a_withdrawal(chart, old, new):
     chart(patient(lab(250), old))
     chart(patient(lab(250, **GONE), new) if new else lab(250, **GONE))
@@ -54,6 +54,17 @@ def test_what_stays_is_not_remembered_as_withdrawn(chart, stays):
     chart(lab(250, rid="1", **GONE))
     chart(POTASSIUM if stays else lab(250, rid="1"), other(1))
     assert potassium(chart) == [4.1] and values(chart) == [81]
+
+
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")])
+def test_one_result_that_two_hospitals_state_goes_when_both_withdraw_it(chart, order):
+    """Both state 100 at the same time: one entry, which keeps only the first one's record."""
+    of = {"a": patient(lab(100, rid="a"), "Patient/5"), "b": patient(lab(100, rid="b"), "Patient/77")}
+    chart(of["a"], of["b"])
+    chart({**of[order[0]], **GONE})
+    assert values(chart) == [100]
+    chart({**of[order[1]], **GONE})
+    assert values(chart) == []
 
 
 # An address names one record, whatever else changed
@@ -85,9 +96,19 @@ def test_the_same_value_under_a_new_code_and_name_is_still_withdrawn(chart):
     assert values(chart) == []
 
 
-def test_codes_without_a_coding_system_prove_nothing(chart):
+@pytest.mark.parametrize("words", [None, "Entered in error"])
+def test_a_withdrawal_without_a_value_is_no_proof_of_another_hospital(chart, words):
+    gone = lab(250, "2339-0", name="Glucose in Blood", **GONE)
+    del gone["valueQuantity"]
+    chart(lab(250))
+    chart({**gone, "valueString": words} if words else gone)
+    assert values(chart) == []
+
+
+@pytest.mark.parametrize("system", [None, "", " "])
+def test_codes_without_a_coding_system_prove_nothing(chart, system):
     old, gone = lab(250), lab(120, "GLU", name="Blood sugar", **GONE)
-    del old["code"]["coding"][0]["system"], gone["code"]["coding"][0]["system"]
+    old["code"]["coding"][0]["system"] = gone["code"]["coding"][0]["system"] = system
     chart(old)
     chart(gone)
     assert values(chart) == []
