@@ -2,7 +2,7 @@
 import pytest
 
 from tests.test_records_truth import chart, lab  # noqa: F401  (chart is a fixture)
-from tests.test_records_withdrawn import GONE, other, values
+from tests.test_records_withdrawn import GONE, dated, other, values
 
 URL = "https://one.example"
 POTASSIUM = lab(4.1, "2823-3", rid="1", unit="mmol/L", name="Potassium")
@@ -154,6 +154,28 @@ def test_a_withdrawal_with_only_an_issue_date_needs_the_same_value(chart):
     chart(lab(250), lab(95, when="2025-04-04"))
     chart(only_issued(lab(250, **GONE)))
     assert values(chart) == [95]
+
+
+@pytest.mark.parametrize("written,left", [(5, [250]), (9, [])])
+@pytest.mark.parametrize("base", [None, URL])
+@pytest.mark.parametrize("only", ["day", "issue date"])
+def test_a_withdrawal_without_the_time_leaves_a_newer_version(chart, only, base, written, left):
+    if only == "day":
+        result, gone = dated(lab(250, when="2025-01-02T08:00:00Z"), 7), dated(lab(250, when="2025-01-02", **GONE), written)
+    else:
+        result, gone = {**lab(250), "issued": "2025-02-07"}, only_issued(lab(250, **GONE), f"2025-02-{written:02d}")
+    chart(result, base=base)
+    chart(gone, base=base)
+    assert values(chart) == left
+
+
+def test_the_date_of_another_hospitals_record_says_nothing(chart):
+    """Both state 100 at the same time: one entry, which keeps only the first one's record and date."""
+    chart(dated(lab(100, rid="a", when="2025-01-02T08:00:00Z"), 9), dated(lab(100, rid="b", when="2025-01-02T08:00:00Z"), 3))
+    chart(dated(lab(100, rid="b", when="2025-01-02", **GONE), 5))
+    assert values(chart) == [100]
+    chart(dated(lab(100, rid="a", when="2025-01-02", **GONE), 11))
+    assert values(chart) == []
 
 
 @pytest.mark.parametrize("broken", [{"component": "x"}, {"component": [None, {"code": 7}]}, {"subject": "x"}, {"subject": {"reference": 7}},

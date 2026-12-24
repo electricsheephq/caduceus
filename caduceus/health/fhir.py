@@ -780,8 +780,8 @@ def _is_the_withdrawn(resource, identity, row, at_that_time):
     At the same time it is, unless a bare id clearly comes from another hospital: both name codes of one coding system and
     a value, and no code, name or value agrees, or they name two patients. A result that several records state keeps the
     content of only one of them, which says nothing about the others. A wrong value that stays is worse than one to import again.
-    At another time it is only if test and value agree, and one of the two gives just the day of the other's time, or the
-    withdrawal just an issue date."""
+    At another time it is only if test and value agree, one of the two gives just the day of the other's time, or the
+    withdrawal just an issue date, and the stored version isn't dated later."""
     with suppress(Exception):  # what can't be read proves nothing
         document = json.loads(row["raw_json"])
         (codes, names, values, patient), (old_codes, old_names, old_values, old_patient) = _described(resource), _described(document)
@@ -794,6 +794,8 @@ def _is_the_withdrawn(resource, identity, row, at_that_time):
                     shared and not same_test and said and old_values and not said & old_values):
                 return False
         if not at_that_time and same_test and values & old_values:
+            if own and _later(_versions(document), _versions(resource)) > 0:
+                return False
             effective = resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
             day, moment = sorted((effective or "", row["at"]), key=len)
             return not effective or bool(re.fullmatch(r"\d{4}-\d\d-\d\d", day)) and moment.startswith(day)

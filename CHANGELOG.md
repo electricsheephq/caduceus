@@ -24,8 +24,10 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
   if test and value agree. Before, the withdrawn result stayed.
 
 **Known limits**
-- A withdrawal that gives only an issue date takes every result with its number, test and value.
-- If an older withdrawal is imported after a newer version of the same result, the newer version goes until the next export.
+- A withdrawal that gives only an issue date takes every result with its number, test and value, and one that gives only the
+  day takes every such result of that day, unless the file shows that the result is newer.
+- If an older withdrawal with the same time is imported after a newer version of the result, the newer version goes, until an
+  export shows by the same kind of date that it is newer.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
