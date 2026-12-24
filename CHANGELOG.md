@@ -55,15 +55,18 @@ model answer 300 questions about invented people, and by the larger test with in
   as ruled out or entered in error." The entry isn't listed or named.
 - **Codes that only begin like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
 
-**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. This
+**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. That
+needs some free disk space: if the disk is full, nothing changes and the vault doesn't open until there is space again. It
 changes stored entries, so keep a copy of the vault if you want to be able to go back to exactly the old state. Going back
 to 0.12.1 keeps the values that were filled in, but such results that you import there have none again, and stay without one
 until you import a newer export with a newer version.
 
 **Known limits**
 - Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
-  so it stays without a value until you import a newer export. So does a result whose record has no number of its own.
-  After a correction one of them can stay missing. If one panel held two values of the same test, only one shows until then.
+  so it stays without a value until you import a newer export. After a correction one of them can stay missing. If one panel
+  held two values of the same test, only one shows until then.
+- A result that the hospital sent without an ID gets no value either. A newer export adds it with its value, and the old
+  entry without one stays beside it.
 - If a hospital changed such a result without marking it as changed, the first value shows until you import a newer export.
   Then both show, as with other results.
 - A period, a series of samples, or a coded result without words is still on file without a value.
@@ -79,15 +82,16 @@ the first steps of a morning could look like a low day, and a normal week could 
 - **Three quiet full days still say "low".** But a low can show a day later than before, because a day counts once it is
   over.
 - **It says which days it used,** and it compares steps only when there is a sign that the three days arrived in full: today
-  already has steps, and the source of each day sent some for a later day too. So a phone that last synced yesterday at noon
-  doesn't make yesterday a low day, even if a ring has steps from today.
+  already has steps, and the app, export or device that counted each day's steps sent some for a later day too. So a phone
+  that last synced yesterday at noon doesn't make yesterday a low day, even if a ring has steps from today.
 - **It says why something was not compared,** for example "resting_heart_rate (needs a value on each of the last 3 days,
   today included)". Before, that could sound as if there were no data to compare with.
 
 Resting heart rate, sleep and weight are compared as before. The session plan uses the same check, so it changes too.
 
-**Known limit:** if a source sent only part of a day and never the rest, but did send later days, that part counts as a full
-day.
+**Known limits:** If a source sent only part of a day and never the rest, but did send later days, that part counts as a full
+day. The day you make an Apple export is only partly in it. If your answer for that day comes from the export, steps are not
+compared for the next three days, unless you import a newer one.
 
 **Upgrading:** nothing to do, and stored data doesn't change.
 
