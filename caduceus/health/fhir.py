@@ -715,35 +715,37 @@ def _remember_withdrawal(vault, resource, identity, rows):
                 named.add((num, text))
             if named and when is not None:
                 contents.add(_observation_key(system, code, when, num, text, unit, part is not resource, name))
-    versions = _versions(resource)
+    versions, marks = _versions(resource), []
     for row in rows:
-        key, document = _withdrawn_key(identity, row["dedupe_key"]), json.loads(row["raw_json"])
-        test, whole = (row["code_system"], row["code"] or _normalized_name(row["name"])), None
-        if document.get("component"):  # a part of a panel
-            system, code, name = _concept(document.get("code") or {}, loinc=True)
-            whole = system, code or _normalized_name(name)
-        # A bare id repeats across hospitals: a row of another test may be another hospital's.
-        if not ("://" in identity or identity.startswith("urn:") or test in tests or whole in tests):
-            continue
         contents.discard(row["dedupe_key"])
-        own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
-        # A part that the withdrawal of its panel doesn't mention has no value there.
-        values = tests.get(test, set() if whole else set().union(*tests.values()))
-        value = _observation_value(_stored_part(document))[:2]
-        if value[0] is not None:
-            values = {(num, text) for num, text in values if num is not None or re.search(r"\d", text)}
-        if values and value not in values:
-            if own and _later(versions, _versions(document)) > 0:
-                keep_withdrawal(vault, key, _versions(document), _report_rank(document))
-        elif own:
-            keep_withdrawal(vault, key, versions, _report_rank(document))
-            if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
-                keep_withdrawal(vault, key, _versions(document), 0)
-        else:  # the row kept another record's document, so this one's status isn't known
-            keep_withdrawal(vault, key, versions, 2)
+        with suppress(Exception):  # here too; the writing follows below, because a database error must get through
+            key, document = _withdrawn_key(identity, row["dedupe_key"]), json.loads(row["raw_json"])
+            test, whole = (row["code_system"], row["code"] or _normalized_name(row["name"])), None
+            if document.get("component"):  # a part of a panel
+                system, code, name = _concept(document.get("code") or {}, loinc=True)
+                whole = system, code or _normalized_name(name)
+            # A bare id repeats across hospitals: a row of another test may be another hospital's.
+            if not ("://" in identity or identity.startswith("urn:") or test in tests or whole in tests):
+                continue
+            own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
+            # A part that the withdrawal of its panel doesn't mention has no value there.
+            values = tests.get(test, set() if whole else set().union(*tests.values()))
+            value = _observation_value(_stored_part(document))[:2]
+            if value[0] is not None:
+                values = {(num, text) for num, text in values if num is not None or re.search(r"\d", str(text))}
+            if values and value not in values:
+                if own and _later(versions, _versions(document)) > 0:
+                    marks.append((key, _versions(document), _report_rank(document)))
+            elif own:
+                marks.append((key, versions, _report_rank(document)))
+                if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
+                    marks.append((key, _versions(document), 0))
+            else:  # the row kept another record's document, so this one's status isn't known
+                marks.append((key, versions, 2))
     if resource.get("status") == "entered-in-error":
-        for content in contents:
-            keep_withdrawal(vault, _withdrawn_key(identity, content), versions, 2)
+        marks += [(_withdrawn_key(identity, content), versions, 2) for content in contents]
+    for mark in marks:
+        keep_withdrawal(vault, *mark)
 
 
 def _is_withdrawn(vault, resource, identity, content):

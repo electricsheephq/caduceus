@@ -302,6 +302,69 @@ def test_a_withdrawal_with_an_unreadable_test_still_withdraws(chart, code):
     assert values(chart) == [90]
 
 
+@pytest.mark.parametrize("value", [
+    {"valueString": 250}, {"valueString": 2.5}, {"valueString": True}, {"valueString": ["250"]}, {"valueString": {"a": 1}},
+    {"valueCodeableConcept": {"text": 5}}, {"valueCodeableConcept": {"coding": [{"display": 5}]}}, {"valueCodeableConcept": 5},
+    {"valueQuantity": 250}, {"valueQuantity": {"value": "x"}}, {"valueQuantity": {"value": [1]}}, {"valueRatio": 1}, {"valueRange": [2]}])
+@pytest.mark.parametrize("base", [None, "https://one.example"])
+def test_a_withdrawal_with_an_unreadable_value_still_withdraws(chart, value, base):
+    gone = {**lab(250, **GONE), **value}
+    if "valueQuantity" not in value:
+        del gone["valueQuantity"]
+    chart(lab(250), base=base)
+    chart(gone, other(1), base=base)
+    assert values(chart) == [81]
+
+
+@pytest.mark.parametrize("code", [["85354-9"], {"a": 1}, 85354])
+def test_a_panel_with_an_unreadable_code_can_be_withdrawn(chart, code):
+    panel = pressure(120, 80)
+    panel["code"]["coding"][0]["code"] = code
+    chart(panel)
+    chart({**pressure(120, 80, **GONE), "component": []})
+    with open_vault() as vault:
+        assert vault.execute("SELECT count(*) FROM observation WHERE unit='mmHg'").fetchone()[0] == 0
+
+
+def test_true_in_place_of_the_number_names_no_other_value(chart):
+    gone = {**lab(250, **GONE), "valueString": True}
+    del gone["valueQuantity"]
+    chart(lab(250))
+    chart(gone)
+    chart(lab(250), other(1))
+    assert values(chart) == [81]
+
+
+def test_no_error_while_working_out_what_to_remember_undoes_a_withdrawal(chart, monkeypatch):
+    from caduceus.health import fhir
+
+    def unreadable(document):
+        raise TypeError("any kind of unexpected content")
+
+    chart(lab(250))
+    with monkeypatch.context() as patch:
+        patch.setattr(fhir, "_stored_part", unreadable)
+        chart(lab(250, **GONE))
+    assert values(chart) == []
+
+
+def test_a_database_error_while_remembering_stops_the_import(chart, monkeypatch):
+    """The result then stays on file as it was, instead of going without a memory of it."""
+    import sqlite3
+
+    from caduceus.health import fhir
+
+    def full(*args):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    chart(lab(250))
+    with monkeypatch.context() as patch:
+        patch.setattr(fhir, "keep_withdrawal", full)
+        with pytest.raises(AssertionError, match="failed"):  # chart expects every import to succeed
+            chart(lab(250, **GONE))
+    assert values(chart) == [250]
+
+
 def test_an_unreadable_component_does_not_undo_a_withdrawal(chart):
     chart(lab(250))
     chart({**lab(250, **GONE), "component": [{"code": {"coding": ["q"]}}, "x", None]}, lab(90, rid="o2", when="2025-03-01"))

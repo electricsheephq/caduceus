@@ -22,7 +22,8 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
   was on file.
 - An earlier value of a withdrawn result, for example from before a correction, can come back with an older file, unless
   that value was on file when the withdrawal came and both files are dated.
-- A withdrawal with only a short number and no readable test removes the result, but isn't remembered.
+- A withdrawal with only a short number and no readable test removes the result, but isn't remembered. The same goes for an
+  undated one that says "Entered in error" in place of a result in words, such as "Positive" or "<5".
 - Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
   is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
 - A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
