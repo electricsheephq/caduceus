@@ -26,7 +26,7 @@ F = {
         'apply_schema': 'ffb14039cf79f44ec1e3627b2d3b514a627c7c5327752c3a8a849b8308da5187',
         'open_vault': '23653703176e056903b792de09046054d0c87d5abbb75b409bdcbd7203d003b0',
         # Results stored without their value get it once from their own record (tests/test_records_nothing_lost.py).
-        '_migrate_vault': '99523f4fd6932b019a3cc7aa8093194f1eb14028c96e1dd0bfdcba92579de5a6',
+        '_migrate_vault': '3971e66ec83a92a2bca7feac130bb99bc2d72fd14be28642b9c73fcdd2d5dcdd',
         '_reindex_reports': '936a4b56604429e5f781b9ebfc5abfcba9d0b64c7e53fb99772695640fd233a5',
         '_reindex_observation_ranges': '9b39dc54780a48672510d622ee8c69f1acfba23e107ecf45a609602418f68919',
         '_migrate_samples': '7f78a528166393839697fe45d4ca9de58adc93d0c8615524f45a8868633befee',
@@ -63,8 +63,8 @@ F = {
         '_slope': '1acee824afdaf3d8f72855d78ee7c1c4eac29a6606d6c9ac6486a45b863f3387',
         '_window': '4f28c5009e9ea98b5a4e73825d1460bdaa40047df52f112851a3169bcf0b73a0',
         'compare_windows': 'c8c372ae98a52fb18e8326d9e0ffc90a04af1b7737a54aca49e0d08ad3bb512c',
-        # Steps compare the last three full days, not today's half day (tests/test_trends.py).
-        'daily_check': '77356d51b5a014929aa8a7e8b00922c6cd067dfa10a527bfaacbca3ba3afb650',
+        # Steps compare the last three full days, not today's half day or one its source left unfinished (tests/test_trends.py).
+        'daily_check': '0bfe5a4f7061bad4ac66e420e21c8bcf3bdd131706832ab2c45be6c3454389f6',
         '_tick': '7826648fef53941b7265323c1e2bf9368467d53617c7415a11aae065b5cad0d2',
         '_when': '2cfe401c9d72bc31170673daca5025c843e9a297a598a15b8d32b8ad31e6d50c',
         # Labels of medicines under a chart no longer overlap (tests/test_records_truth.py).

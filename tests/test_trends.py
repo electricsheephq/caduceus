@@ -287,6 +287,45 @@ def test_the_daily_check_takes_no_half_yesterday_for_a_full_day(samples):
     assert result["signals"] == [] and steps["recent"] is None
 
 
+def _steps(samples, provider, days, source=None):
+    """Stored readings, {days ago: steps}, so that the rollup chooses the source of each day itself."""
+    today = date(2024, 1, 31)
+    with write_txn(samples):
+        for ago, value in days.items():
+            day = today-timedelta(days=ago)
+            samples.execute("INSERT INTO sample(source_id,provider,type,source_name,unit,start_utc,end_utc,tz_offset_min,"
+                            "local_day,value,dedupe_key) VALUES (1,?,?,?,'count',?,?,0,?,?,?)",
+                            (provider, trends.type_id("steps"), source or provider, f"{day}T08:00:00Z", f"{day}T09:00:00Z",
+                             str(day), value, f"{provider}{source}{ago}"))
+    trends.recompute_rollups(samples)
+    result = daily_check(samples, today=today)
+    return next(m for m in result["checked"] if m["metric"] == "steps"), [s["metric"] for s in result["signals"]]
+
+
+@pytest.mark.parametrize("quiet", [4600, 8000])
+@pytest.mark.parametrize("stopped", [1, 2, 3])
+def test_a_ring_does_not_vouch_for_the_day_a_phone_stopped(samples, quiet, stopped):
+    """The phone answers for a day but sent only its morning; that the ring has steps from today says nothing about it."""
+    phone = {i: 8000 for i in range(4, 21)} | {i: quiet for i in range(stopped + 1, 4)} | {stopped: 300}
+    _steps(samples, "eva01", phone)
+    steps, signals = _steps(samples, "oura", {i: quiet for i in range(1, stopped + 1)} | {0: 100})
+    assert steps["recent"] is None and signals == []
+    assert "later steps from the source of each of these days" in _notes(samples, date(2024, 1, 31))[-1]
+
+
+def test_a_phone_that_sent_later_days_is_compared_beside_a_ring(samples):
+    _steps(samples, "oura", {i: 7000 for i in range(21)})
+    steps, signals = _steps(samples, "eva01", {i: 3000 if 0 < i < 4 else 8000 for i in range(21)})
+    assert (steps["recent"], signals) == (3000, ["steps"])
+
+
+def test_a_watch_left_at_home_today_does_not_stop_the_check(samples):
+    """Phone and watch arrive in one sync, so either shows that it came."""
+    _steps(samples, "hae", {i: 8000 for i in range(1, 21)}, source="Watch")
+    steps, _ = _steps(samples, "hae", {0: 200}, source="Phone")
+    assert steps["recent"] == 8000
+
+
 @pytest.mark.parametrize("so_far", [10, 9000])
 def test_three_quiet_full_days_still_say_low(samples, so_far):
     """The opposite: the days are over and really were quiet. However many steps today already has, the check says so."""
@@ -311,7 +350,7 @@ def test_the_daily_check_says_why_it_could_not_compare(samples):
         _rollup(samples, "steps", today-timedelta(days=i), 8000)
     said = _notes(samples, today)[-1]
     assert "resting_heart_rate (needs a value on each of the last 3 days, today included)" in said
-    assert "steps (needs steps on each of the last 3 full days, and first steps from today" in said
+    assert "steps (needs steps on each of the last 3 full days, first steps from today, and later steps from the source" in said
     assert "weight" not in said and "sleep" not in said  # never recorded: nothing to explain on every check
     _rollup(samples, "weight", today-timedelta(days=20), 70)
     assert "weight (needs values on 2 of the last 3 days and on 2 of the days 7 to 9 days ago)" in _notes(samples, today)[-1]

@@ -68,7 +68,7 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
         if "recorded" not in {row[1] for row in conn.execute("PRAGMA table_info(condition)")}:
             conn.execute("ALTER TABLE condition ADD COLUMN recorded TEXT")
         if not conn.execute("SELECT 1 FROM settings WHERE key='migration:fhir_uncoded_names_v1'").fetchone():
-            from ..health.fhir import _observation_key, _observation_value
+            from ..health.fhir import _observation_key, _observation_value, _other_value
 
             for row in conn.execute("SELECT id,name,effective_at,value_num,value_text,unit,raw_json FROM observation "
                                     "WHERE source='fhir' AND code_system IS NULL AND code IS NULL").fetchall():
@@ -77,6 +77,8 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
                 part = (document.get("component") or [document])[0]
                 if any(key.startswith("value") for key in part):
                     num, text, unit = _observation_value(part)
+                    if (num, text) == _other_value(part):
+                        num = text = None  # no value in the columns yet: fill_other_values gives the row both
                 key = _observation_key(None, None, row["effective_at"], num, text, unit, False, row["name"])
                 # A colliding row keeps its old key and all its data.
                 conn.execute("UPDATE OR IGNORE observation SET dedupe_key=? WHERE id=?", (key, row["id"]))
