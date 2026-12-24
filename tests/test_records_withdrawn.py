@@ -227,6 +227,59 @@ def test_a_protected_result_that_is_let_in_is_not_counted_as_left_out(chart):
     assert "skipped:Observation:withdrawn" not in counts and counts["observation"] == 2
 
 
+@pytest.mark.parametrize("base", [None, "https://one.example"])
+def test_a_server_that_dates_everything_with_the_day_of_the_export(chart, base):
+    """Each month's file holds the withdrawn 250 and the valid 120, both with that month's date."""
+    for month in range(1, 5):
+        chart(dated(lab(250, **GONE), month), dated(lab(120), month), other(month), base=base)
+        assert 120 in values(chart) and 250 not in values(chart)
+
+
+@pytest.mark.parametrize("words", ["Entered in error", "CANCELED", "Test not performed"])
+@pytest.mark.parametrize("status", ["entered-in-error", "cancelled"])
+def test_words_in_place_of_the_number_name_no_other_value(chart, words, status):
+    gone = {**lab(250, status=status), "valueString": words}
+    del gone["valueQuantity"]
+    chart(lab(250))
+    chart(gone)
+    chart(lab(250), other(1))
+    assert values(chart) == [81]
+
+
+def test_a_number_with_a_sign_is_another_value(chart):
+    gone = {**lab(250, **GONE), "valueString": "<5"}
+    del gone["valueQuantity"]
+    chart(lab(120))
+    chart(gone)
+    chart(lab(120), other(1))
+    assert values(chart) == [81, 120]
+
+
+def test_a_withdrawn_panel_with_an_empty_part_stays_away(chart):
+    """The withdrawal comes first, and the pulse was not measured."""
+    pulse = {"code": {"coding": [{"system": "http://loinc.org", "code": "8867-4"}], "text": "Heart rate"},
+             "dataAbsentReason": {"text": "not performed"}}
+    whole, gone = pressure(120, 80), pressure(120, 80, **GONE)
+    whole["component"].append(pulse)
+    gone["component"].append(pulse)
+    chart(gone)
+    chart(whole, other(1))
+    with open_vault() as vault:
+        assert vault.execute("SELECT count(*) FROM observation WHERE unit='mmHg'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("named", [0, 1])
+@pytest.mark.parametrize("base", [None, "https://one.example"])
+def test_a_withdrawal_that_does_not_name_all_parts_of_a_panel_on_file_takes_all_of_it(chart, base, named):
+    gone = pressure(120, 80, **GONE)
+    gone["component"] = gone["component"][:named]
+    chart(pressure(120, 80), base=base)
+    chart(gone, base=base)
+    chart(pressure(120, 80), other(1), base=base)
+    with open_vault() as vault:
+        assert vault.execute("SELECT count(*) FROM observation WHERE unit='mmHg'").fetchone()[0] == 0
+
+
 def test_a_preliminary_result_that_was_cancelled_can_become_final(chart):
     chart(lab(130, status="preliminary"))
     chart(lab(130, status="cancelled"))

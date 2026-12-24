@@ -523,9 +523,10 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 _observation_key(system, code, when, num, text, unit, component is not None, name))
 
     contents = [read(part, component) for part, component in parts]
-    # A panel stays away only as a whole: with one new value the hospital sent it again. A sensitive result is let in: a
-    # report that links to it is only hidden while the result is on file.
-    withdrawn = bool(identity and contents) and all(_is_withdrawn(vault, resource, identity, key) for *_, key in contents)
+    # A panel stays away only as a whole: with one new value the hospital sent it again. A part without a value says
+    # nothing. A sensitive result is let in: a report that links to it is only hidden while the result is on file.
+    keys = [key for *_, num, text, _, _, key in contents if (num, text) != (None, None)] or [key for *_, key in contents]
+    withdrawn = bool(identity and keys) and all(_is_withdrawn(vault, resource, identity, key) for key in keys)
     if withdrawn and any(category not in SENSITIVE for *_, category, _ in contents):
         _skip(counts, "Observation", "withdrawn")
     inserted = 0
@@ -700,7 +701,7 @@ def _remember_withdrawal(vault, resource, identity, rows):
     is older or newer than the withdrawal often can't be known, and a valid result must not be hidden.
 
     *rows* are the stored results that the withdrawal matched, whatever their value: one with another value than it names is
-    only kept in mind if it is dated earlier. entered-in-error also counts before the result has arrived; a cancelled test
+    only kept in mind up to its own date. "Entered in error" in place of a number names none. entered-in-error also counts before the result has arrived; a cancelled test
     can still be done."""
     tests, contents = {}, set()
     when = _date_value(resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
@@ -716,18 +717,25 @@ def _remember_withdrawal(vault, resource, identity, rows):
                 contents.add(_observation_key(system, code, when, num, text, unit, part is not resource, name))
     versions = _versions(resource)
     for row in rows:
-        # A bare id repeats across hospitals: a row of another test may be another hospital's.
-        test = row["code_system"], row["code"] or _normalized_name(row["name"])
-        if not ("://" in identity or identity.startswith("urn:") or test in tests):
-            continue
         key, document = _withdrawn_key(identity, row["dedupe_key"]), json.loads(row["raw_json"])
+        test, whole = (row["code_system"], row["code"] or _normalized_name(row["name"])), None
+        if document.get("component"):  # a part of a panel
+            system, code, name = _concept(document.get("code") or {}, loinc=True)
+            whole = system, code or _normalized_name(name)
+        # A bare id repeats across hospitals: a row of another test may be another hospital's.
+        if not ("://" in identity or identity.startswith("urn:") or test in tests or whole in tests):
+            continue
         contents.discard(row["dedupe_key"])
         own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
-        values = tests[test] if test in tests else set().union(*tests.values())
-        if values and _observation_value(_stored_part(document))[:2] not in values and not (
-                own and _later(versions, _versions(document)) > 0):
-            continue
-        if own:
+        # A part that the withdrawal of its panel doesn't mention has no value there.
+        values = tests.get(test, set() if whole else set().union(*tests.values()))
+        value = _observation_value(_stored_part(document))[:2]
+        if value[0] is not None:
+            values = {(num, text) for num, text in values if num is not None or re.search(r"\d", text)}
+        if values and value not in values:
+            if own and _later(versions, _versions(document)) > 0:
+                keep_withdrawal(vault, key, _versions(document), _report_rank(document))
+        elif own:
             keep_withdrawal(vault, key, versions, _report_rank(document))
             if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
                 keep_withdrawal(vault, key, _versions(document), 0)

@@ -12,7 +12,7 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
   sent again with one new number is shown with both.
 - **The import says so:** "Observation: skipped 1 resource(s) (withdrawn by the hospital in another file)".
 - **It also works in the other order,** when a result marked as entered in error arrives before the older file and names the
-  test, the time and the value.
+  test, the time and the value. Words such as "Entered in error" in place of the number count as no value.
 - **What is remembered** is a hash, dates and a status number: no name, no value.
 
 **Known limits**
@@ -21,12 +21,12 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
   was on file.
 - An earlier value of a withdrawn result, for example from before a correction, can come back with an older file, unless
-  both files are dated.
+  that value was on file when the withdrawal came and both files are dated.
 - A withdrawal with only a short number and no readable test removes the result, but isn't remembered.
 - Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
   is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
 - A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
-  zone or unit differently. If it withdraws a blood pressure without naming its two parts, only what is on file goes.
+  zone or unit differently. If the withdrawal of a blood pressure arrives before the older file, it has to name both parts.
 
 ## 0.13.0 — 2026-12-27
 
