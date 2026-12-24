@@ -149,6 +149,84 @@ def test_withdrawal_and_new_value_in_one_file(chart):
     assert values(chart) == [120]
 
 
+def other(n):
+    """Something new, so that the same record can be imported again."""
+    return lab(80 + n, rid=f"n{n}", when=f"2025-03-{n:02d}")
+
+
+@pytest.mark.parametrize("base", [None, "https://one.example"])
+@pytest.mark.parametrize("valid", [lab(120), lab(120, status="corrected"), dated(lab(120), 9)], ids=["final", "corrected", "dated"])
+def test_a_withdrawal_of_an_older_value_does_not_hide_the_valid_one_for_good(chart, valid, base):
+    chart(valid, base=base)
+    chart(lab(250, **GONE), base=base)  # from an older file; whether it is older can't be known
+    chart(valid, other(1), base=base)
+    assert values(chart) == [81, 120]
+
+
+@pytest.mark.parametrize("base", [None, "https://one.example"])
+def test_a_file_with_both_versions_shows_the_valid_one_every_time(chart, base):
+    for n in range(1, 5):
+        chart(lab(250, **GONE), lab(120), other(n), base=base)
+        assert 120 in values(chart) and 250 not in values(chart)
+
+
+def test_a_value_that_is_dated_before_the_withdrawal_stays_away(chart):
+    """The record had 250, then 120, then it was withdrawn; the withdrawal repeats only the last value."""
+    chart(dated(lab(250), 1))
+    chart(dated(lab(120, **GONE), 5))
+    chart(dated(lab(250), 1), other(1))
+    assert values(chart) == [81]
+
+
+def pressure(high, low, **more):
+    part = lambda code, name, value: {"code": {"coding": [{"system": "http://loinc.org", "code": code}], "text": name},
+                                      "valueQuantity": {"value": value, "unit": "mmHg"}}
+    return {"resourceType": "Observation", "id": "bp", "status": "final", "effectiveDateTime": "2025-01-02T09:00:00Z",
+            "code": {"coding": [{"system": "http://loinc.org", "code": "85354-9"}], "text": "Blood pressure"},
+            "component": [part("8480-6", "Systolic blood pressure", high), part("8462-4", "Diastolic blood pressure", low)], **more}
+
+
+def test_a_panel_sent_again_with_one_new_value_is_shown_whole(chart):
+    chart(pressure(120, 80))
+    chart(pressure(120, 80, **GONE))
+    chart(pressure(120, 80), other(1))
+    stored = lambda: sorted(r[0] for r in open_vault().execute("SELECT value_num FROM observation WHERE unit='mmHg'"))
+    assert stored() == []
+    with open_vault() as vault:
+        counts = json.loads(vault.execute("SELECT counts_json FROM import_run ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert counts["skipped:Observation:withdrawn"] == 1  # one record, not its two parts
+    chart(pressure(120, 85))
+    assert stored() == [85, 120]
+
+
+def test_a_panel_with_a_protected_part_lets_only_that_part_in(chart):
+    """A report that links to the panel is hidden only while its protected part is on file."""
+    def checkup(score, weight, **more):
+        part = lambda code, name, value: {"code": {"coding": [{"system": "http://loinc.org", "code": code}], "text": name},
+                                          "valueQuantity": {"value": value, "unit": "1"}}
+        return {"resourceType": "Observation", "id": "c1", "status": "final", "effectiveDateTime": "2025-01-02",
+                "code": {"text": "Check-up"}, "component": [part("44249-1", "PHQ-9", score), part("29463-7", "Weight", weight)], **more}
+
+    stored = lambda: sorted(r[0] for r in open_vault().execute("SELECT value_num FROM observation WHERE unit='1'"))
+    chart(checkup(12, 70))
+    chart(checkup(12, 70, **GONE))
+    assert stored() == []
+    chart(checkup(12, 70), other(1))
+    assert stored() == [12]
+    chart(checkup(13, 70))
+    assert stored() == [12, 13, 70]
+
+
+def test_a_protected_result_that_is_let_in_is_not_counted_as_left_out(chart):
+    score = lab(12, "44249-1", rid="p1", unit="1", name="PHQ-9")
+    chart(score)
+    chart({**score, **GONE})
+    chart(score, other(1))
+    with open_vault() as vault:
+        counts = json.loads(vault.execute("SELECT counts_json FROM import_run ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert "skipped:Observation:withdrawn" not in counts and counts["observation"] == 2
+
+
 def test_a_preliminary_result_that_was_cancelled_can_become_final(chart):
     chart(lab(130, status="preliminary"))
     chart(lab(130, status="cancelled"))

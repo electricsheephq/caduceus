@@ -15,7 +15,7 @@ Assumptions where the docs are silent:
   another stored source's finished day, more than 10 % away, should say so.
 * ``unit: "%"`` means 0-100, as in the phone contract.
 * ``op=check``: ``recent`` is the mean of the last three days when all are there (weight: at least two of them;
-  steps: the last three full days, if today has steps too),
+  steps: the last three full days, if today has steps too and the source of each day sent a later one),
   ``baseline`` the mean of the earlier days of the 31-day window (weight: seven to nine days ago).
 * A daily total below zero is unusable, and a body fat under 1 % sent on the 0-100 scale is a fraction.
 Databases run without disk flushes and apply their schema once per file; nothing else about them is changed.
@@ -775,7 +775,16 @@ class Run:
             self.policy(metric, want, order, answer, points)
             self.unit(metric, answer, points)
             self.covers(metric, answer, points)
+        self.sent_steps = {day: cells for (name, day), cells in served.items() if name == "steps"}
         return daily
+
+    def day_ended(self, day, point):
+        """(a later day came from the source of this steps total, the source had sent the whole day), from what was sent."""
+        mine = {key: kept for key, kept in self.sent_steps.get(day, {}).items()
+                if kept.label in point["sources"] and close(kept.value, point["value"])}
+        last = {provider: max(d for d, cells in self.sent_steps.items() if any(key[0] == provider for key in cells))
+                for provider, _ in mine}
+        return all(d > day for d in last.values()), not any(kept.partial for kept in mine.values())
 
     def blame(self, cause, missing, admits, detail):
         kind, rule, realism, path = cause
@@ -898,8 +907,12 @@ class Run:
             last = today - DAY if name == "steps" else today
             recent = [values[d] for d in values if last - 2 * DAY <= d <= last]
             earlier = [values[d] for d in values if today - 30 * DAY <= d < last - 2 * DAY]
-            if name == "steps" and today not in values:
-                recent = []
+            if name == "steps" and len(recent) == 3:
+                ended = [self.day_ended(d, daily[name][1][d]) for d in values if last - 2 * DAY <= d <= last]
+                if today not in values or not all(later for later, _ in ended):
+                    recent = []
+                elif item["recent"] is not None and not all(whole for _, whole in ended):
+                    self.add("SILENT_WRONG", "unfinished-day-in-the-steps-average", f"{name}: {item}", "common")
             if name == "weight":
                 earlier = [values[d] for d in values if today - 9 * DAY <= d <= today - 7 * DAY]
                 now = mean(recent) if len(recent) >= 2 else None

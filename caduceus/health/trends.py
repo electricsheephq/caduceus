@@ -452,13 +452,29 @@ def compare_windows(samples, metric, *, pivot, before_days=28, after_days=28) ->
             "limits": "Descriptive association only; slopes do not establish medication effects."}
 
 
+def _ended_there(samples, points) -> bool:
+    """Whether the source of one of these steps totals has no steps from a later day, so that the total may be only as far
+    as its last sync came. A total without stored readings is taken as it is."""
+    if not points:
+        return False
+    last, answered = {}, set()
+    named = {(p["day"], name) for p in points for name in p["sources"]}
+    for day, name, provider in samples.execute("SELECT DISTINCT local_day,source_name,provider FROM sample WHERE type=? "
+                                               "AND local_day>=?", (type_id("steps"), points[0]["day"])):
+        last[provider] = max(day, last.get(provider, day))
+        if (day, name) in named:
+            answered.add((day, provider))
+    return any(last[provider] <= day for day, provider in answered)
+
+
 def daily_check(samples, *, thresholds=None, today=None) -> dict:
     """Only signal when each recent calendar window has all required days.
 
     Threshold overrides: resting_heart_rate (bpm), sleep_hours (h), weight (kg),
     steps (fraction of baseline). Baselines exclude the recent three days. For steps
     those are the last three full days, since today's count is only as far as the day has come. Steps
-    from today must be there all the same, as a sign that yesterday arrived in full.
+    from today must be there all the same, and each day's own source needs steps from a later day, as a sign
+    that the day arrived in full.
     """
     limits = {"resting_heart_rate": 10, "sleep_hours": 5, "weight": 2, "steps": 0.4}
     limits.update(thresholds or {})
@@ -481,7 +497,8 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
             value = mean(p["value"] for p in recent) if len(recent) >= 2 else None
             reference = mean(p["value"] for p in earlier) if len(earlier) >= 2 else None
             triggered = value is not None and reference is not None and abs(value-reference) > limits[metric]
-        elif len(recent) == 3 and (metric != "steps" or any(_day(p["day"]) == now for p in points)):
+        elif len(recent) == 3 and (metric != "steps" or any(_day(p["day"]) == now for p in points)
+                                   and not _ended_there(samples, recent)):
             value = mean(p["value"] for p in recent)
             reference = mean(p["value"] for p in baseline) if baseline else None
             if metric == "sleep_hours":
@@ -514,7 +531,8 @@ def check_notes(checked, points, today) -> list[str]:
         if metric == "weight" and None in (row["recent"], row["baseline"]):
             why = "values on 2 of the last 3 days and on 2 of the days 7 to 9 days ago"
         elif metric == "steps" and row["recent"] is None:
-            why = "steps on each of the last 3 full days, and first steps from today as a sign that yesterday is complete"
+            why = ("steps on each of the last 3 full days, first steps from today, and later steps from the source of each "
+                   "of these days, as a sign that the day is complete")
         elif metric != "weight" and row["recent"] is None:
             why = "a value on each of the last 3 days, today included"
         elif metric in ("resting_heart_rate", "steps") and earlier < 7:

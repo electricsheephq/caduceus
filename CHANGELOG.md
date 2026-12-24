@@ -8,11 +8,12 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 nothing in the answer said so. Found with invented people: 35 of 1,500.
 
 - **Only exactly that result** stays away: the same record with the same test, time and value. A different value or time, a
-  correction, or a copy with a later date than the withdrawal is shown, so a valid result isn't hidden.
+  correction, or a copy with a later date than the withdrawal is shown, so a valid result isn't hidden. A blood pressure
+  sent again with one new number is shown with both.
 - **The import says so:** "Observation: skipped 1 resource(s) (withdrawn by the hospital in another file)".
 - **It also works in the other order,** when a result marked as entered in error arrives before the older file and names the
   test, the time and the value.
-- **What is remembered** is a hash, the dates of the withdrawal and a status number: no name, no value.
+- **What is remembered** is a hash, dates and a status number: no name, no value.
 
 **A withdrawal removes its own result and no other hospital's.** Two hospitals can use the same short number for two results.
 Until now, withdrawing one hospital's glucose also deleted the other's potassium of the same time.
@@ -31,7 +32,9 @@ and a "final" one over a later "preliminary" one. The status now decides only wh
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
   was on file.
-- The value from before a correction can still come back, if the correction was withdrawn later.
+- An earlier value of a withdrawn result, for example from before a correction, can come back with an older file, unless
+  both files are dated.
+- A withdrawal with only a short number and no readable test removes the result, but isn't remembered.
 - Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
   is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
 - A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
@@ -50,16 +53,17 @@ model answer 300 questions about invented people, and by the larger test with in
   spellings that can't change the size are joined: mU/L and MU/L stay apart.
 - **Ruled-out allergies and withdrawn results** leave a sentence: "In at least one imported file, an allergy entry is marked
   as ruled out or entered in error." The entry isn't listed or named.
-- **Codes that only look like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
+- **Codes that only begin like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
 
 **Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. This
 changes stored entries, so keep a copy of the vault if you want to be able to go back to exactly the old state. Going back
 to 0.12.1 keeps the values that were filled in, but such results that you import there have none again, and stay without one
-until a newer version reads a file with them.
+until you import a newer export with a newer version.
 
 **Known limits**
 - Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
-  so it stays without a value until you import a newer export. After a correction one of them can stay missing.
+  so it stays without a value until you import a newer export. So does a result whose record has no number of its own.
+  After a correction one of them can stay missing. If one panel held two values of the same test, only one shows until then.
 - If a hospital changed such a result without marking it as changed, the first value shows until you import a newer export.
   Then both show, as with other results.
 - A period, a series of samples, or a coded result without words is still on file without a value.
@@ -74,15 +78,16 @@ the first steps of a morning could look like a low day, and a normal week could 
   than before. Example: 11,147 and 9,023 steps on two full days and 1,528 so far today gave 7,233; now today is left out.
 - **Three quiet full days still say "low".** But a low can show a day later than before, because a day counts once it is
   over.
-- **It says which days it used,** and it compares steps only when today already has some. That is a sign that yesterday
-  arrived in full.
+- **It says which days it used,** and it compares steps only when there is a sign that the three days arrived in full: today
+  already has steps, and the source of each day sent some for a later day too. So a phone that last synced yesterday at noon
+  doesn't make yesterday a low day, even if a ring has steps from today.
 - **It says why something was not compared,** for example "resting_heart_rate (needs a value on each of the last 3 days,
   today included)". Before, that could sound as if there were no data to compare with.
 
 Resting heart rate, sleep and weight are compared as before. The session plan uses the same check, so it changes too.
 
-**Known limit:** with two sources of steps, if one stopped during one of these three days and the other sent later days,
-that part of a day can still count as a full one.
+**Known limit:** if a source sent only part of a day and never the rest, but did send later days, that part counts as a full
+day.
 
 **Upgrading:** nothing to do, and stored data doesn't change.
 

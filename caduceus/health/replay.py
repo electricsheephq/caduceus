@@ -39,7 +39,7 @@ def _current(vault):
 
 
 def mark(vault, source_ids):
-    """Caller owns the publication transaction; this is replay's only settings write."""
+    """Caller owns the publication transaction; withdrawals that the replay found are merged apart from this."""
     at = sources.now_iso()
     vault.execute(
         "INSERT INTO settings(key,value_json,updated_at) VALUES ('clinical_replay',?,?) "
