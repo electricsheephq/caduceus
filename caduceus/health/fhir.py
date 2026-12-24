@@ -326,9 +326,9 @@ def _later(new, old):
 
 
 def _order(new, old):
-    """Above 0 when document *new* is the newer version: by status (preliminary, final, corrected), then by
-    ``meta.lastUpdated`` or ``issued`` where both give it."""
-    return _report_rank(new) - _report_rank(old) or _later(_versions(new), _versions(old))
+    """Above 0 when document *new* is the newer version: by ``meta.lastUpdated`` or ``issued`` where both give it, else by
+    status (preliminary, final, corrected)."""
+    return _later(_versions(new), _versions(old)) or _report_rank(new) - _report_rank(old)
 
 
 def _patients(*documents):
@@ -547,8 +547,14 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 "OR EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.superseded') WHERE key=?))",
                 (system, code, identity, identity)).fetchall() if _instant(row["effective_at"]) == _instant(when)
                 and (system is not None or code is not None or _normalized_name(row["name"]) == _normalized_name(name))]
-            if not corrected and any(_stale(json.loads(row["raw_json"]), identity, key, legacy_key, old_key) for row in previous):
+            stored = [json.loads(row["raw_json"]) for row in previous]
+            if not corrected and any(_stale(document, identity, key, legacy_key, old_key)
+                                     and _later(_versions(resource), _versions(document)) <= 0 for document in stored):
                 counts["observation_ignored_after_correction"] = counts.get("observation_ignored_after_correction", 0)+1
+                continue
+            if corrected and any(_later(_versions(document), _versions(resource)) > 0 for document in stored if _identity(
+                    document, _report_object(document.get("_caduceus")).get("full_url")) == identity):
+                counts["observation_ignored_older_version"] = counts.get("observation_ignored_older_version", 0)+1
                 continue
             if old_key and (shared := _shared_row(vault, old_key, identity)):
                 document = json.loads(shared["raw_json"])

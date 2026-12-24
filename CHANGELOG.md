@@ -22,6 +22,9 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
   gives only an issue date, test and value have to agree.
 - **An older withdrawal no longer removes a newer version** when the files are imported newest first.
 
+**The version with the later date counts.** Until now a "corrected" result won over a "final" one that the hospital wrote later,
+and a "final" one over a later "preliminary" one. The status now decides only when the dates don't.
+
 **Known limits**
 - If neither codes nor the patient show whose result it is, a withdrawal with the same short number and time removes it, as before.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.

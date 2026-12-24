@@ -124,3 +124,41 @@ def test_an_unreadable_withdrawal_still_counts(chart, broken):
     chart(lab(250), lab(4.0, "2823-3", rid="k", unit="mmol/L", name="Potassium"))
     chart({**lab(250, **GONE), **broken}, lab(90, rid="o2", when="2025-03-01"))
     assert values(chart) == [90] and potassium(chart) == [4.0]
+
+
+# The later date counts before the status
+
+@pytest.mark.parametrize("older,newer", [("corrected", "final"), ("final", "preliminary"), ("corrected", "preliminary"), ("final", "corrected")])
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("field", ["lastUpdated", "issued"])
+def test_the_version_with_the_later_date_is_shown(chart, older, newer, newest_first, field):
+    def version(value, status, day):
+        result = lab(value, status=status)
+        return dated(result, day) if field == "lastUpdated" else {**result, "issued": f"2025-02-{day:02d}T08:00:00Z"}
+    files = [version(250, older, 3), version(120, newer, 4)]
+    for result in reversed(files) if newest_first else files:
+        chart(result)
+    assert values(chart) == [120]
+
+
+@pytest.mark.parametrize("dates", [(None, None), (3, None), (None, 3), (3, 3)])
+def test_without_two_different_dates_a_correction_counts(chart, dates):
+    old, new = lab(250), lab(120, status="corrected")
+    chart(dated(new, dates[1]) if dates[1] else new)
+    chart(dated(old, dates[0]) if dates[0] else old)
+    assert values(chart) == [120]
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_of_two_corrections_the_later_one_counts(chart, newest_first):
+    files = [dated(lab(250), 3), dated(lab(130, status="corrected"), 4), dated(lab(120, status="corrected"), 5)]
+    for result in reversed(files) if newest_first else files:
+        chart(result)
+    assert values(chart) == [120]
+
+
+def test_another_hospitals_dates_say_nothing_about_a_correction(chart):
+    """Two records share one entry; the correction of one is not older because the other was written later."""
+    chart(dated(lab(100, rid="b"), 9), dated(lab(100, rid="a"), 3))
+    chart(dated(lab(110, rid="a", status="corrected"), 5))
+    assert 110 in values(chart)
