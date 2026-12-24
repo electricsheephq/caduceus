@@ -130,9 +130,25 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
 - A vault holds one person. A second DNA file is compared with the first on shared markers, and if it looks like a
   different person, you are told, and answers carry a warning. Keep each person in their own Hermes profile.
 
-**Caduceus never syncs by itself.** Live-sync data (Health Auto Export's MCP server, Conduit, EVA01 Connect and Oura)
+**Caduceus never syncs by itself, unless you switch on "sync when I ask".** Live-sync data (Health Auto Export's MCP server, Conduit, EVA01 Connect and Oura)
 arrives only when you or your agent call `caduceus_capture op=sync`, or from a schedule you create (EVA01 Connect only
 from the main conversation, never a schedule); exported files arrive with `caduceus_capture op=import`. Answers read what is already stored, so ask for a sync before a morning summary or check-in.
+
+**Sync when I ask** (off by default): set `refresh_after_hours`, for example to 3. A question about recent days (sleep,
+steps, heart rate and other trends, the daily check, the brief, the session plan) then first syncs each source
+whose last good sync is older than that.
+- **What it reads:** Oura, Conduit, Health Auto Export and, in the main conversation, EVA01 Connect, once you have
+  synced them yourself. If `sync_sources` doesn't contain `auto`, only the sources it lists are synced; for the others
+  the answer still says how old the data is. Listed phone apps are not included.
+- **How long you wait:** at most about 10 seconds. After that the answer comes from the stored data, says per source how
+  old it is, and the sync finishes in the background.
+- **When there is nothing new:** the answer tells a failed sync apart from a source that has nothing for today yet, for
+  example because the phone hasn't sent it. Either way, a question about 15 minutes later tries again.
+- **When the phone went quiet:** a sync can work and still bring old data. If a phone on EVA01 Connect last sent health data
+  longer ago than your setting, the answer says when that was. The other sources don't give Caduceus a time it can use.
+- **Never** for DNA, labs, records or a time long past, and never on a timer of its own. A schedule you created counts
+  as asking: the daily check then syncs first too.
+- **Where the data goes:** nowhere new. It is the same sync as `op=sync`, into the vault on your machine.
 
 ### Health Auto Export
 
@@ -296,7 +312,7 @@ Disclosure — imports, search and reports run locally, and the vault is never u
 whole; tool results (slices of your data) enter the conversation, so the model provider you
 chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
-and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it or on a schedule you create) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
+and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it, on a schedule you create or, if you switch on "sync when I ask", before an answer about recent days) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
 no telemetry. The Conduit sync reads health data the Conduit app already stored in this Hermes profile, through Conduit's own tool, and sends nothing out. The EVA01 sync reads health data the EVA01 Connect app already stored in this Hermes profile, through its own tool, and sends nothing out. The phone app sync reads health data that the apps you list in phone_apps already stored in this Hermes profile, through each app's own tool, and sends nothing out.
 Oura sync is off until you run `/caduceus oura connect`. It sends your access token and date ranges to Oura's API

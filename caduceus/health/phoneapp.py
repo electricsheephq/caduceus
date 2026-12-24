@@ -162,6 +162,14 @@ def _timestamp(value):
     return parsed
 
 
+def _last_sent(device):
+    """When the phone last sent health data, by the app's own record. None if the app doesn't say."""
+    try:
+        return _timestamp(device["last_sync"]).isoformat(timespec="seconds")
+    except (KeyError, ValueError, TypeError, OverflowError, _EntryError):
+        return None
+
+
 def _device_zone(device):
     if not isinstance(device.get("name"), str):
         raise _PhoneAppError("The phone app did not provide a valid device name.")
@@ -529,6 +537,7 @@ def sync(spec: PhoneAppSpec, call, samples, vault, *, backfill_days, today, pref
               "entries_by_kind": {kind: {"parsed": 0, "skipped": 0} for kind in spec.kinds.values()}}
     if not spec.legacy:
         counts["workouts_deleted"] = 0
+    counts["phone_last_sent"] = _last_sent(device)
     warnings = []
     try:
         with _run_lock(samples, vault, run.id, cancel, waiting_for="another health import or sync"):

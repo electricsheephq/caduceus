@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 2026-12-24, after 0.11.0.
+Updated 2026-12-25, after 0.12.0.
 
 **Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
@@ -46,3 +46,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.9:** EVA01 Connect as a phone health source, ranked after Apple Health and Conduit.
 - **0.10:** connect your own phone app through the `caduceus-phone/1` contract.
 - **0.11:** allergies and past operations (#29), days a Health Auto Export sync could not read are asked for again (#37), and wrong numbers fixed after a test with invented people. Every pull request now repeats that test on a small scale.
+- **0.12:** sync when I ask, an opt-in setting: a question about recent days first syncs sources whose data is too old.

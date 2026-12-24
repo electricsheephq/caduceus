@@ -2,6 +2,37 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.12.0 — 2026-12-25
+
+**Sync when I ask.** Set `refresh_after_hours`, for example to 3, and a question about recent days first syncs each
+source whose last good sync is older than that, then answers. It is off until you switch it on. Before, a morning answer
+could leave out last night because nobody had synced, without a warning.
+
+- **It covers** Oura, Conduit, Health Auto Export and, in the main conversation, EVA01 Connect, once you have synced them
+  yourself. Listed phone apps are not included.
+- **You wait at most about 10 seconds.** After that the answer comes from the stored data and says per source how old it
+  is. The sync finishes in the background.
+- **A failed sync and data that was never sent are told apart.** "A newer sync failed" is one note; "the phone hasn't
+  sent any readings after 2026-12-24 yet" is another. Either way, a question about 15 minutes later tries again.
+- **A quiet phone is named.** A sync can work and still bring old data. If EVA01 Connect's phone last sent health data
+  longer ago than your setting, every such answer says when that was, for example "the phone had last sent health data at
+  2026-12-24 08:00".
+- **Never** for DNA, labs, records or a time long past, and never on a timer of its own. The daily check you scheduled
+  counts as a question.
+- **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
+
+**Known limits**
+- The daily check still counts today's steps so far as a full day, which can give a false low-steps signal. `op=check`
+  now says so in a note; comparing only full days is planned.
+- A scheduled job can't read EVA01 Connect, so its answers say how old that data is.
+- For Oura, Conduit and Health Auto Export only the newest day is checked: if part of today is there, or Oura counts a nap
+  as sleep but the night is missing, the answer can't tell that more is on its way.
+- With several phones on EVA01 Connect, the note gives the time of the one that has been quiet longest, not its name.
+- If one of two phones on the same app fails, the note names that phone, and it is asked again with the next sync.
+- Tested with invented data. How long a real first sync of the morning takes depends on Oura and your connection.
+
+**Upgrading:** nothing to do, and stored data doesn't change. Going back to 0.11.0 only ends the syncs before an answer.
+
 ## 0.11.0 — 2026-12-24
 
 **Wrong numbers fixed, and answers that say what is missing.** We tested Caduceus with one million invented people whose

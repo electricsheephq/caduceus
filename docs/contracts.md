@@ -394,7 +394,7 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **`notes`** (`series`, `compare` and `check`, only when there is something to say; also printed in the brief) is a list of
   sentences for the reader: a day that is not over, days dated after today, readings left out because their unit has no
-  conversion, the day Apple Health data ends, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
+  conversion, the day Apple Health data ends, in `check` that the recent steps average counts today, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
 - **Source per day.** The highest-ranked provider with data answers a day. On the last day provider `apple` has data for a
   daily-total metric or `sleep_hours`, and only if it ranks best that day, the largest total of any provider answers
   instead, because the export stops during it.
@@ -792,3 +792,28 @@ The agenda batches report categories into a per-call lowercase marker map, prese
 newest-id precedence. The internal `_marker_category`, `_marker_visible`, `_derived_visible`, `_phenotype_visible`,
 and `_pgx_entry_visible` helpers accept optional `categories=` to reuse this complete map; omitted maps retain
 their existing queries. Fixed sensitive markers and pack-gene policy checks still apply.
+
+## Sync when asked (`caduceus/fresh.py`, 0.12.0)
+- `refresh_after_hours` (int, default 0 = off). Only a positive number turns it on. `tools.make_handler` calls
+  `fresh.refresh(ctx, tool, args, session_id)` before the tool runs and appends its notes to the reply's `notes`. An
+  error in it is logged and never costs the answer.
+- **When:** `caduceus_trend` with `series`, `compare`, `check` and the Oura ops, if the range reaches yesterday or later,
+  and `caduceus_capture` with `brief` and `session_plan`. Never for hidden wellness data, labs, DNA, records or search.
+- **Which sources:** `oura`, `conduit`, `eva01`, `hae` with an earlier good sync that are still in use. `sync_sources`
+  without `auto` limits what is synced, not what is noted. Oura is read only for its own metrics and ops, steps, active
+  energy, sleep hours, `check`, `session_plan` and the brief; `recovery`, and `tags` with a phone metric, read the phone sources too.
+  A compare with a drug goes by the drug's recorded start.
+- **Due:** the source's last good sync is older than the setting, or older than 15 minutes while it has nothing for
+  today (for Oura: no night, and only for questions about nights). A source that failed waits 15 minutes.
+- **No failed run without a real try:** EVA01 and Conduit are asked for their overview first. A refusal (`subagent`,
+  `unauthorized`) holds back only the conversation that was refused; `nothing_shared` holds back the source.
+- **One job per source and data folder**, `refresh:<data folder>:<source>`, which runs `_bound_sync`. Within a folder they start in
+  the order above, each waiting at most 10 seconds for the earlier ones. Questions share a running job and wait at most 10 seconds. A job lasts as long as the sync it started or found
+  running. Questions answered by Oura's second pass also wait for `oura-ext` within the same 10 seconds.
+- **The phone's own time:** a phone app sync stores the device's `last_sync` as `phone_last_sent` in the run's counts, or
+  null if it isn't a timestamp with an offset. A last good sync without that key (before 0.12.0) is due after 15 minutes. For `eva01`, `fresh.py` takes it from each phone's last good sync (the oldest of
+  the phones that sync read; a time ahead of the clock is ignored). Older than the setting: every note about the source carries the time, also after a good sync, and the
+  source is asked again after 15 minutes. Conduit gives a phrase instead of a timestamp; Oura and HAE give nothing.
+- **Notes** come from `import_run`: "failed" only if a sync newer than the last good one failed, "still running" only
+  while the job runs. A try that left no run (a refusal, nothing shared, an error before the sync began) is remembered
+  in memory until a good sync replaces it. A failure is left unreported, so the next `op=sync` still names it.

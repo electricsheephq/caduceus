@@ -174,12 +174,27 @@ class ToolError(Exception):
     """A user-facing error: bad input, missing data, or a feature not imported yet."""
 
 
+def _refresh(ctx, name, args, session_id):
+    """Notes from the sync before an answer (off by default). It never costs the answer itself."""
+    try:
+        from . import fresh
+
+        return fresh.refresh(ctx, name, args, session_id)
+    except Exception:
+        LOG.exception("caduceus could not check how old the synced data is")
+        return []
+
+
 def make_handler(name: str, ctx):
     def handle(args, session_id=None, **_kw) -> str:
         try:
             from . import ops
 
-            payload = ops.dispatch(ctx, name, args if isinstance(args, dict) else {}, session_id=session_id)
+            args = args if isinstance(args, dict) else {}
+            notes = _refresh(ctx, name, args, session_id)
+            payload = ops.dispatch(ctx, name, args, session_id=session_id)
+            if notes and isinstance(payload, dict):
+                payload["notes"] = [*payload.get("notes", ()), *notes]
         except ToolError as exc:
             payload = {"error": str(exc)}
         except Exception as exc:  # never crash the agent loop

@@ -35,7 +35,7 @@ _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-
                     "conduit_backfill_days": 365, "eva01_backfill_days": 365,
                     "phone_apps": [], "phone_backfill_days": 365,
                     "sync_sources": ["auto"], "source_preference": [],
-                    "checkin_signal": False}
+                    "checkin_signal": False, "refresh_after_hours": 0}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
@@ -980,6 +980,9 @@ def trend_tool(ctx, args: dict) -> dict:
             points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
                       for row in result["checked"]}
             notes = answer_notes(store.vault, store.samples, points, first, today, today)
+            if any(row["metric"] == "steps" and row["recent"] is not None for row in result["checked"]):
+                notes = [*notes, "The recent steps average counts today as a full day although it isn't over, so it can be "
+                                 "far too low: don't call the steps lower than usual because of it."]
             return {**result, "notes": notes} if notes else result
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")
