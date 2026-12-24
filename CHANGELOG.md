@@ -8,18 +8,21 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 nothing in the answer said so. Found with invented people: 35 of 1,500.
 
 - **Only exactly that result** stays away: the same record with the same test, time and value. A different value or time, a
-  correction, or a copy with a later date than the withdrawal is shown, so a valid result isn't hidden.
+  correction, or a copy with a later date than the withdrawal is shown, so a valid result isn't hidden. A blood pressure
+  sent again with one new number is shown with both.
 - **The import says so:** "Observation: skipped 1 resource(s) (withdrawn by the hospital in another file)".
 - **It also works in the other order,** when a result marked as entered in error arrives before the older file and names the
   test, the time and the value.
-- **What is remembered** is a hash, the dates of the withdrawal and a status number: no name, no value.
+- **What is remembered** is a hash, dates and a status number: no name, no value.
 
 **Known limits**
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
   was on file.
-- The value from before a correction can still come back, if the correction was withdrawn later.
+- An earlier value of a withdrawn result, for example from before a correction, can come back with an older file, unless
+  both files are dated.
+- A withdrawal with only a short number and no readable test removes the result, but isn't remembered.
 - Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
   is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
 - A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time

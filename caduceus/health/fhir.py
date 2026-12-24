@@ -512,24 +512,36 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
     parts = ([(resource, None)] if not components or any(k.startswith("value") for k in resource) else [])
     parts += [(component, component.get("code")) for component in components]
     identity = _identity(resource, full_url)
+
+    def read(part, component):
+        system, code, name = _concept(part.get("code") or {}, loinc=True)
+        num, text, unit = _observation_value(part)
+        # The value can carry the diagnosis too ("Symptom" = depression), so it counts toward the category.
+        category = _category([resource.get("code") or {}, part.get("code") or {}, part.get("valueCodeableConcept") or {}],
+                             Category.RECORDS)
+        return (system, code, name, num, text, unit, category,
+                _observation_key(system, code, when, num, text, unit, component is not None, name))
+
+    contents = [read(part, component) for part, component in parts]
+    # A panel stays away only as a whole: with one new value the hospital sent it again. A sensitive result is let in: a
+    # report that links to it is only hidden while the result is on file.
+    ordinary = [key for *_, category, key in contents if category not in SENSITIVE]
+    withdrawn = bool(identity and ordinary) and all(_is_withdrawn(vault, resource, identity, key) for key in ordinary)
+    if withdrawn:
+        _skip(counts, "Observation", "withdrawn")
     inserted = 0
-    for part, component in parts:
+    for (part, component), (system, code, name, num, text, unit, category, key) in zip(parts, contents):
+        if withdrawn and category not in SENSITIVE:
+            continue
         corrected = resource.get("status") in ("corrected", "amended")
         # Each row stores only its own part of a panel: a sibling's code or value must never ride along under
         # this row's category (a glucose result beside a depression score).
         own = base if component is None else {**parent, "component": [part]}
-        concept = part.get("code") or {}
-        system, code, name = _concept(concept, loinc=True)
-        num, text, unit = _observation_value(part)
         rr = next(iter(_read_objects(part.get("referenceRange"))), {})
         interpretations = [_concept(c)[2] for c in _read_objects(part.get("interpretation"))]
         ref_low = _number((rr.get("low") or {}).get("value"))
         ref_high = _number((rr.get("high") or {}).get("value"))
         interpretation = "; ".join(interpretations) or None
-        # The value can carry the diagnosis too ("Symptom" = depression), so it counts toward the category.
-        category = _category([resource.get("code") or {}, concept, part.get("valueCodeableConcept") or {}],
-                             Category.RECORDS)
-        key = _observation_key(system, code, when, num, text, unit, component is not None, name)
         # Until 0.13.0 a value that is no quantity was not part of the key.
         old_key = _observation_key(system, code, when, None, None, unit, component is not None, name) if (
             (num, text) != (None, None) and (num, text) == _other_value(part)) else None
@@ -539,10 +551,6 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
         typed_ids = {f"Observation/{rid}"} if (rid := _identity(resource)) else set()
         source_ids = {source_id} - {None}
         superseded = {}  # resource -> content key of its identical copy that a correction replaced
-        # A sensitive result is let in: a report that links to it is only hidden while the result is on file.
-        if identity and category not in SENSITIVE and _is_withdrawn(vault, resource, identity, key):
-            _skip(counts, "Observation", "withdrawn")
-            continue
         if identity:
             previous = [row for row in vault.execute(
                 "SELECT id,dedupe_key,raw_json,effective_at,name FROM observation WHERE source='fhir' AND code_system IS ? "
@@ -692,27 +700,35 @@ def _remember_withdrawal(vault, resource, identity, rows):
     """Keep exactly what was withdrawn, so that an older file can't bring it back. Any other value stays welcome: whether it
     is older or newer than the withdrawal often can't be known, and a valid result must not be hidden.
 
-    *rows* are the stored results that the withdrawal matched. entered-in-error also counts before the result has arrived;
-    a cancelled test can still be done."""
-    tests, contents = set(), set()
+    *rows* are the stored results that the withdrawal matched, whatever their value: one with another value than it names is
+    only kept in mind if it is dated earlier. entered-in-error also counts before the result has arrived; a cancelled test
+    can still be done."""
+    tests, contents = {}, set()
     when = _date_value(resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
                        or resource.get("issued"))[0]
     for part in (resource, *_read_objects(resource.get("component"))):
         with suppress(Exception):  # an unreadable part must never undo the withdrawal itself
             system, code, name = _concept(part.get("code") or {}, loinc=True)
             num, text, unit = _observation_value(part)
-            tests.add((system, code or _normalized_name(name)))
-            if when is not None and (num, text) != (None, None):
+            named = tests.setdefault((system, code or _normalized_name(name)), set())
+            if (num, text) != (None, None):
+                named.add((num, text))
+            if named and when is not None:
                 contents.add(_observation_key(system, code, when, num, text, unit, part is not resource, name))
     versions = _versions(resource)
     for row in rows:
         # A bare id repeats across hospitals: a row of another test may be another hospital's.
-        if not ("://" in identity or identity.startswith("urn:") or (
-                row["code_system"], row["code"] or _normalized_name(row["name"])) in tests):
+        test = row["code_system"], row["code"] or _normalized_name(row["name"])
+        if not ("://" in identity or identity.startswith("urn:") or test in tests):
             continue
         key, document = _withdrawn_key(identity, row["dedupe_key"]), json.loads(row["raw_json"])
         contents.discard(row["dedupe_key"])
-        if _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity:
+        own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
+        values = tests[test] if test in tests else set().union(*tests.values())
+        if values and _observation_value(_stored_part(document))[:2] not in values and not (
+                own and _later(versions, _versions(document)) > 0):
+            continue
+        if own:
             keep_withdrawal(vault, key, versions, _report_rank(document))
             if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
                 keep_withdrawal(vault, key, _versions(document), 0)
