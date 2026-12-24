@@ -1,9 +1,11 @@
 """What a hospital file holds is in the answer, or the answer says that something was left out."""
 import json
+import sqlite3
 
 import pytest
 
 from caduceus import ops
+from caduceus.core import paths
 from caduceus.core.db import open_vault, write_txn
 from caduceus.health.fhir import _key, same_unit
 from tests.test_records_truth import CREATININE, GLUCOSE, chart, lab  # noqa: F401  (chart is a fixture)
@@ -135,6 +137,27 @@ def test_an_old_result_gets_its_value_without_a_new_import(chart):
     with open_vault() as vault:
         assert [tuple(row) for row in vault.execute("SELECT * FROM observation")] == fresh  # as if imported today
     chart(pain(7, "a"), lab(90))
+    assert scores(chart) == [7]
+
+
+def test_an_interrupted_fill_changes_nothing_and_runs_again(chart, monkeypatch):
+    from caduceus.health import fhir
+
+    chart(pain(7, "a"))
+    age()
+    fill = fhir.fill_other_values
+
+    def killed(vault):
+        fill(vault)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fhir, "fill_other_values", killed)
+    with pytest.raises(KeyboardInterrupt), open_vault():
+        pass
+    with sqlite3.connect(paths.data_dir() / "vault.db") as raw:
+        assert raw.execute("SELECT value_num FROM observation").fetchall() == [(None,)]
+        assert not raw.execute("SELECT 1 FROM settings WHERE key='migration:fhir_other_values_v1'").fetchone()
+    monkeypatch.setattr(fhir, "fill_other_values", fill)
     assert scores(chart) == [7]
 
 

@@ -2,7 +2,7 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.13.0 — 2026-12-27
 
 **What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
 model answer 300 questions about invented people, and by the larger test with invented records.
@@ -17,7 +17,10 @@ model answer 300 questions about invented people, and by the larger test with in
   as ruled out or entered in error." The entry isn't listed or named.
 - **Codes that only look like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
 
-**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened.
+**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. This
+changes stored entries, so keep a copy of the vault if you want to be able to go back to exactly the old state. Going back
+to 0.12.1 keeps the values that were filled in, but such results that you import there have none again, and stay without one
+until a newer version reads a file with them.
 
 **Known limits**
 - Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
