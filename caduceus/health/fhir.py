@@ -711,8 +711,7 @@ def _remember_withdrawal(vault, resource, identity, rows):
         contents.discard(row["dedupe_key"])
         if _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity:
             keep_withdrawal(vault, key, versions, _report_rank(document))
-            if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
-                keep_withdrawal(vault, key, _versions(document), 0)
+            keep_withdrawal(vault, key, _versions(document), 0)
         else:  # the row kept another record's document, so this one's status isn't known
             keep_withdrawal(vault, key, versions, 2)
     if resource.get("status") == "entered-in-error":
@@ -730,11 +729,64 @@ def _is_withdrawn(vault, resource, identity, content):
     return later < 0 or (later == 0 and _report_rank(resource) <= marker["rank"])
 
 
+def _same_test(new, old):
+    """Whether two results name the same test, by code or name, with their components; None when that can't be told: a
+    name can change between versions, and one can have a LOINC code where the other has only the hospital's own."""
+    def named(document):
+        codes, names = {}, set()
+        for part in (document, *_read_objects(document.get("component"))):
+            concept = _report_object(part.get("code"))
+            codings = _read_objects(concept.get("coding"))
+            names.update(_normalized_name(n) for n in (concept.get("text"), *(c.get("display") for c in codings))
+                         if isinstance(n, str) and n.strip())
+            for coding in codings:
+                if isinstance(coding.get("code"), str) and coding["code"].strip():
+                    codes.setdefault(str(coding.get("system")), set()).add(coding["code"].strip().upper())
+        return codes, names
+
+    (codes, names), (old_codes, old_names) = named(new), named(old)
+    shared = codes.keys() & old_codes.keys()
+    if names & old_names or any(codes[system] & old_codes[system] for system in shared):
+        return True
+    return False if shared else None
+
+
+def _withdraws(resource, identity, row):
+    """Whether this withdrawal of an Observation is about this stored row, which its identity names.
+
+    A URL or urn names one record. A bare id repeats across hospitals, so another test or another patient is another
+    hospital's result. When it can't be told, the row goes: a wrong value that stays is worse than one to import again."""
+    document = json.loads(row["raw_json"])
+    if (_identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
+            and _later(_versions(document), _versions(resource)) > 0):
+        return False  # stored from a newer version, which is valid
+    effective = resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
+    when, same = _instant(effective or resource.get("issued")), _same_test(resource, document)
+    at_that_time = when is None or when == _instant(row["at"])
+    if "://" in identity or identity.startswith("urn:"):
+        return at_that_time or same is not False
+    # "Patient/1" and its full address can be one patient, and a urn can be new in every export.
+    patients = {str(p).rstrip("/").rsplit("/", 1)[-1] for p in _patients(resource, document)
+                if p is not None and not str(p).startswith("urn:")}
+    if same is False or len(patients) > 1:
+        return False
+    if at_that_time or not same:
+        return at_that_time
+    if effective:  # one of the two gives only the day
+        short, long = sorted((str(effective), str(row["at"])), key=len)
+        return len(short) <= 10 and long.startswith(short)
+    values = set()  # only an issue date, which changes with every version: the value has to agree
+    for part in (resource, *_read_objects(resource.get("component"))):
+        with suppress(Exception):
+            values.add(_observation_value(part)[:2])
+    return _observation_value(_stored_part(document))[:2] in values - {(None, None)}
+
+
 def _retract(vault, resource, kind, counts, full_url=None):
     """A resource re-sent as entered-in-error, cancelled or refuted withdraws what an earlier import stored for it.
 
-    It is matched by identity (fullUrl, else id), then by its time and any of its codes when it gives them.
-    Uncoded Conditions also match by normalized name. A stored value that another resource still asserts is
+    It is matched by identity (fullUrl, else id), then an Observation by _withdraws, a Condition by its time and any of
+    its codes when it gives them. Uncoded Conditions also match by normalized name. A stored value that another resource still asserts is
     kept, without the withdrawn identity."""
     identity = _identity(resource, full_url)
     if identity is None:
@@ -746,8 +798,7 @@ def _retract(vault, resource, kind, counts, full_url=None):
         _retract_medications(vault, identity, counts, drug=name.strip().lower() if name else None, start=start)
         return
     if kind == "Observation":
-        table, column, codes = "observation", "effective_at", set()
-        when = resource.get("effectiveDateTime") or (resource.get("effectivePeriod") or {}).get("start") or resource.get("issued")
+        table, column, codes, when = "observation", "effective_at", set(), None
     else:
         table, column = "condition", "onset"
         when = resource.get("onsetDateTime") or (resource.get("onsetPeriod") or {}).get("start")
@@ -768,7 +819,9 @@ def _retract(vault, resource, kind, counts, full_url=None):
         "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (identity,)).fetchall()
     removed, matched = 0, []
     for row in rows:
-        if when is not None and not (kind == "Condition" and row["at"] is None) and _instant(row["at"]) != when:
+        if kind == "Observation" and not _withdraws(resource, identity, row):
+            continue
+        if when is not None and row["at"] is not None and _instant(row["at"]) != when:
             continue
         if codes and row["code"] is not None and str(row["code"]).strip().upper() not in codes:
             continue

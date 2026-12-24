@@ -14,7 +14,16 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
   test, the time and the value.
 - **What is remembered** is a hash, the dates of the withdrawal and a status number: no name, no value.
 
+**A withdrawal removes its own result and no other hospital's.** Two hospitals can use the same short number for two results.
+Until now, withdrawing one hospital's glucose also deleted the other's potassium of the same time.
+
+- **Another test or another patient stays:** when the codes or the patient show that the result is another hospital's.
+- **A time written differently is recognised:** a withdrawal that gives only the day finds the result stored with a time. If it
+  gives only an issue date, test and value have to agree.
+- **An older withdrawal no longer removes a newer version** when the files are imported newest first.
+
 **Known limits**
+- If neither codes nor the patient show whose result it is, a withdrawal with the same short number and time removes it, as before.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
