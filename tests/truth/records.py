@@ -81,7 +81,6 @@ RULES = {
     ("labs", "wrong", "revised-final"): ("SILENT_WRONG", "replaced-version-still-shown", "plausible"),
     ("labs", "wrong", "correction-moves-date"): ("SILENT_WRONG", "corrected-date-leaves-old-result", "plausible"),
     ("labs", "wrong", "rotating-urn"): ("SILENT_WRONG", "correction-missed-when-export-renames-resources", "plausible"),
-    ("labs", "wrong", "retracted-then-old-copy"): ("SILENT_WRONG", "withdrawn-result-returns-from-older-file", "plausible"),
     ("labs", "missing", "failed-import"): ("SYNC_ONLY", "one-old-style-interpretation-stops-the-file", "plausible"),
     ("labs", "wrong-date", "effective-instant"): ("SILENT_WRONG", "instant-ignored-issue-date-used", "ghost"),
     ("name", "other-test", None): ("SILENT_WRONG", "name-answers-with-another-test", "common"),
@@ -625,7 +624,7 @@ class Checker:
             tag = "rotating-urn"
         rule = RULES.get((place, symptom, tag)) or RULES.get((place, symptom, None))
         if rule:
-            self.add(rule[0], rule[1], (DOCUMENTED if tag in ("rotating-urn", "retracted-then-old-copy") else "") + str(detail), rule[2])
+            self.add(rule[0], rule[1], (DOCUMENTED if tag == "rotating-urn" else "") + str(detail), rule[2])
         else:
             self.add(kind, f"{place}-{symptom}-{tag or 'plain'}", detail, "common" if tag is None else "plausible")
 

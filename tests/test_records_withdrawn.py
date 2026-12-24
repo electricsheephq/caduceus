@@ -102,3 +102,28 @@ def test_only_a_hash_is_kept(chart):
     with open_vault() as vault:
         [row] = vault.execute("SELECT * FROM settings WHERE key LIKE 'fhir_withdrawn:%'").fetchall()
     assert "smith" not in str(tuple(row)) and "250" not in row["value_json"] and "lucose" not in str(tuple(row))
+
+
+@pytest.mark.parametrize("code", ["2345-7", None])
+def test_a_replay_finds_the_withdrawals_of_earlier_imports(chart, code):
+    from caduceus.health import replay
+
+    result = lab(250, code)
+    chart(result)
+    chart({**result, **GONE})
+    with open_vault() as vault:  # as a version that did not remember it left the vault
+        vault.execute("DELETE FROM settings WHERE key='clinical_replay' OR key LIKE 'fhir_withdrawn:%'")
+        vault.execute("UPDATE import_run SET started_at='2020-01-0'||id||'T00:00:00Z',finished_at='2020-01-0'||id||'T00:00:01Z'")
+        vault.commit()
+        assert replay.replay(vault)["status"] == "done"
+        assert vault.execute("SELECT count(*) FROM settings WHERE key LIKE 'fhir_withdrawn:%'").fetchone()[0] == 1
+    chart(result, lab(90, rid="o2", when="2025-03-01"))
+    assert values(chart) == [90]
+
+
+def test_the_import_counts_what_it_left_out(chart):
+    chart(lab(250, **GONE))
+    chart(lab(250))
+    with open_vault() as vault:
+        counts = json.loads(vault.execute("SELECT counts_json FROM import_run ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert counts["observation_ignored_after_withdrawal"] == 1 and counts["observation"] == 0

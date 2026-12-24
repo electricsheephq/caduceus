@@ -2,6 +2,22 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+**A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
+nothing in the answer said so. Found with invented people: 35 of 1,500.
+
+- **The order doesn't matter.** It also holds if the withdrawal arrives before the older file.
+- **A newer version counts.** If the hospital sends the result again with a later date, it is shown.
+- **Only that result is affected.** Another hospital that happens to use the same short number keeps its results.
+- **What is remembered** is a hash and the date of the withdrawal: no name, no value.
+
+**Known limits**
+- A withdrawal that you imported before this version isn't remembered, until a newer export repeats it. Importing the same file
+  again changes nothing.
+- Diagnoses, medicines and reports are not covered: an older file can still bring those back.
+- If a hospital gives every record a new number in each export, a withdrawal can't be matched.
+
 ## 0.13.0 — 2026-12-27
 
 **What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
