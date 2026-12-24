@@ -17,15 +17,18 @@ model answer 300 questions about invented people, and by the larger test with in
   as ruled out or entered in error." The entry isn't listed or named.
 - **Codes that only begin like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
 
-**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. This
+**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. That
+needs some free disk space: if the disk is full, nothing changes and the vault doesn't open until there is space again. It
 changes stored entries, so keep a copy of the vault if you want to be able to go back to exactly the old state. Going back
 to 0.12.1 keeps the values that were filled in, but such results that you import there have none again, and stay without one
 until you import a newer export with a newer version.
 
 **Known limits**
 - Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
-  so it stays without a value until you import a newer export. So does a result whose record has no number of its own.
-  After a correction one of them can stay missing. If one panel held two values of the same test, only one shows until then.
+  so it stays without a value until you import a newer export. After a correction one of them can stay missing. If one panel
+  held two values of the same test, only one shows until then.
+- A result that the hospital sent without an ID gets no value either. A newer export adds it with its value, and the old
+  entry without one stays beside it.
 - If a hospital changed such a result without marking it as changed, the first value shows until you import a newer export.
   Then both show, as with other results.
 - A period, a series of samples, or a coded result without words is still on file without a value.
