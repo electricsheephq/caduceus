@@ -702,7 +702,7 @@ def _read_metrics(home, check, series):
 
 def _read_check(home, check, series, today):
     """op=check against its stated windows: the last three days, all present, compared with the days before them;
-    for steps the last three full days, if today has steps too."""
+    for steps the last three full days, if today has steps too (its sources all go on after them)."""
     answer = home.trend(op="check")
     limits = {"resting_heart_rate": 10, "sleep_hours": 5, "weight": 2, "steps": 0.4}
     rows = {row["metric"]: row for row in answer.get("checked", ())}
