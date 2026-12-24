@@ -2,7 +2,7 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.14.0 — 2026-12-28
 
 **A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
 nothing in the answer said so. Found with invented people: 35 of 1,500.
@@ -18,7 +18,7 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
 **A withdrawal removes its own result and no other hospital's.** Two hospitals can use the same short number for two results.
 Until now, withdrawing one hospital's glucose also deleted the other's potassium of the same time.
 
-- **Another test or another patient stays:** when the codes or the patient show that the result is another hospital's.
+- **Another test or another patient stays,** if the codes or the patient show that the result is another hospital's.
 - **A time written differently is recognised:** a withdrawal that gives only the day finds the result stored with a time. If it
   gives only an issue date, test and value have to agree.
 - **An older withdrawal no longer removes a newer version** when the files are imported newest first.
