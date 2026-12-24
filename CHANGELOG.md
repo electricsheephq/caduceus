@@ -8,11 +8,12 @@ Five small faults in lab names, the overview and the brief's chart (#102). All w
 
 - **A urine result no longer slips into a short date range.** If you also have glucose from blood on file, a question about one
   month could still answer with glucose from urine, with a note. Now it says that there is no result in these dates.
-- **"Neutrophil count" is not answered with a share,** also when the laboratory writes "percent", "% of WBC" or "/100 WBC"
-  instead of "%". Both tests are named to choose from.
+- **"Neutrophil count" is not answered with a test given as a share,** also when the laboratory writes "percent", "% of WBC"
+  or "/100 WBC" instead of "%". Both tests are named to choose from.
 - **"Urine albumin/creatinine ratio" finds "Albumin/Creatinine Ratio, Urine".** Before, it was only listed.
 - **A combination written without spaces,** such as "Metformin 500 mg/sitagliptin 50 mg", gets its own mark in the brief's
-  chart. Before, it counted as a renewal of metformin. The medication table was right.
+  chart. Before, it counted as a renewal of metformin. The medication table was right. Another strength of a combination is
+  no longer a new start.
 - **The overview says that it syncs nothing,** if "sync when I ask" is on. Before, an answer could say "data until yesterday"
   although today's steps were ready to be synced.
 

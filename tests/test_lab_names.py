@@ -161,7 +161,7 @@ def test_a_coded_urine_result_says_so(records, fake_ctx):
 @pytest.mark.parametrize("asked", ["neutrophil count", "neutrophil count?", "Neutrophil-count", "neutrophil counts"])
 @pytest.mark.parametrize(("share", "value", "unit"), [("Neutrophils", 60, "%"), ("Neutrophils [Number Fraction] in Blood", 0.6, "1"),
                                                     ("Neutrophils", 60, "percent"), ("Neutrophils", 60, "% of WBC"), ("Neutrophils", 60, "/100 WBC"),
-                                                    ("Neutrophils", 60, "/100{WBCs}")])
+                                                    ("Neutrophils", 60, "/100{WBCs}"), ("Neutrophils", 60, "percentage"), ("Neutrophils", 60, "per 100 WBC")])
 def test_a_count_is_never_answered_with_a_share(records, asked, share, value, unit):
     records((None, share, value, unit), (None, "Neutrophils (Absolute)", 4.1, "10*3/uL"))
     assert not records.ask(asked).get("points")
@@ -203,10 +203,22 @@ def test_a_ratio_in_urine_is_found_whatever_the_order_of_its_words(records, aske
     assert not records.ask("urine creatinine/albumin ratio").get("points")
 
 
-def test_urine_to_serum_is_not_serum_to_urine(records):
-    records((None, "Osmolality urine/Osmolality serum", 2.1, "ratio"))
-    assert [p["value"] for p in records.ask("osmolality urine/osmolality serum")["points"]] == [2.1]
-    assert not records.ask("osmolality serum/osmolality urine").get("points")
+@pytest.mark.parametrize(("name", "same", "inverse"), [
+    ("Osmolality urine/Osmolality serum", "osmolality urine/osmolality serum", "osmolality serum/osmolality urine"),
+    ("Osmolality urine/Osmolality serum", "osmolality urine/osmolality", "osmolality/osmolality urine"),
+    ("Osmolality Urine/Osmolality", "urine osmolality/osmolality ratio", "osmolality/osmolality urine"),
+    ("Albumin urine/Creatinine serum", "urine albumin/serum creatinine", "serum albumin/urine creatinine")])
+def test_urine_to_serum_is_not_serum_to_urine(records, name, same, inverse):
+    records((None, name, 2.1, "ratio"))
+    assert [p["value"] for p in records.ask(same).get("points", [])] == ([] if "ratio" in same else [2.1])
+    assert not records.ask(inverse).get("points")
+
+
+@pytest.mark.parametrize(("asked", "name", "value", "unit"), [
+    ("coliform count", "Coliform", 12, "CFU/100 mL"), ("nucleated RBC count", "Nucleated RBC", 1, "/100 WBC"), ("NRBC count", "NRBC", 1, "/100{WBCs}")])
+def test_a_count_per_100_that_is_no_share_answers(records, asked, name, value, unit):
+    records((None, name, value, unit))
+    assert [p["value"] for p in records.ask(asked)["points"]] == [value]
 
 
 @pytest.mark.parametrize("specimen", ["Urine", "Feces", "Faecal sample", "24 hour urine", "Cerebrospinal fluid", "Saliva", "Semen",
