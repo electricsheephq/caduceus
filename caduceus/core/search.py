@@ -82,7 +82,7 @@ def _visible(conn, policy, row, resolver, check_observation_text):
     if kind == "observation" and check_observation_text is not None:
         from ..health.fhir import _observation_texts
 
-        observation = conn.execute("SELECT category,name,value_num,value_text,interpretation,unit,code,code_system,raw_json "
+        observation = conn.execute("SELECT category,name,value_text,interpretation,unit,code,code_system,raw_json "
                                    "FROM observation WHERE id=?", (row["ref"],)).fetchone()
         if (observation is not None and observation["category"] != row["category"]
                 and not visible(policy, observation["category"], kind="observation")):
@@ -263,7 +263,7 @@ def _browse(conn: sqlite3.Connection, *, policy: Policy, kinds, limit: int = 8, 
 
 
 def _linked_rows(conn, references, *, source_ids, full_url, resource_type, policy, resolver):
-    from ..health.fhir import observation_visible, stored_value
+    from ..health.fhir import observation_visible
 
     results, withheld = [], 0
     linked = resolver.resolve(references, source_ids=source_ids, full_url=full_url, resource_type=resource_type)
@@ -288,8 +288,7 @@ def _linked_rows(conn, references, *, source_ids, full_url, resource_type, polic
         result = {"ref": f"{kind}:{row['id']}", "title": row["name"], "date": row["effective_at"],
                   "category": row["category"], "status": document.get("status")}
         if resource_type == "Observation":
-            result.update({key: row[key] for key in ("name", "unit", "code", "code_system")})
-            result["value_num"], result["value_text"] = stored_value(row, document)
+            result.update({key: row[key] for key in ("name", "value_num", "value_text", "unit", "code", "code_system")})
         else:
             result.update({key: meta[key] for key in ("modalities", "body_sites", "numberOfSeries", "numberOfInstances")
                            if key in meta})

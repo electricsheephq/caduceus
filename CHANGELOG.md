@@ -5,19 +5,25 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 ## Unreleased
 
 **What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
-model answer 300 questions about invented people. Files you imported before count too, without a new import, except for the
-second point.
+model answer 300 questions about invented people, and by the larger test with invented records.
 
 - **Lab results sent as a whole number, a titer, a range, or yes and no** have their value now. Before, "1:80" was on file
-  without a value, and the answer said so or left it out. A titer stays as it is written and is never turned into a number.
+  without a value. A titer stays as it is written ("<1:10") and is never turned into a number.
 - **Two different whole numbers of one day** (a pain score of 3 in the morning and 8 in the evening, both sent without a
-  time) are both kept from now on. Before, only the first was. A second one that was lost comes back with the next export
-  you import.
+  time) are both kept. Before, only the first was.
 - **mg/dL and MG/DL are one unit.** The results stand in one series instead of being counted as "in another unit". Only
   spellings that can't change the size are joined: mU/L and MU/L stay apart.
-- **Ruled-out allergies and withdrawn results** leave a sentence: "An imported file also has at least one allergy entry
-  marked as ruled out or entered in error." The entry isn't listed or named, and it is never read as an allergy.
+- **Ruled-out allergies and withdrawn results** leave a sentence: "In at least one imported file, an allergy entry is marked
+  as ruled out or entered in error." The entry isn't listed or named.
 - **Codes that only look like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
+
+**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened.
+
+**Known limits**
+- Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
+  so it stays without a value until you import a newer export. After a correction one of them can stay missing.
+- A period, a series of samples, or a coded result without words is still on file without a value.
+- The sentence about left-out entries needs an import with 0.11.0 or later.
 
 ## 0.12.1 — 2026-12-26
 

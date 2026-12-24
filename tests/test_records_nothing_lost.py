@@ -1,12 +1,11 @@
 """What a hospital file holds is in the answer, or the answer says that something was left out."""
-import copy
 import json
 
 import pytest
 
 from caduceus import ops
-from caduceus.core.db import open_vault
-from caduceus.health.fhir import same_unit
+from caduceus.core.db import open_vault, write_txn
+from caduceus.health.fhir import _key, same_unit
 from tests.test_records_truth import CREATININE, GLUCOSE, chart, lab  # noqa: F401  (chart is a fixture)
 
 
@@ -32,6 +31,10 @@ QUANTITY = {"value": 5, "unit": "mg"}
     ("valueInteger", 7, 7, None), ("valueInteger", 0, 0, None),
     ("valueRatio", {"numerator": {"value": 1}, "denominator": {"value": 80}}, None, "1:80"),
     ("valueRatio", {"numerator": QUANTITY, "denominator": {"value": 2, "unit": "mL"}}, None, "5 mg / 2 mL"),
+    ("valueRatio", {"numerator": {"value": 1, "comparator": "<"}, "denominator": {"value": 10}}, None, "<1:10"),
+    ("valueRatio", {"numerator": {"value": 1}, "denominator": {"value": 640, "comparator": ">"}}, None, "1:>640"),
+    ("valueRatio", {"numerator": {"value": 1, "code": "1"}, "denominator": {"value": 80, "unit": "1"}}, None, "1:80"),
+    ("valueRatio", {"numerator": {"unit": "mg"}, "denominator": {"unit": "mL"}}, None, None), ("valueRange", {"low": {"unit": "mg"}}, None, None),
     ("valueRange", {"low": {"value": 3}, "high": {"value": 5}}, None, "3 to 5"),
     ("valueRange", {"low": {"value": 100, "unit": "/uL"}}, None, "at least 100 /uL"),
     ("valueRange", {"high": {"value": 5}}, None, "at most 5"),
@@ -61,48 +64,107 @@ def test_a_part_of_a_panel_keeps_its_own_value(chart):
     assert shown(chart.ask("Pain")) == [(3, None, None)] and shown(chart.ask("Nausea")) == [(8, None, None)]
 
 
-# 2. Two of them at one time, and a vault from before
+# 2. Two of them at one time, corrections and withdrawals: as for any quantity
+
+def pain(value, rid="o1", **extra):
+    return sent("valueInteger", value, name="Pain score", code="72514-3", rid=rid, **extra)
+
+
+def scores(chart):
+    return sorted((v for v, _, _ in shown(chart.ask("72514-3"))), key=str)
+
 
 def test_two_different_whole_numbers_of_one_day_are_both_kept(chart):
-    three, eight = (sent("valueInteger", n, name="Pain score", code="72514-3", rid=f"o{n}") for n in (3, 8))
     for _ in range(2):  # the second export repeats both, in the other order
-        chart(three, eight)
-        chart(eight, three)
-        assert sorted(v for v, _, _ in shown(chart.ask("72514-3"))) == [3, 8]
+        chart(pain(3, "a"), pain(8, "b"))
+        chart(pain(8, "b"), pain(3, "a"))
+        assert scores(chart) == [3, 8]
 
 
 def test_the_same_value_from_two_hospitals_is_one_result(chart):
     when = "2025-01-02T08:00:00Z"
-    chart(sent("valueInteger", 3, rid="a", when=when), base="https://one.example")
-    chart(sent("valueInteger", 3, rid="b", when=when), base="https://two.example")
-    assert shown(chart.ask("5048-4")) == [(3, None, None)]
-
-
-def test_a_result_stored_before_is_shown_and_not_doubled(chart):
-    """Its row has no value and the old key. That stays so: a new export finds the same row."""
-    chart(sent("valueInteger", 7))
-    with open_vault() as vault:
-        before = [tuple(row) for row in vault.execute("SELECT id,value_num,value_text,dedupe_key FROM observation")]
-    assert [row[1:3] for row in before] == [(None, None)]
-    chart(sent("valueInteger", 7), lab(90))
-    with open_vault() as vault:
-        assert [tuple(row) for row in vault.execute("SELECT id,value_num,value_text,dedupe_key FROM observation WHERE code='5048-4'")] == before
-    assert shown(chart.ask("5048-4")) == [(7, None, None)]
+    chart(pain(3, "a", when=when), base="https://one.example")
+    chart(pain(3, "b", when=when), base="https://two.example")
+    assert scores(chart) == [3]
+    chart(pain(3, "a", when=when, status="entered-in-error"), base="https://one.example")
+    assert scores(chart) == [3]
 
 
 @pytest.mark.parametrize("again", [False, True])
 def test_a_corrected_whole_number_replaces_the_first(chart, again):
-    first, fixed = sent("valueInteger", 7), sent("valueInteger", 9, status="corrected")
-    chart(first)
-    chart(fixed)
+    chart(pain(7))
+    chart(pain(9, status="corrected"))
     if again:
-        chart(first, lab(90, rid="o9"))
-    assert shown(chart.ask("5048-4")) == [(9, None, None)]
-    chart({**copy.deepcopy(fixed), "status": "entered-in-error"})
-    assert shown(chart.ask("5048-4")) == []
+        chart(pain(7), lab(90, rid="o9"))
+    assert scores(chart) == [9]
+    chart(pain(9, status="entered-in-error"))
+    assert scores(chart) == []
 
 
-# 3. One unit, two spellings
+def test_after_a_correction_the_replaced_copy_stays_away_and_a_new_value_is_kept(chart):
+    chart(pain(3, "a"), pain(3, "b"))
+    chart(pain(5, "a", status="corrected"))
+    chart(pain(3, "b"), lab(90, rid="o9"))
+    assert scores(chart) == [5]
+    chart(pain(8, "b"))
+    assert scores(chart) == [5, 8]
+
+
+# 3. A vault from before 0.13.0: no value in the columns or the key, so all of one code and time shared a row
+
+def age(*shared):
+    """Turn the stored score into the row that 0.12.1 wrote, stated by the resources *shared* as well."""
+    with open_vault() as vault, write_txn(vault):
+        [row] = vault.execute("SELECT * FROM observation WHERE code='72514-3'").fetchall()
+        document = json.loads(row["raw_json"])
+        document["_caduceus"]["resource_ids"] = sorted({*document["_caduceus"]["resource_ids"], *shared} - {f"-{x}" for x in shared})
+        for gone in (x[1:] for x in shared if x.startswith("-")):
+            document["_caduceus"]["resource_ids"] = [x for x in document["_caduceus"]["resource_ids"] if x not in (gone, f"-{gone}")]
+        key = _key(["Observation", row["code_system"], row["code"], row["effective_at"], [None, None], row["unit"], None])
+        vault.execute("UPDATE observation SET value_num=NULL,value_text=NULL,dedupe_key=?,raw_json=? WHERE id=?",
+                      (key, json.dumps(document, sort_keys=True, separators=(",", ":")), row["id"]))
+        vault.execute("DELETE FROM settings WHERE key='migration:fhir_other_values_v1'")
+
+
+def test_an_old_result_gets_its_value_without_a_new_import(chart):
+    chart(pain(7, "a"))
+    with open_vault() as vault:
+        fresh = [tuple(row) for row in vault.execute("SELECT * FROM observation")]
+    age()
+    assert scores(chart) == [7]
+    with open_vault() as vault:
+        assert [tuple(row) for row in vault.execute("SELECT * FROM observation")] == fresh  # as if imported today
+    chart(pain(7, "a"), lab(90))
+    assert scores(chart) == [7]
+
+
+def test_an_old_row_of_two_resources_has_no_value_until_they_are_sent_again(chart):
+    """The second one's value was never compared, so whose value it is isn't known."""
+    chart(pain(3, "a"))
+    age("b")
+    assert scores(chart) == [None]
+    chart(pain(8, "b"))
+    assert scores(chart) == [8, None]
+    chart(pain(3, "a"), lab(90))
+    assert scores(chart) == [3, 8]
+
+
+def test_an_old_row_whose_own_record_was_withdrawn_does_not_show_its_value(chart):
+    chart(pain(3, "a"))
+    age("-a", "b")
+    assert scores(chart) == [None]
+    chart(pain(8, "b"))
+    assert scores(chart) == [8]
+
+
+def test_a_withdrawal_after_the_upgrade_takes_the_old_value_along(chart):
+    chart(pain(3, "a"))
+    age("b")
+    chart(pain(3, "a", status="entered-in-error"))
+    assert scores(chart) == [None]
+
+
+# 4. One unit, two spellings
 
 def test_one_unit_in_two_spellings_is_one_series(chart):
     chart(*(lab(90 + i, rid=f"o{i}", when=f"2025-01-0{i}", unit=unit) for i, unit in enumerate(("mg/dL", "mg/dL", "MG/DL", "mg/dl"), 1)))
@@ -126,21 +188,22 @@ def test_a_range_in_the_other_spelling_is_still_the_range(chart):
 
 
 def test_glucose_in_capital_mmol_is_converted(chart):
-    chart(lab(5.0, unit="MMOL/L"))
-    [point] = chart.ask("glucose")["points"]
-    assert point["unit"] == "mg/dL" and point["value"] == pytest.approx(90.08)
+    chart(lab(5.0, unit="MMOL/L"), *(lab(90 + i, rid=f"o{i}", when=f"2025-02-0{i}", unit="MG/DL") for i in (2, 3)))
+    first, *_ = chart.ask("glucose")["points"]
+    assert first["unit"] == "MG/DL" and first["value"] == pytest.approx(90.08)
+    assert first["converted_from"] == "MMOL/L" and "unit_normalized_from" not in first
 
 
 @pytest.mark.parametrize(("one", "other", "same"), [
     ("mg/dL", "MG/DL", True), ("ug/L", "\u00b5g/L", True), ("ug/L", "\u03bcG/L", True), ("mcg/dL", "UG/DL", True), ("gm/dL", "g/dL", True),
     ("MMOL/L", "mmol/L", True), ("K/uL", "K/UL", True), ("fL", "FL", True), ("U/L", "u/l", True), ("mg / dL", "mg/dL", True),
     ("mU/L", "MU/L", False), ("mIU/mL", "MIU/ML", False), ("G/L", "g/L", False), ("M/uL", "m/uL", False),
-    ("mg/dL", "ug/dL", False), ("mg/dL", "mg/L", False), ("mmol/L", "umol/L", False), ("10*3/uL", "10*6/uL", False), ("%", "", False)])
+    ("mg/dL", "ug/dL", False), ("10 3/uL", "103/uL", False), ("mg/dL", "mg/L", False), ("mmol/L", "umol/L", False), ("10*3/uL", "10*6/uL", False), ("%", "", False)])
 def test_only_spellings_that_cannot_change_the_size_are_one_unit(one, other, same):
     assert (same_unit(one) == same_unit(other)) is same
 
 
-# 4. Left out, and said so
+# 5. Left out, and said so
 
 ALLERGY = {"resourceType": "AllergyIntolerance", "id": "a1", "code": {"text": "Penicillin"}}
 VERIFICATION = "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification"
@@ -155,12 +218,19 @@ def test_a_ruled_out_allergy_leaves_a_sentence_but_no_entry(chart, status):
     chart(allergy(status), {"resourceType": "MedicationStatement", "id": "m1", "status": "active", "effectiveDateTime": "2025-01-02",
                             "medicationCodeableConcept": {"text": "penicillin V 500 mg"}})
     answer = ops.search_tool(chart.ctx, {"kinds": ["allergy"]})
-    assert answer["results"] == [] and "at least one allergy entry marked as ruled out or entered in error" in answer["note"]
+    assert answer["results"] == [] and "an allergy entry is marked as ruled out or entered in error" in answer["note"]
     assert "enicillin" not in answer["note"] and "safe" not in answer["note"]
     page = chart.page()
-    assert "at least one allergy entry marked as ruled out" in page and "On both lists" not in page
+    assert "an allergy entry is marked as ruled out" in page and "On both lists" not in page
     assert "That doesn't mean there are none." in page
     assert "ruled out" not in ops.search_tool(chart.ctx, {"kinds": ["procedure"]})["note"]
+
+
+def test_with_records_hidden_nothing_is_said_about_left_out_entries(chart):
+    chart(allergy("refuted"), lab(161, "2951-2", unit="mmol/L", name="Sodium", status="entered-in-error"))
+    chart.ctx.config["hidden_categories"] = ["records"]
+    said = json.dumps([ops.search_tool(chart.ctx, {"kinds": ["allergy"]}), chart.ask("sodium")]) + chart.page()
+    assert "imported file" not in said
 
 
 def test_a_current_allergy_brings_no_such_sentence(chart):
@@ -170,12 +240,12 @@ def test_a_current_allergy_brings_no_such_sentence(chart):
 
 def test_a_withdrawn_result_is_mentioned_when_nothing_is_found(chart):
     chart(lab(161, "2951-2", unit="mmol/L", name="Sodium", status="entered-in-error"), lab(90, rid="o2"))
-    assert "at least one result marked as cancelled or entered in error" in chart.ask("sodium")["note"]
+    assert "a result is marked as cancelled or entered in error" in chart.ask("sodium")["note"]
     assert "161" not in json.dumps(chart.ask("sodium"))
     assert "cancelled" not in json.dumps(chart.ask("glucose"))
 
 
-# 5. Codes that only look standard
+# 6. Codes that only look standard
 
 @pytest.mark.parametrize("code", ["2024-LAB-1", "30A1C-2"])
 def test_a_local_code_that_looks_standard_is_named_in_a_specialty_brief(chart, code):

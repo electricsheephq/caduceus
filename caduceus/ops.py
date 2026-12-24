@@ -284,7 +284,7 @@ def search_tool(ctx, args: dict) -> dict:
             raise ToolError("give a query, or a ref to fetch")
         for item in found["results"]:
             item.update(_history_source(store.vault, item["kind"], item["ref"]))
-        left_out = [_need("health.fhir", "left_out")(store.vault, resource) for kind, resource in (
+        left_out = [_need("health.fhir", "left_out")(store.vault, policy, resource) for kind, resource in (
             ("allergy", "AllergyIntolerance"), ("procedure", "Procedure")) if kind in listed]
         unread = ((not listed and not found["results"] or {"allergy", "procedure"} & set(listed))
                   and _need("health.replay", "pending")(store.vault))
@@ -1277,7 +1277,7 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
                 "No results for this lab: no visible test on file has this name. op=metrics lists the names on file."
                 if vault.execute("SELECT 1 FROM observation LIMIT 1").fetchone() else
                 "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
-        withdrawn = None if on_file else _need("health.fhir", "left_out")(vault, "Observation")
+        withdrawn = None if on_file else _need("health.fhir", "left_out")(vault, policy, "Observation")
         out["note"] = " ".join(filter(None, (none, withdrawn, out.get("note"))))
     return {**out, **_withheld(withheld)}
 

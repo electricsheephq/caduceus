@@ -97,6 +97,13 @@ def _migrate_vault(conn: sqlite3.Connection) -> None:
             _reindex_observation_ranges(conn)
             conn.execute("INSERT INTO settings(key,value_json,updated_at) "
                          "VALUES ('migration:observation_search_ranges_v1','true',strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
+        if conn.execute("SELECT 1 FROM observation LIMIT 1").fetchone() and not conn.execute(
+                "SELECT 1 FROM settings WHERE key='migration:fhir_other_values_v1'").fetchone():
+            from ..health.fhir import fill_other_values
+
+            fill_other_values(conn)
+            conn.execute("INSERT INTO settings(key,value_json,updated_at) "
+                         "VALUES ('migration:fhir_other_values_v1','true',strftime('%Y-%m-%dT%H:%M:%SZ','now'))")
 
     def has_column():
         return "category" in {row[1] for row in conn.execute("PRAGMA table_info(medication_event)")}
