@@ -956,6 +956,11 @@ def trend_tool(ctx, args: dict) -> dict:
             else:
                 result["metrics"] = []
                 withheld += 1
+            from .fresh import _hours
+
+            if result["metrics"] and _hours(ctx):
+                result["notes"] = [*result.get("notes", ()), "This list shows what is stored and syncs nothing: newer data can "
+                                   "exist. Before saying how far a metric reaches, ask op=series for it, which syncs first if the last sync is too old."]
             if note:
                 result["rebuilding"] = note
             return {**result, **_withheld(withheld)}
@@ -1162,6 +1167,11 @@ _LAB_PROPERTY = re.compile(r"\[[^]]*(?:/|\b(?:presence|fraction|entitic|time|tit
 _LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|serum|plas|plasma|bld|blood)\b)")
 
 
+# How a laboratory writes a share: "%", "percent", "% of WBC", "/100 WBC".
+_LAB_SHARE = re.compile(r"%|\bper ?cent\b|/\s*100\b", re.I)
+_LAB_BLOOD = re.compile(r"\b(?:ser|serum|plas|plasma|bld|blood)\b")
+
+
 def _lab_word(word: str) -> str:
     """One word of a laboratory name as it is compared: "Platelets" and "platelet" are one."""
     low = word.casefold()
@@ -1170,8 +1180,11 @@ def _lab_word(word: str) -> str:
 
 
 def _lab_sides(name: str) -> list[set]:
-    """The words on each side of a ratio ("/", ":" or "to"): LDL/HDL is not HDL/LDL."""
-    return [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in re.split(r"/|:|\bto\b", name)]
+    """The words on each side of a ratio ("/", ":" or "to"): LDL/HDL is not HDL/LDL. "Ratio" and "urine" describe the whole,
+    wherever they stand, unless blood is named too (urine/serum) or a side would be empty."""
+    sides = [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in re.split(r"/|:|\bto\b", name)]
+    whole = {"ratio"} if _LAB_BLOOD.search(name) else {"ratio", "urine"}
+    return [side - whole for side in sides] if len(sides) > 1 and all(side - whole for side in sides) else sides
 
 
 def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
@@ -1209,7 +1222,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
         same = name == asked or (plain <= _A1C_WORDS if a1c else
                                  plain == set(words) and ("%" in bare) == ("%" in asked)
                                  and _lab_sides(bare) == _lab_sides(_LAB_SPECIMENS.sub(" ", asked))
-                                 and not (re.search(r"\bcounts?\b", asked) and (row["unit"] == "%" or "fraction" in name)))
+                                 and not (re.search(r"\bcounts?\b", asked) and (_LAB_SHARE.search(row["unit"] or "") or "fraction" in name)))
         rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})

@@ -361,6 +361,16 @@ def test_the_chart_marks_each_course_once_and_its_labels_never_overlap(chart):
         assert not any(y == row and x < at < x + 7 * len(text) for at, row, _ in labels)
 
 
+@pytest.mark.parametrize(("second", "label"), [
+    ("Metformin 500 mg/sitagliptin 50 mg", "Metformin / Sitagliptin start"), ("Metformin 500 mg/Sitagliptin phosphate 50 mg", "Metformin / Sitagliptin start"),
+    ("Metformin 850 mg/tablet", None), ("Metformin 100 mg/ml oral solution 5 ml", None), ("Metformin 850 mg/dose pack 30 tablets", None)])
+def test_a_combination_written_without_spaces_gets_its_own_mark(chart, second, label):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(150), name="Metformin 500 mg"), order("m2", ago(60), name=second))
+    found = re.findall(r">([^<>]*) start<", chart.page(raw=True).partition("<title>Weight")[2].partition("</svg>")[0])
+    assert ([f"{name} start" for name in found if "/" in name] or [None])[0] == label and "Metformin" in found
+
+
 def test_the_chart_names_both_medicines_of_a_combination_inside_its_edges(chart):
     weigh(chart, *map(ago, range(1, 230)))
     chart(order("m1", ago(50), name="Hydrochlorothiazide 12.5 mg / lisinopril 10 mg"))

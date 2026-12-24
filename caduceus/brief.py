@@ -116,12 +116,18 @@ def _current(meds) -> list[str]:
     return [drug for drug, m in last.items() if m["event"] != "stop" and not _not_current(m)]
 
 
+# The slash of "Metformin 500 mg/sitagliptin 50 mg": a name with its own strength follows, not a unit ("mg/dose", "unit/ml").
+_COMBINED = re.compile(r"(?<=[a-z%])\s*/\s*(?=(?!(?:dose|actuation|spray|puff|inhalation|hour|day|week|unit|tablet|capsule|"
+                       r"patch|vial|drop|pen|syringe|application)s?\b)[a-z][a-z-]{3,}(?: [a-z-]+)* \d)", re.I)
+
+
 def _markers(vault, meds):
     """One mark in a chart for each course of a medicine: another strength is no new start, a combination is."""
     from .ops import canonical_drug, course_starts, short_drug
 
     medicines = {}
     for event in (e for m in meds for e in (m, *m["renewed"])):
+        event = {**event, "drug": _COMBINED.sub(" / ", event["drug"])}
         name = event["drug"].casefold()
         medicines.setdefault(name if " / " in name else canonical_drug(name) or _medicine(name), []).append(event)
     label = lambda drug: " / ".join(short_drug(part) for part in drug.split(" / "))
