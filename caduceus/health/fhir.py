@@ -758,11 +758,49 @@ def _is_withdrawn(vault, resource, identity, content):
     return later < 0 or (later == 0 and _report_rank(resource) <= marker["rank"])
 
 
+def _described(document):
+    """What tells one Observation from another: codes by coding system, names, values (with its components), patient id."""
+    codes, names, values = {}, set(), set()
+    for part in (document, *_read_objects(document.get("component"))):
+        concept = _report_object(part.get("code"))
+        codings = _read_objects(concept.get("coding"))
+        names.update(_normalized_name(n) for n in (concept.get("text"), *(c.get("display") for c in codings)) if isinstance(n, str))
+        values.add(_observation_value(part)[:2])
+        for coding in codings:
+            if isinstance(coding.get("system"), str) and isinstance(coding.get("code"), str):
+                codes.setdefault(coding["system"].strip().lower(), set()).add(coding["code"].strip().upper())
+    reference = _report_object(document.get("subject")).get("reference")
+    patient = re.fullmatch(r"(?:.*/)?Patient/([^/]+)(?:/_history/.*)?", reference) if isinstance(reference, str) else None
+    return codes, names - {""}, values - {(None, None)}, patient and patient[1]
+
+
+def _is_the_withdrawn(resource, identity, row, at_that_time):
+    """Whether this withdrawal of an Observation is about this stored result, which has the same id or address.
+
+    At the same time it is, unless a bare id clearly comes from another hospital: both name codes of one coding system and
+    no code, name or value agrees, or they name two patients. A wrong value that stays is worse than one to import again.
+    At another time it is only if test and value agree, and one of the two gives just the day of the other's time, or the
+    withdrawal just an issue date."""
+    with suppress(Exception):  # what can't be read proves nothing
+        document = json.loads(row["raw_json"])
+        (codes, names, values, patient), (old_codes, old_names, old_values, old_patient) = _described(resource), _described(document)
+        shared = codes.keys() & old_codes.keys()
+        same_test = bool(names & old_names) or any(codes[system] & old_codes[system] for system in shared)
+        if not ("://" in identity or identity.startswith("urn:")):
+            if patient and old_patient and patient != old_patient or shared and not same_test and not values & old_values:
+                return False
+        if not at_that_time and same_test and values & old_values:
+            effective = resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
+            day, moment = sorted((effective or "", row["at"]), key=len)
+            return not effective or bool(re.fullmatch(r"\d{4}-\d\d-\d\d", day)) and moment.startswith(day)
+    return at_that_time
+
+
 def _retract(vault, resource, kind, counts, full_url=None):
     """A resource re-sent as entered-in-error, cancelled or refuted withdraws what an earlier import stored for it.
 
-    It is matched by identity (fullUrl, else id), then by its time and any of its codes when it gives them.
-    Uncoded Conditions also match by normalized name. A stored value that another resource still asserts is
+    It is matched by identity (fullUrl, else id), then an Observation by _is_the_withdrawn, a Condition by its time and any
+    of its codes when it gives them. Uncoded Conditions also match by normalized name. A stored value that another resource still asserts is
     kept, without the withdrawn identity."""
     identity = _identity(resource, full_url)
     if identity is None:
@@ -796,7 +834,8 @@ def _retract(vault, resource, kind, counts, full_url=None):
         "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (identity,)).fetchall()
     removed, matched = 0, []
     for row in rows:
-        if when is not None and not (kind == "Condition" and row["at"] is None) and _instant(row["at"]) != when:
+        at_that_time = when is None or kind == "Condition" and row["at"] is None or _instant(row["at"]) == when
+        if not (_is_the_withdrawn(resource, identity, row, at_that_time) if kind == "Observation" else at_that_time):
             continue
         if codes and row["code"] is not None and str(row["code"]).strip().upper() not in codes:
             continue

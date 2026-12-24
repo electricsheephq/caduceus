@@ -2,7 +2,7 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.14.0 — 2026-12-28
 
 **A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
 nothing in the answer said so. Found with invented people: 35 of 1,500.
@@ -12,10 +12,19 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
   sent again with one new number is shown with both.
 - **The import says so:** "Observation: skipped 1 resource(s) (withdrawn by the hospital in another file)".
 - **It also works in the other order,** when a result marked as entered in error arrives before the older file and names the
-  test, the time and the value. Words such as "Entered in error" in place of the number count as no value.
+  test, the time and the value. Words without a digit in place of the number, such as "Entered in error", count as no value.
 - **What is remembered** is a hash, dates and a status number: no name, no value.
 
+**A withdrawal removes its own result and no other hospital's.** Two hospitals can use the same short number for two results.
+Until now, withdrawing one hospital's glucose also deleted the other's potassium of the same time.
+
+- **Another test or another patient stays,** if codes, names and values, or the patients, show that the result is another
+  hospital's. In doubt it goes, as before.
+- **A time written differently is recognised:** a withdrawal that gives only the day, or only an issue date, finds its result
+  if test and value agree. Before, the withdrawn result stayed.
+
 **Known limits**
+- If an older withdrawal is imported after a newer version of the same result, the newer version goes until the next export.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
