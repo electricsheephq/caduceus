@@ -212,25 +212,26 @@ def fill_other_values(vault):
     All such results of one code and time shared one row. Where several resources state it, or the one whose record was
     kept has been withdrawn, whose value it is isn't known: that row stays without one until a file sends it again."""
     for row in vault.execute("SELECT * FROM observation WHERE source='fhir' AND value_num IS NULL AND value_text IS NULL").fetchall():
-        document = json.loads(row["raw_json"] or "{}")
-        part, ids = _stored_part(document), _resource_ids(document)
-        num, text = _other_value(part)
-        if (num, text) == (None, None) or ids - {_identity(document, _report_object(document.get("_caduceus")).get("full_url"))} or (
-                not ids and _identity(document)):
+        try:
+            document = json.loads(row["raw_json"] or "{}")
+            part, ids = _stored_part(document), _resource_ids(document)
+            own = _identity(document, _report_object(document.get("_caduceus")).get("full_url"))
+            num, text = _other_value(part)
+            if (num, text) == (None, None) or ids != ({own} if own else set()):
+                continue
+            key = _observation_key(row["code_system"], row["code"], row["effective_at"], num, text, row["unit"],
+                                   part is not document, row["name"])
+            vault.execute("UPDATE OR IGNORE observation SET value_num=?,value_text=?,dedupe_key=? WHERE id=?",
+                          (num, text, key, row["id"]))
+        except Exception:  # one unreadable record stays as it is; it must never keep the vault from opening
             continue
-        key = _observation_key(row["code_system"], row["code"], row["effective_at"], num, text, row["unit"],
-                               part is not document, row["name"])
-        vault.execute("UPDATE OR IGNORE observation SET value_num=?,value_text=?,dedupe_key=? WHERE id=?", (num, text, key, row["id"]))
 
 
-def _leave_shared_row(vault, key, identity, resolver):
-    """A resource sends its value again: it no longer states the row without one that it shared with others until 0.13.0."""
-    row = vault.execute("SELECT id,raw_json FROM observation WHERE dedupe_key=? AND value_num IS NULL AND value_text IS NULL",
-                        (key,)).fetchone()
-    if row is not None and identity in _resource_ids(json.loads(row["raw_json"])):
-        _withdraw_row(vault, "observation", row, identity)
-        if resolver is not None:
-            resolver.refresh("Observation", row["id"])
+def _shared_row(vault, key, identity):
+    """The row without a value that this resource shared with others until 0.13.0, or None."""
+    row = vault.execute("SELECT id,raw_json,source_id FROM observation WHERE dedupe_key=? AND value_num IS NULL "
+                        "AND value_text IS NULL", (key,)).fetchone()
+    return row if row is not None and identity in _resource_ids(json.loads(row["raw_json"])) else None
 
 
 # Spellings of one unit that differ only in upper and lower case. Not here, because the case can change the size: M and m
@@ -520,8 +521,6 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
         # Until 0.13.0 a value that is no quantity was not part of the key.
         old_key = _observation_key(system, code, when, None, None, unit, component is not None, name) if (
             (num, text) != (None, None) and (num, text) == _other_value(part)) else None
-        if old_key and identity:
-            _leave_shared_row(vault, old_key, identity, resolver)
         legacy_key = _key(["Observation", system, code, when, [num, text], unit, None]) if (
             system is None and code is None) else None
         identities = {identity} if identity else set()
@@ -538,6 +537,18 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
             if not corrected and any(_stale(json.loads(row["raw_json"]), identity, key, legacy_key, old_key) for row in previous):
                 counts["observation_ignored_after_correction"] = counts.get("observation_ignored_after_correction", 0)+1
                 continue
+            if old_key and (shared := _shared_row(vault, old_key, identity)):
+                document = json.loads(shared["raw_json"])
+                meta = _report_object(document.get("_caduceus"))
+                if _identity(document, meta.get("full_url")) == identity and _order(resource, document) < 0:
+                    counts["observation_ignored_older_version"] = counts.get("observation_ignored_older_version", 0)+1
+                    continue
+                # Now its own value is known, so it leaves the row. Reports of the earlier file still find it.
+                source_ids.update(report_source_ids(meta, shared["source_id"]))
+                _withdraw_row(vault, "observation", shared, identity)
+                if resolver is not None:
+                    resolver.refresh("Observation", shared["id"])
+                previous = [row for row in previous if row["id"] != shared["id"]]
             if corrected:
                 for row in previous:
                     document = json.loads(row["raw_json"])

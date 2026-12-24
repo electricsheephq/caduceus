@@ -164,6 +164,36 @@ def test_a_withdrawal_after_the_upgrade_takes_the_old_value_along(chart):
     assert scores(chart) == [None]
 
 
+@pytest.mark.parametrize(("stored", "older"), [("corrected", "final"), ("final", "preliminary")])
+def test_an_older_export_does_not_bring_back_a_replaced_value_in_an_old_vault(chart, stored, older):
+    chart(pain(8, "a", status=stored))
+    age("b")
+    chart(pain(5, "a", status=older))
+    assert scores(chart) == [None]  # not 5
+    chart(pain(8, "a", status=stored), lab(90))
+    assert 5 not in scores(chart) and 8 in scores(chart)
+
+
+def test_a_result_that_leaves_its_shared_row_is_still_found_by_the_earlier_report(chart):
+    report = {"resourceType": "DiagnosticReport", "id": "r1", "status": "final", "effectiveDateTime": "2025-01-02",
+              "code": {"text": "Pain chart"}, "result": [{"reference": "Observation/a"}]}
+    chart(pain(3, "a"), report)
+    age("b")
+    chart(pain(3, "a"), lab(90))
+    ref = next(r["ref"] for r in ops.search_tool(chart.ctx, {"kinds": ["report"]})["results"])
+    assert 3 in [r["value_num"] for r in ops.search_tool(chart.ctx, {"ref": ref})["results"]]  # beside the row it left
+
+
+@pytest.mark.parametrize("raw", ["{", "[]", "null", "7", '"x"', '{"_caduceus": 3, "valueInteger": 3}', '{"valueDateTime": "2025\\ud800"}'])
+def test_one_unreadable_record_never_keeps_the_vault_closed(chart, raw):
+    chart(pain(3, "a"), lab(90))
+    with open_vault() as vault, write_txn(vault):
+        vault.execute("UPDATE observation SET value_num=NULL,raw_json=? WHERE code='72514-3'", (raw,))
+        vault.execute("DELETE FROM settings WHERE key='migration:fhir_other_values_v1'")
+    for _ in range(2):
+        assert [v for v, _, _ in shown(chart.ask("glucose"))] == [90]
+
+
 # 4. One unit, two spellings
 
 def test_one_unit_in_two_spellings_is_one_series(chart):
