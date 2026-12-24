@@ -22,6 +22,8 @@ model answer 300 questions about invented people, and by the larger test with in
 **Known limits**
 - Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
   so it stays without a value until you import a newer export. After a correction one of them can stay missing.
+- If a hospital changed such a result without marking it as changed, the first value shows until you import a newer export.
+  Then both show, as with other results.
 - A period, a series of samples, or a coded result without words is still on file without a value.
 - The sentence about left-out entries needs an import with 0.11.0 or later.
 
