@@ -245,6 +245,9 @@ def _history_section(vault, policy, kind, heading, noun, columns, order, extra=l
         notes.append(f"{hidden} {'entry here is' if hidden == 1 else 'entries here are'} hidden by your privacy settings.")
     elif not shown:
         notes.append(f"No {noun} are recorded in Caduceus. That doesn't mean there are none.")
+    from .health import fhir
+
+    notes += filter(None, [fhir.left_out(vault, {"allergy": "AllergyIntolerance", "procedure": "Procedure"}[kind])])
     entries = sorted((e for e in shown if not e["details"].get("none_known")), key=order)
     return (f"<h2>{heading}</h2>" + "".join(f"<p class='note'>{note}</p>" for note in notes)
             + _none_known(e for e in shown if e["details"].get("none_known"))
@@ -387,7 +390,7 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
 
 
 def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
-    from .ops import _lab_matches, lab_series
+    from .ops import _LOINC, _lab_matches, lab_series
 
     fhir = _module("health.fhir")
     if fhir is None:
@@ -398,9 +401,9 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     blocks, withheld, uncoded = [], 0, {}
     labs = LABS
     if lab_codes:  # a hospital's own code, or none, can't be matched to a specialty: such tests are named, not left out unsaid
-        for row in vault.execute(
-                "SELECT * FROM observation WHERE (code IS NULL OR code NOT GLOB "
-                "'[0-9]*-[0-9]') AND (value_num IS NOT NULL OR value_text IS NOT NULL) ORDER BY name COLLATE NOCASE,id"):
+        for row in vault.execute("SELECT * FROM observation ORDER BY name COLLATE NOCASE,id"):
+            if _LOINC.match(row["code"] or "") or fhir.stored_value(row, json.loads(row["raw_json"] or "{}")) == (None, None):
+                continue
             name = " ".join((row["name"] or "").split())
             if name and name.casefold() not in uncoded and fhir.observation_visible(policy, row):
                 kinds = {*fhir.observation_categories(json.loads(row["raw_json"] or "{}"))}
@@ -411,7 +414,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         # series helpers retain code-system boundaries, conversions, privacy and recorded ranges.
         selected = {}
         for row in vault.execute(
-                "SELECT code_system,code,name,value_text,raw_json,category,interpretation,unit FROM observation "
+                "SELECT code_system,code,name,value_num,value_text,raw_json,category,interpretation,unit FROM observation "
                 f"WHERE code IN ({','.join('?' * len(lab_codes))}) ORDER BY effective_at,id", lab_codes):
             query = fhir.observation_query(row["code_system"], row["code"], row["name"])
             selected.setdefault(query, row["code"])

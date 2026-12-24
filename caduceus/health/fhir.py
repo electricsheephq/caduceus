@@ -179,6 +179,48 @@ def _observation_value(part):
     return num, text, quantity.get("unit") or quantity.get("code")
 
 
+def _other_value(part):
+    """(number, text) of a value sent as a whole number, a titer, a range, yes or no, or a date, in the record's own form.
+
+    The import has no column for these, so they are read from the stored record whenever a result is shown."""
+    def amount(value):
+        quantity = _read_quantity(value)
+        return " ".join(str(x) for x in (quantity.get("value"), quantity.get("unit") or quantity.get("code")) if x is not None)
+
+    whole, ratio, bounds = part.get("valueInteger"), _report_object(part.get("valueRatio")), _read_bounds(part.get("valueRange"))
+    if isinstance(whole, int) and not isinstance(whole, bool):
+        return _number(whole), None
+    top, bottom = amount(ratio.get("numerator")), amount(ratio.get("denominator"))
+    if top and bottom:  # never divided: a titer of 1:80 is not 0.0125
+        return None, f"{top}:{bottom}" if (top + bottom).replace(".", "").isdigit() else f"{top} / {bottom}"
+    if bounds:
+        low, high = (amount(bounds.get(key)) for key in ("low", "high"))
+        return None, f"{low} to {high}" if low and high else f"at least {low}" if low else f"at most {high}"
+    if isinstance(part.get("valueBoolean"), bool):
+        return None, "yes" if part["valueBoolean"] else "no"
+    return None, next((part[key] for key in ("valueDateTime", "valueTime") if isinstance(part.get(key), str) and part[key]), None)
+
+
+def stored_value(row, document):
+    """(number, text) of a stored result, also when the import kept its value only in the record."""
+    if row["value_num"] is not None or row["value_text"] is not None:
+        return row["value_num"], row["value_text"]
+    return _other_value(_stored_part(document or {}))
+
+
+# Spellings of one unit that differ only in upper and lower case. Not here, because the case can change the size: M and m
+# before U, IU or a count ("mU/L", "MU/L"), and "g/L" beside "G/L", which some laboratories write for 10^9 per litre.
+_CASELESS_UNIT = re.compile(r"(?:[pnum]?g/(?:dl|ml|ul|g|mg|kg)|[pnum]g/l|[pnum]?mol/(?:l|dl|ml|g|kg|mol)|m?eq/(?:l|dl)|i?u/(?:l|dl|ml)"
+                            r"|k/ul|fl|pg|mm/hr?)")
+
+
+def same_unit(unit):
+    """A form in which "MG/DL" and "mg/dL" are equal. Only for comparing: a result keeps the unit as it was recorded."""
+    plain = "".join(str(unit or "").split()).replace("\u00b5", "u").replace("\u03bc", "u")
+    folded = re.sub(r"^gm(?=/)", "g", re.sub(r"^mcg", "ug", plain.casefold()))
+    return folded if _CASELESS_UNIT.fullmatch(folded) else plain
+
+
 def _raw(resource, precision, **metadata):
     return json.dumps({**resource, "_caduceus": {"date_precision": precision, **metadata}}, sort_keys=True, separators=(",", ":"))
 
@@ -297,7 +339,7 @@ def current_results(rows, hidden=None):
                                                       bool(UTC_TIME.fullmatch(p[0]["effective_at"] or "")), p[0]["id"])):
         if row["id"] in gone:
             continue
-        mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
+        mark = (test(row), _instant(row["effective_at"]), *stored_value(row, document), same_unit(row["unit"]))
         if "T" in str(row["effective_at"]) and mark in seen and not (hidden and hidden(*seen[mark])):
             # Two hospitals name one patient differently, but one record never belongs to two patients.
             if not _resource_ids(document) & _resource_ids(seen[mark][1]) or len(_patients(document, seen[mark][1]) - {None}) < 2:
@@ -396,6 +438,25 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
     return inserted
 
 
+_LEFT_OUT = {
+    "AllergyIntolerance": "An imported file also has at least one allergy entry marked as ruled out or entered in error. "
+                          "It is not listed; the file has the details.",
+    "Procedure": "An imported file also has at least one operation or procedure marked as not done, cancelled or entered in "
+                 "error. It is not listed; the file has the details.",
+    "Observation": "An imported file also has at least one result marked as cancelled or entered in error. It is not listed; "
+                   "the file has the details.",
+}
+
+
+def left_out(vault, kind):
+    """A sentence when an import left out withdrawn entries of this kind, so that "nothing on file" isn't all that is said.
+
+    Without a number, because two exports can hold the same entry, and without a name, because the vault holds none."""
+    return _LEFT_OUT[kind] if vault.execute(
+        "SELECT 1 FROM import_run,json_each(import_run.counts_json) AS c WHERE c.key=? AND c.value>0 "
+        "LIMIT 1", (f"skipped:{kind}:status",)).fetchone() else None
+
+
 def warning_messages(counts):
     reasons = {"date": "missing or invalid date", "status": "excluded resource status",
                "name": "missing medication display name", "unnamed": "no readable name", "unreadable": "could not be read",
@@ -432,6 +493,13 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
         category = _category([resource.get("code") or {}, concept, part.get("valueCodeableConcept") or {}],
                              Category.RECORDS)
         key = _observation_key(system, code, when, num, text, unit, component is not None, name)
+        if num is None and text is None and (other := _other_value(part)) != (None, None):
+            # Such a value was never part of the key. A second one at the same time gets its own row, so neither is lost.
+            own_key = _observation_key(system, code, when, *other, unit, component is not None, name)
+            taken = vault.execute("SELECT value_num,value_text,raw_json FROM observation WHERE dedupe_key=?", (key,)).fetchone()
+            if vault.execute("SELECT 1 FROM observation WHERE dedupe_key=?", (own_key,)).fetchone() or (
+                    taken is not None and stored_value(taken, json.loads(taken["raw_json"])) != other):
+                key = own_key
         legacy_key = _key(["Observation", system, code, when, [num, text], unit, None]) if (
             system is None and code is None) else None
         identities = {identity} if identity else set()
@@ -1354,7 +1422,7 @@ def _observation_texts(row, document):
     fields = [part.get(key) for key in ("code", "valueCodeableConcept", "note", "interpretation")]
     if part is not document:
         fields.append(document.get("code"))
-    texts.update(search._strings([document.get("status"), fields, _reference_ranges(document)]))
+    texts.update(search._strings([document.get("status"), fields, _reference_ranges(document), stored_value(row, document)[1]]))
     return texts
 
 
@@ -1416,7 +1484,7 @@ def clinical_series(vault, *, allow=None, policy=None):
             group["code_system"] = LOINC  # a visible explicit LOINC row labels the merged bare-code series
         group.update(name=row["name"], last=row["effective_at"])
         group["count"] += 1
-        group["numeric"] += row["value_num"] is not None
+        group["numeric"] += stored_value(row, document)[0] is not None
         if row["unit"] is not None:
             group["units"].add(row["unit"])
         group["sources"].add(row["source"])
@@ -1497,9 +1565,10 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             # Retain only what is needed to count hidden rows within the requested date window.
             points.append({"date": r["effective_at"], "category": r["category"], "_hidden": True})
             continue
+        number, words = stored_value(r, document)
         points.append({**({"observation_id": r["id"]} if include_other_units else {}),
                "date": r["effective_at"], "date_precision": _date_value(r["effective_at"])[1],
-               "code": r["code"], "value": r["value_num"], "value_text": r["value_text"], "unit": r["unit"],
+               "code": r["code"], "value": number, "value_text": words, "unit": r["unit"],
                "reference_range": {"low": r["ref_low"], "high": r["ref_high"]},
                "reference_ranges": _reference_ranges(document),
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
@@ -1530,7 +1599,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         scale, offset = None, 0
         quantity = point.pop("_quantity")
         system = point.pop("_system")
-        original_units = {quantity.get("unit"), quantity.get("code"), point["unit"]} - {None, ""}
+        original_units = {same_unit(u) for u in (quantity.get("unit"), quantity.get("code"), point["unit"]) if u}
         ranges = point.pop("_ranges")
         if len(ranges) > 1:  # the one meant for anyone, or none when each is for a sex, an age or a purpose
             ranges = [_read_bounds(x) for x in ranges if not (x.get("appliesTo") or x.get("age") or _GROUP.search(str(x.get("text"))))
@@ -1540,7 +1609,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             point["reference_range"] = {k: _number(ranges[0].get(k, {}).get("value")) if ranges else None for k in ("low", "high")}
             point.update({} if ranges else {"reference_range_by_group": True})
         first_range = _read_bounds(ranges)
-        if any(bound.get(key) and bound[key] not in original_units
+        if any(bound.get(key) and same_unit(bound[key]) not in original_units
                for bound in (first_range.get("low", {}), first_range.get("high", {})) for key in ("unit", "code")):
             point["reference_range_mismatch"] = True
             point["reference_range"] = {"low": None, "high": None}
@@ -1552,14 +1621,14 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             unit = re.sub(r"\{[^}]*\}", "", unit)
             if unit == "%" or unit.casefold() == "% of total hgb":
                 point["unit"] = "%"
-            elif unit == "mmol/mol":
+            elif same_unit(unit) == "mmol/mol":
                 point["unit"] = "mmol/mol"
             if point["unit"] != original_unit:
                 point["unit_normalized_from"] = original_unit
         if hba1c and point["unit"] == "mmol/mol":
             scale, offset, target = 1/10.929, 2.15, "%"
         elif glucose and (
-                point["unit"] == "mmol/L" or re.fullmatch(r"mmol<[^>]+>/L", point["unit"] or "")):
+                same_unit(point["unit"]) == "mmol/l" or re.fullmatch(r"mmol<[^>]+>/L", point["unit"] or "")):
             scale, target = 18.016, "mg/dL"
         if scale is not None:
             point["converted_from"], point["unit"] = point["unit"], target
@@ -1571,6 +1640,16 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                 if number is not None:
                     point["value_text"] = match[1] + f"{convert(number):g}"
             point["reference_range"] = {k: convert(v) if v is not None else None for k, v in point["reference_range"].items()}
+    spellings = {}
+    for point in points:
+        if point["unit"]:
+            spellings.setdefault(same_unit(point["unit"]), Counter())[point["unit"]] += 1
+    for point in points:  # one unit spelled two ways is one series, under the spelling used most
+        if point["unit"] and len(spelled := spellings[same_unit(point["unit"])]) > 1:
+            usual = max(spelled, key=lambda u: (spelled[u], u != u.upper(), u))
+            if usual != point["unit"]:
+                point.setdefault("unit_normalized_from", point["unit"])
+                point["unit"] = usual
     units = Counter(p["unit"] for p in points if p["value"] is not None)
     known_units = Counter({unit: n for unit, n in units.items() if unit})
     votes = known_units or units
