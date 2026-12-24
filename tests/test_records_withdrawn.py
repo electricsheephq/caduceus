@@ -199,6 +199,34 @@ def test_a_panel_sent_again_with_one_new_value_is_shown_whole(chart):
     assert stored() == [85, 120]
 
 
+def test_a_panel_with_a_protected_part_lets_only_that_part_in(chart):
+    """A report that links to the panel is hidden only while its protected part is on file."""
+    def checkup(score, weight, **more):
+        part = lambda code, name, value: {"code": {"coding": [{"system": "http://loinc.org", "code": code}], "text": name},
+                                          "valueQuantity": {"value": value, "unit": "1"}}
+        return {"resourceType": "Observation", "id": "c1", "status": "final", "effectiveDateTime": "2025-01-02",
+                "code": {"text": "Check-up"}, "component": [part("44249-1", "PHQ-9", score), part("29463-7", "Weight", weight)], **more}
+
+    stored = lambda: sorted(r[0] for r in open_vault().execute("SELECT value_num FROM observation WHERE unit='1'"))
+    chart(checkup(12, 70))
+    chart(checkup(12, 70, **GONE))
+    assert stored() == []
+    chart(checkup(12, 70), other(1))
+    assert stored() == [12]
+    chart(checkup(13, 70))
+    assert stored() == [12, 13, 70]
+
+
+def test_a_protected_result_that_is_let_in_is_not_counted_as_left_out(chart):
+    score = lab(12, "44249-1", rid="p1", unit="1", name="PHQ-9")
+    chart(score)
+    chart({**score, **GONE})
+    chart(score, other(1))
+    with open_vault() as vault:
+        counts = json.loads(vault.execute("SELECT counts_json FROM import_run ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert "skipped:Observation:withdrawn" not in counts and counts["observation"] == 2
+
+
 def test_a_preliminary_result_that_was_cancelled_can_become_final(chart):
     chart(lab(130, status="preliminary"))
     chart(lab(130, status="cancelled"))

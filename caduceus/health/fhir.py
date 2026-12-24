@@ -525,9 +525,8 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
     contents = [read(part, component) for part, component in parts]
     # A panel stays away only as a whole: with one new value the hospital sent it again. A sensitive result is let in: a
     # report that links to it is only hidden while the result is on file.
-    ordinary = [key for *_, category, key in contents if category not in SENSITIVE]
-    withdrawn = bool(identity and ordinary) and all(_is_withdrawn(vault, resource, identity, key) for key in ordinary)
-    if withdrawn:
+    withdrawn = bool(identity and contents) and all(_is_withdrawn(vault, resource, identity, key) for *_, key in contents)
+    if withdrawn and any(category not in SENSITIVE for *_, category, _ in contents):
         _skip(counts, "Observation", "withdrawn")
     inserted = 0
     for (part, component), (system, code, name, num, text, unit, category, key) in zip(parts, contents):
