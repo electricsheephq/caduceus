@@ -2,6 +2,26 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.12.1 — 2026-12-26
+
+**The daily check's steps average changes.** Until now it took today's steps so far for a full day. After two quiet days,
+the first steps of a morning could look like a low day, and a normal week could read "a bit lower than usual".
+
+- **Your number will be different.** `op=check` now averages the last three full days of steps, so it is usually higher
+  than before. Example: 11,147 and 9,023 steps on two full days and 1,528 so far today gave 7,233; now today is left out.
+- **Three quiet full days still say "low".** That didn't change.
+- **It says which days it used,** and it compares steps only when today already has some. That is a sign that yesterday
+  arrived in full.
+- **It says why something was not compared,** for example "resting_heart_rate (needs a value on each of the last 3 days,
+  today included)". Before, that could sound as if there were no data to compare with.
+
+Resting heart rate, sleep and weight are compared as before. The session plan uses the same check, so it changes too.
+
+**Known limit:** with two phone sources, if one stopped sending yesterday morning and the other sent steps today, half of
+yesterday can still count as a full day.
+
+**Upgrading:** nothing to do, and stored data doesn't change.
+
 ## 0.12.0 — 2026-12-25
 
 **Sync when I ask.** Set `refresh_after_hours`, for example to 3, and a question about recent days first syncs each
@@ -20,11 +40,6 @@ could leave out last night because nobody had synced, without a warning.
 - **Never** for DNA, labs, records or a time long past, and never on a timer of its own. The daily check you scheduled
   counts as a question.
 - **Your data goes nowhere new.** It is the same sync as `op=sync`, into the vault on your machine.
-
-**Fixed: the daily check took today's steps for a full day.** After two quiet days, the first steps of the morning could
-be reported as an unusually low average. Steps now compare the last three full days. And if something could not be
-checked, for example because today's resting heart rate isn't there yet, `op=check` says why. We found this by letting a
-real model answer questions about invented people.
 
 **Known limits**
 - The daily check still counts today's steps so far as a full day, which can give a false low-steps signal. `op=check`
