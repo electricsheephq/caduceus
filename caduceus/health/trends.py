@@ -454,7 +454,8 @@ def compare_windows(samples, metric, *, pivot, before_days=28, after_days=28) ->
 
 def _ended_there(samples, points, today) -> bool:
     """Whether one of these steps totals may be only as far as its source's last sync came: whoever counted that total has
-    no steps from a later day. A total that no stored readings add up to is taken as it is."""
+    no steps from a later day. A total without any stored readings is taken as it is; one that differs from its readings is
+    from before a sync that still runs or was cut off."""
     if not points:
         return False
     last, totals = {}, {}
@@ -468,7 +469,7 @@ def _ended_there(samples, points, today) -> bool:
             totals.setdefault(day, []).append((total, (provider, device)))
     for point in points:
         counted = [source for total, source in totals.get(point["day"], []) if abs(total - point["value"]) < 1e-6 * max(1, total)]
-        if counted and all(last[source] <= point["day"] for source in counted):
+        if point["day"] in totals and all(last[source] <= point["day"] for source in counted):
             return True
     return False
 

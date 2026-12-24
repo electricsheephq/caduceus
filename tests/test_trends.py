@@ -347,6 +347,17 @@ def test_a_second_phone_in_the_same_app_does_not_vouch_for_the_first(samples):
     assert steps["recent"] is None and signals == []
 
 
+def test_a_total_from_before_a_running_sync_is_no_full_day(samples):
+    """The phone's new readings are stored first and the totals rebuilt at the end; until then yesterday still says 300."""
+    _steps(samples, "eva01", {i: 8000 for i in range(4, 21)} | {3: 4600, 2: 4600, 1: 300})
+    _steps(samples, "oura", {0: 100})
+    with write_txn(samples):
+        samples.execute("UPDATE sample SET value=4600 WHERE provider='eva01' AND value=300")
+        samples.execute("UPDATE sample SET local_day='2024-01-31',dedupe_key='new' WHERE provider='eva01' AND local_day='2024-01-11'")
+    result = daily_check(samples, today=date(2024, 1, 31))
+    assert next(m for m in result["checked"] if m["metric"] == "steps")["recent"] is None and result["signals"] == []
+
+
 def test_a_reading_dated_far_ahead_is_no_sign_of_a_full_day(samples):
     _steps(samples, "eva01", {i: 8000 for i in range(4, 21)} | {3: 4600, 2: 4600, 1: 300, -3000: 50})
     steps, signals = _steps(samples, "oura", {1: 4600, 0: 100})
