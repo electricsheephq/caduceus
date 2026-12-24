@@ -364,7 +364,7 @@ def test_the_chart_marks_each_course_once_and_its_labels_never_overlap(chart):
 @pytest.mark.parametrize(("second", "label"), [
     ("Metformin 500 mg/sitagliptin 50 mg", "Metformin / Sitagliptin start"), ("Metformin 500 mg/Sitagliptin phosphate 50 mg", "Metformin / Sitagliptin start"),
     ("Metformin 500 mg/penicillamine 250 mg", "Metformin / Penicillamine start"),
-    ("Metformin 850 mg/tablet", None), ("Metformin 100 mg/ml oral solution 5 ml", None), ("Metformin 850 mg/dose pack 30 tablets", None)])
+    ("Metformin 850 mg/tablet", None), ("METFORMIN 250MCG/SALMETEROL 50MCG/BLSTR INHL DISK 60", "Metformin / Salmeterol start"), ("Metformin 100 mg/ml oral solution 5 ml", None), ("Metformin 850 mg/dose pack 30 tablets", None)])
 def test_a_combination_written_without_spaces_gets_its_own_mark(chart, second, label):
     weigh(chart, *map(ago, range(1, 230)))
     chart(order("m1", ago(150), name="Metformin 500 mg"), order("m2", ago(60), name=second))
@@ -383,6 +383,7 @@ def marks(chart):
     ("Metformin 500 mg / sitagliptin 50 mg", "Metformin 1000 mg/sitagliptin 50 mg", "Metformin 1,000 mg / Sitagliptin 100 mg"),
     ("Fluticasone 44 mcg/actuat inhaler 120", "Fluticasone 110 mcg/actuat inhaler 120", "Fluticasone 220 mcg/actuation"),
     ("Fluticasone 44 mcg/aerosol inhaler 120", "Fluticasone 110 mcg/aerosol inhaler 120"),
+    ("Mupirocin 20 mg/gram ointment", "Mupirocin 20 mg/gram ointment 22 g"), ("Colestipol 5 mg/scoop 500 g", "Colestipol 7 mg/scoop 500 g"),
     ("Insulin glargine 100 units/milliliter 10 ml", "Insulin glargine 300 units/milliliter 3 ml", "Insulin glargine 100 unit/ml 300 unit pen"),
     ("Testosterone 1.62 mg/pump 88 g", "Testosterone 20.25 mg/pump 75 g", "Testosterone 1 mg/gram 5 g")])
 def test_another_strength_is_no_new_start(chart, names):

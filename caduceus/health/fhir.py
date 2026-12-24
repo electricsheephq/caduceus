@@ -1756,15 +1756,17 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
-               "_specimen": _specimen(document),
+               "_specimen": _specimen(document), "_named": bool(_NOT_BLOOD.search(r["name"] or "")),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
     # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
     # All visible results decide, not only those in the dates asked for: a short range must not let a urine result in.
+    # A test whose own name says urine is never set apart, even if only some of its results repeat the specimen.
     shown = [p for p in points if not p.get("_hidden")]
     said, blood_codes = {p["_specimen"] for p in shown}, {code for codes in ALIASES.values() for code in codes}
     for p in shown:
-        p["_apart"] = p["_specimen"] == "other" and said != {"other"} and (
+        named = p.pop("_named")
+        p["_apart"] = p["_specimen"] == "other" and said != {"other"} and not named and (
             not p["code"] or p["code"] in blood_codes or "blood" in said)
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):

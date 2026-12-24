@@ -960,7 +960,8 @@ def trend_tool(ctx, args: dict) -> dict:
 
             if result["metrics"] and _hours(ctx):
                 result["notes"] = [*result.get("notes", ()), "This list shows what is stored and syncs nothing: newer data can "
-                                   "exist. Before saying how far a metric reaches, ask op=series for it, which syncs first if the last sync is too old."]
+                                   "exist. Before saying how far a metric reaches, ask op=series for it: a live source is synced "
+                                   "first if its last sync is too old."]
             if note:
                 result["rebuilding"] = note
             return {**result, **_withheld(withheld)}
@@ -1168,7 +1169,7 @@ _LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|seru
 
 
 # How a laboratory writes a share: "%", "percent", "% of WBC", "/100 WBC", but not "CFU/100 mL".
-_LAB_SHARE = re.compile(r"%|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*m?l\b)", re.I)
+_LAB_SHARE = re.compile(r"%|\bpct\b|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*m?l\b)", re.I)
 _LAB_BLOOD = re.compile(r"\b(?:ser|serum|plas|plasma|bld|blood)\b")
 
 

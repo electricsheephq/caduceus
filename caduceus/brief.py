@@ -119,7 +119,7 @@ def _current(meds) -> list[str]:
 # The slash of "Metformin 500 mg/sitagliptin 50 mg": a strength before it, and a name with its own strength after it. A unit
 # or a pack size ("44 mcg/actuat inhaler 120", "100 unit/milliliter 10 ml") is no second medicine.
 _STRENGTH = r"\d[\d.,]*\s*(?:mg|mcg|ug|g|iu|units?|meq|mmol|%)"
-_PACKED = (r"(?:(?:drop(?:per)?|pen|tube|pump|packet|sachet|bottle|blister|cartridge|syringe|lozenge|cap(?:sule|let)?|hour|gram|unit|dose|vial|week)s?\b"
+_PACKED = (r"(?:(?:drop(?:per)?|pen|tube|pump|packet|sachet|bottle|blister|cartridge|syringe|lozenge|cap(?:sule|let)?|hour|gram|unit|dose|vial|week|scoop|injection)s?\b"
            r"|actuat|spray|puff|inhal|tablet|patch|millilit|ampo?ul|auto-?inject|applicat|supposit)")
 _COMBINED = re.compile(rf"({_STRENGTH})\s*/\s*(?=(?!{_PACKED})"
                        rf"[a-z][a-z-]{{3,}}(?: [a-z-]+){{0,3}} {_STRENGTH}(?![a-z]))", re.I)

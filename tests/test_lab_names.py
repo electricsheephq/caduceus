@@ -161,7 +161,7 @@ def test_a_coded_urine_result_says_so(records, fake_ctx):
 @pytest.mark.parametrize("asked", ["neutrophil count", "neutrophil count?", "Neutrophil-count", "neutrophil counts"])
 @pytest.mark.parametrize(("share", "value", "unit"), [("Neutrophils", 60, "%"), ("Neutrophils [Number Fraction] in Blood", 0.6, "1"),
                                                     ("Neutrophils", 60, "percent"), ("Neutrophils", 60, "% of WBC"), ("Neutrophils", 60, "/100 WBC"),
-                                                    ("Neutrophils", 60, "/100{WBCs}"), ("Neutrophils", 60, "percentage"), ("Neutrophils", 60, "per 100 WBC")])
+                                                    ("Neutrophils", 60, "/100{WBCs}"), ("Neutrophils", 60, "percentage"), ("Neutrophils", 60, "per 100 WBC"), ("Neutrophils", 60, "PCT")])
 def test_a_count_is_never_answered_with_a_share(records, asked, share, value, unit):
     records((None, share, value, unit), (None, "Neutrophils (Absolute)", 4.1, "10*3/uL"))
     assert not records.ask(asked).get("points")
@@ -194,6 +194,15 @@ def test_a_short_date_range_does_not_let_a_urine_result_in(records, coded):
     assert reply["points"] == [] and reply["other_specimen"]["count"] == 1 and "in these dates" in reply["note"]
     before = records.ask("glucose", end="2026-09-15")
     assert [p["value"] for p in before["points"]] == [95] and "other_specimen" not in before
+
+
+@pytest.mark.parametrize("name", ["Protein, Urine", "Urine protein", "Glucose (stool)"])
+@pytest.mark.parametrize("window", [{}, {"start": "2026-05-01"}])
+def test_a_test_whose_name_says_urine_keeps_all_its_results(records, name, window):
+    records((None, name, 30, "mg/dL"), day="2026-01-10")
+    records((None, name, 45, "mg/dL"), day="2026-05-10", specimen="Urine")
+    reply = records.ask(name, **window)
+    assert [p["value"] for p in reply["points"]] == ([45] if window else [30, 45]) and "other_specimen" not in reply
 
 
 @pytest.mark.parametrize("asked", ["urine albumin/creatinine ratio", "albumin/creatinine ratio urine", "Albumin/creatinine urine ratio"])
