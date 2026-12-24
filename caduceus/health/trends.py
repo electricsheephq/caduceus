@@ -452,19 +452,26 @@ def compare_windows(samples, metric, *, pivot, before_days=28, after_days=28) ->
             "limits": "Descriptive association only; slopes do not establish medication effects."}
 
 
-def _ended_there(samples, points) -> bool:
-    """Whether the source of one of these steps totals has no steps from a later day, so that the total may be only as far
-    as its last sync came. A total without stored readings is taken as it is."""
+def _ended_there(samples, points, today) -> bool:
+    """Whether one of these steps totals may be only as far as its source's last sync came: whoever counted that total has
+    no steps from a later day. A total without any stored readings is taken as it is; one that differs from its readings is
+    from before a sync that still runs or was cut off."""
     if not points:
         return False
-    last, answered = {}, set()
-    named = {(p["day"], name) for p in points for name in p["sources"]}
-    for day, name, provider in samples.execute("SELECT DISTINCT local_day,source_name,provider FROM sample WHERE type=? "
-                                               "AND local_day>=?", (type_id("steps"), points[0]["day"])):
-        last[provider] = max(day, last.get(provider, day))
-        if (day, name) in named:
-            answered.add((day, provider))
-    return any(last[provider] <= day for day, provider in answered)
+    last, totals = {}, {}
+    for day, provider, device, _, total in samples.execute(
+            "SELECT local_day,provider,CASE WHEN provider IN ('conduit','eva01','phone') THEN source_id END AS device,"
+            "source_name,SUM(" + _converted("steps") + ") FROM sample WHERE type=? AND local_day BETWEEN ? AND ? "
+            "GROUP BY local_day,provider,CASE WHEN provider<>'hae' THEN source_id END,source_name",
+            (type_id("steps"), points[0]["day"], str(today + timedelta(days=1)))):  # a phone can be a day ahead
+        if total is not None:
+            last[provider, device] = max(day, last.get((provider, device), day))
+            totals.setdefault(day, []).append((total, (provider, device)))
+    for point in points:
+        counted = [source for total, source in totals.get(point["day"], []) if abs(total - point["value"]) < 1e-6 * max(1, total)]
+        if point["day"] in totals and all(last[source] <= point["day"] for source in counted):
+            return True
+    return False
 
 
 def daily_check(samples, *, thresholds=None, today=None) -> dict:
@@ -498,7 +505,7 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
             reference = mean(p["value"] for p in earlier) if len(earlier) >= 2 else None
             triggered = value is not None and reference is not None and abs(value-reference) > limits[metric]
         elif len(recent) == 3 and (metric != "steps" or any(_day(p["day"]) == now for p in points)
-                                   and not _ended_there(samples, recent)):
+                                   and not _ended_there(samples, recent, now)):
             value = mean(p["value"] for p in recent)
             reference = mean(p["value"] for p in baseline) if baseline else None
             if metric == "sleep_hours":
