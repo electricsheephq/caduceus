@@ -218,6 +218,8 @@ def _join_ids(vault, table, row):
 
 def _publish(vault, scratch, cancel):
     added = {'condition': 0, 'observation': 0, 'report': 0}
+    for row in scratch.execute("SELECT key,value_json,updated_at FROM settings WHERE key LIKE 'fhir_withdrawn:%'").fetchall():
+        vault.execute('INSERT OR IGNORE INTO settings(key,value_json,updated_at) VALUES (?,?,?)', tuple(row))
     for table, kind, where in (('condition', 'condition', ''),
                               ('observation', 'observation', ' WHERE code_system IS NULL AND code IS NULL'),
                               ('clinical_report', 'report', ''),

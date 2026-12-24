@@ -527,6 +527,9 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
         typed_ids = {f"Observation/{rid}"} if (rid := _identity(resource)) else set()
         source_ids = {source_id} - {None}
         superseded = {}  # resource -> content key of its identical copy that a correction replaced
+        if identity and _is_withdrawn(vault, resource, identity, system, code, name, when):
+            counts["observation_ignored_after_withdrawal"] = counts.get("observation_ignored_after_withdrawal", 0)+1
+            continue
         if identity:
             previous = [row for row in vault.execute(
                 "SELECT id,dedupe_key,raw_json,effective_at,name FROM observation WHERE source='fhir' AND code_system IS ? "
@@ -656,6 +659,41 @@ def _withdraw_row(vault, table, row, identity):
     return True
 
 
+def _withdrawn_key(identity, system, code, name, when):
+    """What a withdrawal covers. A URL names one record everywhere; a bare id repeats across hospitals, so there it is the
+    id with this test at this time, as for corrections. It is a hash: no id, name or value is kept."""
+    if "://" in identity or identity.startswith("urn:"):
+        return "fhir_withdrawn:" + _key([identity])
+    return "fhir_withdrawn:" + _key([identity, system, code, None if system or code else _normalized_name(name), _instant(when)])
+
+
+def _remember_withdrawal(vault, resource, identity, rows):
+    """Keep that these results were withdrawn. *rows* are the stored ones it matched.
+
+    entered-in-error is final, so it also counts when the result itself has not arrived yet. A cancelled test can still
+    be done later, so it counts only for a result that was on file."""
+    tests = [(row["code_system"], row["code"], row["name"], row["at"]) for row in rows]
+    when = _date_value(resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
+                       or resource.get("issued"))[0]
+    if resource.get("status") == "entered-in-error":
+        concepts = [part["code"] for part in (resource, *_read_objects(resource.get("component"))) if isinstance(part.get("code"), dict)]
+        tests += [(*_concept(concept, loinc=True), when) for concept in concepts if when is not None] or [(None, None, "", when)]
+    version = {"meta": {"lastUpdated": _report_object(resource.get("meta")).get("lastUpdated")}, "issued": resource.get("issued")}
+    for key in {_withdrawn_key(identity, *test) for test in tests}:
+        stored = vault.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+        if stored is None or _order(version, json.loads(stored["value_json"])) > 0:
+            vault.execute("INSERT OR REPLACE INTO settings(key,value_json,updated_at) "
+                          "VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", (key, json.dumps(version, sort_keys=True)))
+
+
+def _is_withdrawn(vault, resource, identity, system, code, name, when):
+    """Whether the hospital withdrew this result and this copy isn't dated later than the withdrawal."""
+    stored = vault.execute("SELECT value_json FROM settings WHERE key=?",
+                           (_withdrawn_key(identity, system, code, name, when),)).fetchone()
+    return stored is not None and _order({"meta": resource.get("meta"), "issued": resource.get("issued")},
+                                         json.loads(stored["value_json"])) <= 0
+
+
 def _retract(vault, resource, kind, counts, full_url=None):
     """A resource re-sent as entered-in-error, cancelled or refuted withdraws what an earlier import stored for it.
 
@@ -692,7 +730,7 @@ def _retract(vault, resource, kind, counts, full_url=None):
     rows = vault.execute(
         f"SELECT id, code_system, code, name, {column} AS at, raw_json FROM {table} WHERE source='fhir' AND EXISTS "
         "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (identity,)).fetchall()
-    removed = 0
+    removed, matched = 0, []
     for row in rows:
         if when is not None and not (kind == "Condition" and row["at"] is None) and _instant(row["at"]) != when:
             continue
@@ -702,7 +740,10 @@ def _retract(vault, resource, kind, counts, full_url=None):
         if (kind == "Condition" and row["code_system"] is None and row["code"] is None
                 and _normalized_name(row["name"]) != retracted_name):
             continue
+        matched.append(row)
         removed += _withdraw_row(vault, table, row, identity)
+    if kind == "Observation":
+        _remember_withdrawal(vault, resource, identity, matched)
     if removed:
         counts[f"{table}_retracted"] = counts.get(f"{table}_retracted", 0) + removed
 
