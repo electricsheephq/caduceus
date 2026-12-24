@@ -500,13 +500,15 @@ def daily_check(samples, *, thresholds=None, today=None) -> dict:
 
 
 def check_notes(checked, points, today) -> list[str]:
-    """For the reader of daily_check: the days in the steps average, and which metrics could not be compared and why."""
+    """For the reader of daily_check: the days in the steps average, and which recorded metrics could not be compared and why."""
     notes, reasons = [], []
     if any(row["metric"] == "steps" and row["recent"] is not None for row in checked):
         notes.append(f"The recent steps average covers the last three full days, {today - timedelta(days=3)} to "
                      f"{today - timedelta(days=1)}; today is not in it.")
     for row in checked:
         metric = row["metric"]
+        if not points[metric]:
+            continue  # never recorded, or not for a month: its coverage says so
         first = today - timedelta(days=2 + (metric == "steps"))
         earlier = sum(day is not None and day < first for day in (_day(p["day"]) for p in points[metric]))
         if metric == "weight" and None in (row["recent"], row["baseline"]):

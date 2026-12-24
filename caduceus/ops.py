@@ -975,7 +975,7 @@ def trend_tool(ctx, args: dict) -> dict:
         note = None if extended else _refresh_rollups(store, ctx)
         if op == "check":
             result = _lane(_need("health.trends", "daily_check"), store.samples)
-            today = date.today()
+            today = date.fromisoformat(result["today"])
             first = today - timedelta(days=30)
             points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
                       for row in result["checked"]}

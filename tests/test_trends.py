@@ -312,11 +312,14 @@ def test_the_daily_check_says_why_it_could_not_compare(samples):
     said = _notes(samples, today)[-1]
     assert "resting_heart_rate (needs a value on each of the last 3 days, today included)" in said
     assert "steps (needs steps on each of the last 3 full days, and first steps from today" in said
-    assert "weight (needs values on 2 of the last 3 days and on 2 of the days 7 to 9 days ago)" in said
+    assert "weight" not in said and "sleep" not in said  # never recorded: nothing to explain on every check
+    _rollup(samples, "weight", today-timedelta(days=20), 70)
+    assert "weight (needs values on 2 of the last 3 days and on 2 of the days 7 to 9 days ago)" in _notes(samples, today)[-1]
     for metric, value in (("resting_heart_rate", 60), ("steps", 10), ("sleep_hours", 7)):
         _rollup(samples, metric, today, value)
     said = _notes(samples, today)[-1]
     assert said.startswith("Not compared: sleep_hours (") and "steps" not in said and "resting" not in said
+    assert "weight (" in said
     for i in range(1, 10):
         _rollup(samples, "sleep_hours", today-timedelta(days=i), 7)
         _rollup(samples, "weight", today-timedelta(days=i), 70)

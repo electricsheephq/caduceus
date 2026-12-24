@@ -204,7 +204,7 @@ def test_today_is_named_as_unfinished(samples, fake_ctx, today):
     assert series(fake_ctx, "steps")["notes"] == said
     assert ops.trend_tool(fake_ctx, {"op": "compare", "metric": "steps", "pivot": BEFORE})["notes"] == said
     checked = ops.trend_tool(fake_ctx, {"op": "check"})["notes"]
-    assert checked[:-1] == said and checked[-1].startswith("Not compared: resting_heart_rate (needs ")
+    assert checked[:-1] == said and checked[-1].startswith("Not compared: steps (needs steps on each of the last 3 full days")
     assert "notes" not in series(fake_ctx, "steps", end=BEFORE)
 
 

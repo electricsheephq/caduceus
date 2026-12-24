@@ -9,7 +9,8 @@ the first steps of a morning could look like a low day, and a normal week could 
 
 - **Your number will be different.** `op=check` now averages the last three full days of steps, so it is usually higher
   than before. Example: 11,147 and 9,023 steps on two full days and 1,528 so far today gave 7,233; now today is left out.
-- **Three quiet full days still say "low".** That didn't change.
+- **Three quiet full days still say "low".** But a low can show a day later than before, because a day counts once it is
+  over.
 - **It says which days it used,** and it compares steps only when today already has some. That is a sign that yesterday
   arrived in full.
 - **It says why something was not compared,** for example "resting_heart_rate (needs a value on each of the last 3 days,
@@ -17,8 +18,8 @@ the first steps of a morning could look like a low day, and a normal week could 
 
 Resting heart rate, sleep and weight are compared as before. The session plan uses the same check, so it changes too.
 
-**Known limit:** with two phone sources, if one stopped sending yesterday morning and the other sent steps today, half of
-yesterday can still count as a full day.
+**Known limit:** with two sources of steps, if one stopped during one of these three days and the other sent later days,
+that part of a day can still count as a full one.
 
 **Upgrading:** nothing to do, and stored data doesn't change.
 
