@@ -16,11 +16,14 @@ nothing in the answer said so. Found with invented people: 35 of 1,500.
 
 **Known limits**
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
-- If the hospital sends exactly the same result again as valid, without a date or a correction, it stays away.
+- If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
+  the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
+  was on file.
 - The value from before a correction can still come back, if the correction was withdrawn later.
 - Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
   is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
-- If a hospital gives a record a new number in each export, a withdrawal can't be matched.
+- A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
+  zone or unit differently. If it withdraws a blood pressure without naming its two parts, only what is on file goes.
 
 ## 0.13.0 — 2026-12-27
 

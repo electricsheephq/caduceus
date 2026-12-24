@@ -711,7 +711,8 @@ def _remember_withdrawal(vault, resource, identity, rows):
         contents.discard(row["dedupe_key"])
         if _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity:
             keep_withdrawal(vault, key, versions, _report_rank(document))
-            keep_withdrawal(vault, key, _versions(document), 0)
+            if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
+                keep_withdrawal(vault, key, _versions(document), 0)
         else:  # the row kept another record's document, so this one's status isn't known
             keep_withdrawal(vault, key, versions, 2)
     if resource.get("status") == "entered-in-error":

@@ -53,6 +53,15 @@ def test_a_newer_version_is_shown_again_and_an_older_one_is_not(chart):
     assert values(chart) == [90, 91]
 
 
+@pytest.mark.parametrize("status", ["final", "corrected"])
+def test_a_withdrawal_from_an_older_file_does_not_keep_the_newer_version_away(chart, status):
+    valid = dated(lab(250, status=status), 7)
+    chart(valid)
+    chart(dated(lab(250, **GONE), 5))
+    chart(valid, lab(90, rid="o2", when="2025-03-01"))
+    assert values(chart) == [90, 250]
+
+
 def test_another_hospital_with_the_same_short_id_keeps_its_result(chart):
     chart(lab(250, rid="1"))
     chart(lab(250, rid="1", **GONE))
