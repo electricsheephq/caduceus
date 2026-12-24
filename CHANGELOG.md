@@ -5,12 +5,14 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 ## Unreleased
 
 **What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
-model answer 300 questions about invented people. Files you imported before count too: nothing has to be imported again.
+model answer 300 questions about invented people. Files you imported before count too, without a new import, except for the
+second point.
 
 - **Lab results sent as a whole number, a titer, a range, or yes and no** have their value now. Before, "1:80" was on file
   without a value, and the answer said so or left it out. A titer stays as it is written and is never turned into a number.
 - **Two different whole numbers of one day** (a pain score of 3 in the morning and 8 in the evening, both sent without a
-  time) are both kept from now on. Before, only the first was. If the second one was lost, import that file's newer export.
+  time) are both kept from now on. Before, only the first was. A second one that was lost comes back with the next export
+  you import.
 - **mg/dL and MG/DL are one unit.** The results stand in one series instead of being counted as "in another unit". Only
   spellings that can't change the size are joined: mU/L and MU/L stay apart.
 - **Ruled-out allergies and withdrawn results** leave a sentence: "An imported file also has at least one allergy entry
