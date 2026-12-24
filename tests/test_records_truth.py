@@ -388,7 +388,7 @@ def marks(chart):
 def test_another_strength_is_no_new_start(chart, names):
     weigh(chart, *map(ago, range(1, 230)))
     chart(*(order(f"m{i}", ago(day), name=name) for i, (day, name) in enumerate(zip((200, 130, 60), names))))
-    assert len(marks(chart)) == 1
+    assert marks(chart) == ["Metformin / Sitagliptin" if "sitagliptin" in names[0] else names[0].split()[0]]
 
 
 def test_a_combination_stopped_without_its_strength_and_written_again_starts_twice(chart):
