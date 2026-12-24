@@ -33,9 +33,10 @@ def test_withdrawing_glucose_leaves_another_hospitals_potassium(chart):
     assert potassium(chart) == [4.1] and values(chart) == []
 
 
-def test_withdrawing_one_patients_result_leaves_another_hospitals(chart):
+@pytest.mark.parametrize("reference", ["Patient/5", "https://one.example/Patient/5", "Patient/5/_history/2"])
+def test_withdrawing_one_patients_result_leaves_another_hospitals(chart, reference):
     chart(patient(lab(95, rid="1"), "Patient/77"))
-    chart(patient(lab(250, rid="1", **GONE), "Patient/5"))
+    chart(patient(lab(250, rid="1", **GONE), reference))
     assert values(chart) == [95]
 
 
@@ -53,6 +54,14 @@ def test_what_stays_is_not_remembered_as_withdrawn(chart, stays):
     chart(lab(250, rid="1", **GONE))
     chart(POTASSIUM if stays else lab(250, rid="1"), other(1))
     assert potassium(chart) == [4.1] and values(chart) == [81]
+
+
+# An address names one record, whatever else changed
+
+def test_a_result_with_an_address_is_withdrawn_whatever_the_test_or_patient(chart):
+    chart(patient(lab(250), "Patient/5"), base=URL)
+    chart(patient(lab(120, "GLU", name="Blood sugar", **GONE), "Patient/7"), base=URL)
+    assert values(chart) == []
 
 
 # In doubt the withdrawal counts
