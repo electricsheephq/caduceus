@@ -2,6 +2,7 @@
 import html
 import json
 import re
+import time
 import sqlite3
 import zipfile
 from datetime import date, timedelta
@@ -384,12 +385,20 @@ def marks(chart):
     ("Fluticasone 44 mcg/actuat inhaler 120", "Fluticasone 110 mcg/actuat inhaler 120", "Fluticasone 220 mcg/actuation"),
     ("Fluticasone 44 mcg/aerosol inhaler 120", "Fluticasone 110 mcg/aerosol inhaler 120"),
     ("Mupirocin 20 mg/gram ointment", "Mupirocin 20 mg/gram ointment 22 g"), ("Colestipol 5 mg/scoop 500 g", "Colestipol 7 mg/scoop 500 g"),
+    ("Albuterol 90 mcg/aerosol inhaler 8.5 g", "Albuterol 108 mcg/aerosol inhaler 8.5 g"),
     ("Insulin glargine 100 units/milliliter 10 ml", "Insulin glargine 300 units/milliliter 3 ml", "Insulin glargine 100 unit/ml 300 unit pen"),
     ("Testosterone 1.62 mg/pump 88 g", "Testosterone 20.25 mg/pump 75 g", "Testosterone 1 mg/gram 5 g")])
 def test_another_strength_is_no_new_start(chart, names):
     weigh(chart, *map(ago, range(1, 230)))
     chart(*(order(f"m{i}", ago(day), name=name) for i, (day, name) in enumerate(zip((200, 130, 60), names))))
     assert marks(chart) == ["Metformin / Sitagliptin" if "sitagliptin" in names[0] else names[0].split()[0]]
+
+
+def test_a_very_long_name_takes_no_time():
+    from caduceus.brief import _COMBINED
+    began = time.monotonic()
+    _COMBINED.sub("", "Metformin " + "5" * 50_000)
+    assert time.monotonic() - began < 2
 
 
 def test_a_combination_stopped_without_its_strength_and_written_again_starts_twice(chart):

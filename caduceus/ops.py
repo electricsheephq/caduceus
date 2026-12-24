@@ -1169,7 +1169,7 @@ _LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|seru
 
 
 # How a laboratory writes a share: "%", "percent", "% of WBC", "/100 WBC", but not "CFU/100 mL".
-_LAB_SHARE = re.compile(r"%|\bpct\b|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*m?l\b)", re.I)
+_LAB_SHARE = re.compile(r"%|\bpct\b|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*[mud]?l\b)", re.I)
 _LAB_BLOOD = re.compile(r"\b(?:ser|serum|plas|plasma|bld|blood)\b")
 
 

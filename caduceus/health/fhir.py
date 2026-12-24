@@ -1761,11 +1761,11 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
     # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
     # All visible results decide, not only those in the dates asked for: a short range must not let a urine result in.
-    # A test whose own name says urine is never set apart, even if only some of its results repeat the specimen.
+    # If the name of every one says urine, none is set apart, even if only some of them repeat the specimen.
     shown = [p for p in points if not p.get("_hidden")]
     said, blood_codes = {p["_specimen"] for p in shown}, {code for codes in ALIASES.values() for code in codes}
+    named = all([p.pop("_named") for p in shown])
     for p in shown:
-        named = p.pop("_named")
         p["_apart"] = p["_specimen"] == "other" and said != {"other"} and not named and (
             not p["code"] or p["code"] in blood_codes or "blood" in said)
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None

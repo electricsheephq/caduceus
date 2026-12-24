@@ -4,10 +4,12 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 
 ## 0.14.1 — 2026-12-29
 
-Five small faults in lab names, the overview and the brief's chart (#102). All were found with invented people.
+Six small faults in lab names, the overview and the brief's chart (#102). All were found with invented people.
 
 - **A urine result no longer slips into a short date range.** If you also have glucose from blood on file, a question about one
   month could still answer with glucose from urine, with a note. Now it says that there is no result in these dates.
+- **A test named "Protein, Urine" keeps all its results.** Before, those whose record also names the specimen were left out if
+  others don't.
 - **"Neutrophil count" is not answered with a test given as a share,** also when the laboratory writes "percent", "% of WBC"
   or "/100 WBC" instead of "%". Both tests are named to choose from.
 - **"Urine albumin/creatinine ratio" finds "Albumin/Creatinine Ratio, Urine".** Before, it was only listed.

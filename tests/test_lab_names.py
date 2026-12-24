@@ -205,6 +205,14 @@ def test_a_test_whose_name_says_urine_keeps_all_its_results(records, name, windo
     assert [p["value"] for p in reply["points"]] == ([45] if window else [30, 45]) and "other_specimen" not in reply
 
 
+@pytest.mark.parametrize("asked", ["2345-7", "glucose"])
+def test_a_urine_result_under_a_blood_code_stays_out_whatever_its_name(records, asked):
+    records(("2345-7", "Glucose", 95, "mg/dL"), specimen="Serum")
+    records(("2345-7", "Glucose, Urine", 0, "mg/dL"), day="2026-10-02", specimen="Urine")
+    reply = records.ask(asked)
+    assert [p["value"] for p in reply["points"]] == [95] and reply["other_specimen"]["count"] == 1
+
+
 @pytest.mark.parametrize("asked", ["urine albumin/creatinine ratio", "albumin/creatinine ratio urine", "Albumin/creatinine urine ratio"])
 def test_a_ratio_in_urine_is_found_whatever_the_order_of_its_words(records, asked):
     records((None, "Albumin/Creatinine Ratio, Urine", 12, "mg/g"))
@@ -224,7 +232,7 @@ def test_urine_to_serum_is_not_serum_to_urine(records, name, same, inverse):
 
 
 @pytest.mark.parametrize(("asked", "name", "value", "unit"), [
-    ("coliform count", "Coliform", 12, "CFU/100 mL"), ("nucleated RBC count", "Nucleated RBC", 1, "/100 WBC"), ("NRBC count", "NRBC", 1, "/100{WBCs}")])
+    ("coliform count", "Coliform", 12, "CFU/100 mL"), ("cell count", "Cell", 12, "/100 uL"), ("nucleated RBC count", "Nucleated RBC", 1, "/100 WBC"), ("NRBC count", "NRBC", 1, "/100{WBCs}")])
 def test_a_count_per_100_that_is_no_share_answers(records, asked, name, value, unit):
     records((None, name, value, unit))
     assert [p["value"] for p in records.ask(asked)["points"]] == [value]
