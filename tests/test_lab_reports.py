@@ -216,7 +216,7 @@ def test_every_part_of_a_hidden_text_layer_is_compared(report, wrong):
     assert report()["lines"][0]["status"] == "check"
 
 
-@pytest.mark.parametrize("text, seen", [("Protein C", "Protein S"), ("LDL", "HDL"), ("Free T3", "Free T4"), ("Albumin", "Albumen S"),
+@pytest.mark.parametrize("text, seen", [("Protein C", "Protein S"), ("LDL", "HDL"), ("ALT", "AST"), ("Free T3", "Free T4"), ("Albumin", "Albumen S"),
                                         ("T3, Free(Direct)", "T4, Free(Direct)"), ("Vitamin B6, Plasma", "Vitamin B8, Plasma"),
                                         ("CD4 Count, Abs", "CD8 Count, Abs"), ("Hepatitis A Ab, IgM", "Hepatitis B Ab, IgM"),
                                         ("Immunoglobulin A, Serum", "Immunoglobulin G, Serum"), ("Cholesterol, HDL Direct", "Cholesterol, LDL Direct"),

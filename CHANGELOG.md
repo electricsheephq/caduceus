@@ -14,8 +14,8 @@ file's path. You get a page with a picture of each line beside what was read, an
   normal range, is marked, and is saved only once you have checked or corrected it.
 - **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 520 needed no question, 200 were
   marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
-  of a picture. In 100 invented PDFs with real text, all 1,500 lines were right, and the check against the picture asked about
-  87 of them without need.
+  of a picture. In 100 invented PDFs with real text, all 1,500 lines were right. In the 48 of them with plausible values, 47 of
+  720 lines were asked about, nearly all because the Mac misread the picture of the page.
 - **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
   records already have is not saved twice. Lines that could not be read are listed.
 - **One command takes a report out again,** with its results and the kept copy.
