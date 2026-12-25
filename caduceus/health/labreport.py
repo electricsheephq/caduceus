@@ -31,27 +31,33 @@ PREFIX = fhir.REPORT_PREFIX
 _FLAGS = {"h": "High", "hh": "High", "high": "High", "↑": "High", "l": "Low", "ll": "Low", "low": "Low", "↓": "Low",
           "a": "Abnormal", "abnormal": "Abnormal", "*": "Abnormal"}
 _NUM = r"(?:\d+(?:[.,]\d+)*|\.\d+)"
-_WORD = (r"(?:non[- ]?reactive|not detected|none seen|none detected|negative|positive|detected|reactive|trace|normal|abnormal|absent|present"
+_WORD = (r"(?:(?:slightly|very|dark|pale|light|weakly|strongly|faintly|moderately)\s)?"
+         r"(?:non[- ]?reactive|not (?:detected|present|reactive|seen)|none (?:seen|detected|present)|negative|positive|detected|reactive|trace|normal|abnormal|absent|present"
          r"|small|moderate|large|few|many|rare|[1-4]\+|1:\d+|yellow|amber|straw|clear|cloudy|hazy|turbid)")
 _VALUE = re.compile(rf"(?:(?P<sign>[<>≤≥]=?)\s?|(?P<minus>-))?(?P<num>{_NUM})(?:\(?(?P<glued>HH|LL|H|L|A|\*)\)?)?(?=\s|$)|(?P<word>{_WORD})(?=\s|$)", re.I)
 _RANGE = re.compile(rf"\(?\s*(?:(?P<low>-?{_NUM})\s*(?:-|–|—|to)\s*(?P<high>-?{_NUM})|(?P<op><=?|>=?|≤|≥)\s*(?P<one>{_NUM}))\s*\)?(?=\s|$)")
 _WORD_RANGE = re.compile(rf"{_WORD}(?:/{_WORD})?(?=\s|$)", re.I)
-_UNIT = re.compile(r"(?:(?:[xX×]\s?)?10[\^*]?\d+/\S+|mL/min/1[.,]73\s?m\S{0,2}|% of total Hgb|[A-Za-zµμ]+/24\s?h(?:rs?|ours?)?|[A-Za-zµμ%‰/][^\s<>]*)"
+_UNIT = re.compile(r"(?:(?:[xX×]\s?)?10[\^*]?\d+/\S+|mL/min/1[.,]73\s?m\S{0,2}|% of total Hgb|[A-Za-zµμ]+/24\s?h(?:rs?|ours?)?|s/co ratio|\S+/\S+ creat\w*|[A-Za-zµμ%‰/][^\s<>]*)"
                    r"(?:\s\(calc\))?(?=\s|$)", re.I)
 # A word after a number is a unit only if it looks like one: "in 3 months" is a sentence.
-_KNOWN_UNIT = re.compile(r".*[/%‰].*|fl|pg|ng|[µμu]?iu|u|sec(?:onds?|s)?|s|ratio|index|inr|mm|cm|[mk]?pa|mmhg|mosm|meq|mmol|[µμu]mol|g|mg|kg|"
+_KNOWN_UNIT = re.compile(r".*/.*[A-Za-zµμ].*|.*[%‰].*|fl|pg|ng|[µμu]?iu|u|sec(?:onds?|s)?|s|ratio|index|inr|mm|cm|[mk]?pa|mmhg|mosm|meq|mmol|[µμu]mol|g|mg|kg|"
                          r"titer|s/co|au|copies|log|score|units?", re.I)
 _NO_UNIT = re.compile(rf"(?:^|/){_WORD}(?:/|$)|\bn/a\b", re.I)
 _EARLIER = re.compile(rf"{_NUM}\s+\d{{1,2}}/\d{{1,2}}/\d{{2,4}}(?=\s|$)")  # the previous result, with its day
 _LAB_CODE = re.compile(r"(?<!\S)0\d(?=\s|$)")  # "01": which laboratory did the test
 _NAME_NUMBER = re.compile(r"25(?= OH\b)|\d[\d,]*-[A-Za-z]{2,}\S*", re.I)  # numbers that belong to a test's own name
 _AFTER = {"b": r"1|2|6|12", "ca": r"125|19-9|15-3|27[.-]29", "omega": r"3|6"}
-_NOT_A_NAME = re.compile(r"see|note|comment|tnp|qns|pending|cancell?ed|n/a|less|greater|than|above|below|[^A-Za-z0-9]+", re.I)
+_NOT_A_NAME = re.compile(r"see|note|comment|tnp|qns|dnr|pending|cancell?ed|n/a|less|greater|than|above|below|not|none|unable|invalid|"
+                         r"hemoly[sz]ed|[^A-Za-z0-9]+", re.I)
+# "Collagen Type 1", "IgG Subclass 4", "CKD Stage 5": a small number behind these belongs to the name.
+_NUMBERED = re.compile(r"\b(?:type|subclass|class|stage|grade|group|day|week|trimester|(?<!rheumatoid )factor|interleukin|il|igf|hpv|hsv|cd|hour)$", re.I)
+_CELLS = re.compile(r"(?:cel\w*)?/(?:[uµμ]l|mm3|mm³|cumm)", re.I)
+_NOT_ESTABLISHED = re.compile(r"not estab(?:\.|lished)?(?=\s|$)", re.I)
 # Words of the explanations that laboratories print under a result.
 _EXPLAINS = re.compile(r"deficien|optimal|desirable|target|goal|\brisk|reference|\brange|diabet|borderline|therapeutic|interpret|should|"
-                       r"consistent|suggest|\bif\b|\bfor\b", re.I)
+                       r"consistent|suggest|(?<!egfr )\bif\b|\bfor\b|\b(?:fe)?males?\b|\badults?\b|\bchildren\b|trimester|\bstage\b|tanner", re.I)
 _NO_TEST = re.compile(r"\b(?:age|dob|born|birth|phone|tel|fax|page|patient|id|mrn|account|accession|address|street|zip|room|order|"
-                      r"collected|received|reported|printed|date|time|specimen|sample)\b", re.I)
+                      r"collected|received|reported|printed|date|(?<!thrombin )(?<!thromboplastin )(?<!bleeding )(?<!clotting )time|specimen|sample)\b", re.I)
 _DATE_LABEL = re.compile(r"\b(?:collected|collection|drawn|draw date|date of service|specimen date|sample date)\b", re.I)
 _MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
 
@@ -154,8 +160,9 @@ def _split(text):
         name = " ".join(words[:i])
         if i and (match := _VALUE.match(rest)):
             return name, match, rest[match.end():].strip(" |")
-        if not re.match(r"[A-Za-zµμα-ω(\[%#&/]", word) or _NOT_A_NAME.fullmatch(word.strip(":,.")) or (
-                word.casefold() in _FLAGS and i and _VALUE.match(" ".join(words[i + 1:]))):
+        # A flag before the value; but "A" is part of a name there: "Vitamin A", "Lipoprotein (a)".
+        flag = i and (bare := word.strip("()[]").casefold()) in _FLAGS and bare != "a" and _VALUE.match(" ".join(words[i + 1:]))
+        if flag or not re.match(r"[A-Za-zµμα-ω(\[%#&/]", word) or _NOT_A_NAME.fullmatch(word.strip(":,.")):
             return name, None, rest
     return " ".join(words), None, ""
 
@@ -182,9 +189,13 @@ def parse_line(text: str, loose=False) -> dict | None:
             found["range"], rest = part[0].strip(), rest[part.end():]
         elif found["range"] is None and match["word"] and (part := _WORD_RANGE.match(rest)):
             found["range"], rest = part[0], rest[part.end():]
+        elif found["range"] is None and (part := _NOT_ESTABLISHED.match(rest)):
+            found["range"], rest = part[0], rest[part.end():]
+        elif part := re.match(r"\(calc\)(?=\s|$)", rest):
+            rest = rest[part.end():]
         elif found["unit"] is None and (part := _UNIT.match(rest)):
             found["unit"], rest = part[0].rstrip(".,"), rest[part.end():]
-        elif found["unit"] and found["range"] and re.fullmatch(r"[A-Z][A-Z0-9]{1,2}", rest):  # the laboratory's letters
+        elif found["unit"] and found["range"] and re.fullmatch(r"(?!CH|CL|ABN|POS|NEG|TNP|QNS|DNR)[A-Z][A-Z0-9]{1,2}", rest):  # the laboratory's letters
             rest = ""
         else:
             break
@@ -217,9 +228,15 @@ def doubts(line, flags_used=True) -> list[str]:
     """What the report itself says against this reading: a lost decimal point or an "L" read as 1 rarely fits its range."""
     sign, value, sure = _value(line)
     out, bounds, flag, unit = [], limits(line.get("range")), line.get("flag"), line.get("unit") or ""
-    if _split(str(line.get("name") or ""))[0] != " ".join(str(line.get("name") or "").split()):
+    name, printed = " ".join(str(line.get("name") or "").split()), str(line.get("value") or "").strip()
+    if _split(name)[0] != name:
         out.append("something in the name is not part of a name")
-    if _EXPLAINS.search(str(line.get("name") or "")):
+    if name.endswith((",", "-", " and", " or")):
+        out.append("the name may go on in the next row")
+    if re.fullmatch(r"\d{1,2}", printed) and (_NUMBERED.search(name) or (
+            len(printed) == len(bounds) == 1 and re.search(r"(?:^|\s)[A-Za-z]$", name))):
+        out.append("this number may belong to the name")
+    if _EXPLAINS.search(name):
         out.append("this may be an explanation, not a result")
     if unit and (not _KNOWN_UNIT.fullmatch(unit) or _NO_UNIT.search(unit)):
         out.append("unknown unit")
@@ -228,13 +245,17 @@ def doubts(line, flags_used=True) -> list[str]:
     elif not line.get("range") and not unit:
         out.append("neither a unit nor a normal range")
     if value is None:
-        return out if re.fullmatch(_WORD, str(line.get("value") or "").strip(), re.I) else [*out, "the value is not a number"]
-    if unit.startswith("/") and any(re.fullmatch(r"\d{1,3}(?:\.\d{3})+", n) for n in re.findall(_NUM, f"{line['value']} {line.get('range')}")):
+        if bounds and printed.casefold() in ("small", "large"):
+            out.append("this word may belong to the name")
+        return out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"]
+    # Without a unit "1.015" is a density or a pH, but "250.000" can be a count of cells.
+    thousands = r"\d{1,3}(?:\.\d{3})+" if _CELLS.fullmatch(unit) else r"\d{2,3}(?:\.\d{3})+" if not unit else None
+    if thousands and any(re.fullmatch(thousands, n) for n in re.findall(_NUM, f"{printed} {line.get('range')}")):
         out.append("a point can mean thousands here")
     low, high = bounds.get("low"), bounds.get("high")
     if not sure:
         out.append("a comma can mean a decimal point or thousands")
-    if line.get("range") and not bounds and not _WORD_RANGE.fullmatch(line["range"]):
+    if line.get("range") and not bounds and not _WORD_RANGE.fullmatch(line["range"]) and not _NOT_ESTABLISHED.fullmatch(line["range"]):
         out.append("the normal range could not be read")
     if bounds and not sign:
         above, below = high is not None and value > high, low is not None and value < low
@@ -282,10 +303,14 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                 lines.append({**line, "page": page["page"], "top": row["top"], "bottom": row["bottom"],
                               "read": "text" if page["how"] == "text" else "mac",
                               "unlike": seen is not None and _unlike(line, row, seen)})
-                above, left = (rows_here[i - 1], row["left"]) if i else (None, 0)
-                if above and not found[i - 1][1] and abs(above["left"] - left) < 0.02 and not re.search(r"[\d:]", above["text"]) and (
-                        row["bottom"] - above["bottom"] < 1.2 * pitch):
-                    lines[-1]["above"] = above["text"]
+                for side, n, close in (("above", i - 1, 1.2), ("below", i + 1, 0.9)):  # a name can take two rows of its cell
+                    if not 0 <= n < len(found) or found[n][1]:
+                        continue
+                    text, gap = rows_here[n]["text"], abs(row["bottom"] - rows_here[n]["bottom"])
+                    more = side == "below" and re.match(r"[a-z(]", text)
+                    if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
+                            re.search(r":|\d/\d", text) or _looks_like_a_result(text)):
+                        lines[-1].setdefault("beside", []).append(f"the row {side} may belong to the name: {text}")
             elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
                 unread.append({"page": page["page"], "text": row["text"]})
         if not hits:
@@ -330,8 +355,7 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         why = doubts(line, flags_used)
         if rest := line.pop("rest", None):
             why.insert(0, f"not understood: {rest}")
-        if above := line.pop("above", None):
-            why.append(f"the row above may belong to the name: {above}")
+        why += line.pop("beside", [])
         if unlike := line.pop("unlike", None):
             why.insert(0, "the text in the PDF and its picture differ: " + unlike)
         if line.get("other"):
@@ -381,12 +405,25 @@ def _unlike(line, row, seen) -> str | None:
         return "the picture is not readable there"
     # In small print some letters look alike, and a "%" is often not seen. That is no difference; digits, signs and points are.
     unit = lambda text: re.sub(r"[^a-zµμ0-9/]", "", str(text or "").casefold().translate(str.maketrans("li|", "111")))
-    one, two = _alike(line["name"]), _alike(other["name"])  # one letter inside a long name; never "HDL" for "LDL" or "Protein C" for "S"
-    named = min(len(one), len(two)) > 6 and one[0] + one[-1] == two[0] + two[-1] and difflib.SequenceMatcher(None, one, two).ratio() > 0.85
     parts = [p for p in _differences(line, other)
              if not (p == "unit" and (unit(line["unit"]) == unit(other["unit"]) or not _KNOWN_UNIT.fullmatch(other["unit"] or "")))
-             and not (p == "name" and named)]
+             and not (p == "name" and _same_name(line["name"], other["name"]))]
     return ", ".join(parts) or None
+
+
+def _same_name(one, two) -> bool:
+    """Word by word, with one misread letter inside a long word: never "HDL" for "LDL", "T3" for "T4" or "Hepatitis A" for "B"."""
+    one, two = (re.findall(r"[^\W_]+", str(name).casefold()) for name in (one, two))
+
+    def same(a, b):
+        shape = lambda word: re.sub("r[rn1]|m", "n", _alike(word))  # "rr", "rn" and "ri" look like "n" in small print
+        if _alike(a) == _alike(b):
+            return True
+        if min(len(a), len(b)) < 6 or re.search(r"\d", a) or a[0] + a[-1] != b[0] + b[-1]:
+            return False
+        return shape(a) == shape(b) or len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
+
+    return len(one) == len(two) and all(map(same, one, two))
 
 
 def clean_row(row) -> dict:

@@ -113,6 +113,22 @@ def by_name(answer):
     ("WBC 6.1 x10E3/uL 3.4-10.8", ("WBC", "6.1", None, "x10E3/uL", "3.4-10.8")),
     ("Nitrite Negative Negative", ("Nitrite", "Negative", None, None, "Negative")),
     ("pH 7.41 7.35-7.45", ("pH", "7.41", None, None, "7.35-7.45")),
+    ("HIV Ag/Ab Not Reactive Non-Reactive", ("HIV Ag/Ab", "Not Reactive", None, None, "Non-Reactive")),
+    ("Sickle Cells Not Present Absent", ("Sickle Cells", "Not Present", None, None, "Absent")),
+    ("Appearance Slightly Cloudy Clear", ("Appearance", "Slightly Cloudy", None, None, "Clear")),
+    ("Color Dark Yellow Yellow", ("Color", "Dark Yellow", None, None, "Yellow")),
+    ("Lyme Ab Weakly Positive Negative", ("Lyme Ab", "Weakly Positive", None, None, "Negative")),
+    ("Influenza A Not Detected Not Detected", ("Influenza A", "Not Detected", None, None, "Not Detected")),
+    ("Free Kappa Light Chains 12.1 mg/L 3.3-19.4", ("Free Kappa Light Chains", "12.1", None, "mg/L", "3.3-19.4")),
+    ("Vitamin A 45.2 ug/dL 20.1-62.0", ("Vitamin A", "45.2", None, "ug/dL", "20.1-62.0")),
+    ("Immunoglobulin A 200 mg/dL 87-352", ("Immunoglobulin A", "200", None, "mg/dL", "87-352")),
+    ("Prothrombin Time 11.0 sec 9.1-12.0", ("Prothrombin Time", "11.0", None, "sec", "9.1-12.0")),
+    ("Rheumatoid Factor 9 IU/mL <14", ("Rheumatoid Factor", "9", None, "IU/mL", "<14")),
+    ("Neutrophils 55 % Not Estab.", ("Neutrophils", "55", None, "%", "Not Estab.")),
+    ("Specific Gravity 1.015 1.005-1.030", ("Specific Gravity", "1.015", None, None, "1.005-1.030")),
+    ("Hep C Ab 0.1 s/co ratio 0.0-0.9", ("Hep C Ab", "0.1", None, "s/co ratio", "0.0-0.9")),
+    ("Albumin/Creat Ratio 12 mg/g creat 0-29", ("Albumin/Creat Ratio", "12", None, "mg/g creat", "0-29")),
+    ("eGFR If NonAfricn Am 88 mL/min/1.73 >59", ("eGFR If NonAfricn Am", "88", None, "mL/min/1.73", ">59")),
     ("LDL Cholesterol 130* <100 mg/dL", ("LDL Cholesterol", "130", "Abnormal", "mg/dL", "<100")),
     ("C-Reactive Protein 12.3(H) <10.0 mg/L", ("C-Reactive Protein", "12.3", "High", "mg/L", "<10.0")),
     ("Protein, UA 2+ (A) Negative mg/dL", ("Protein, UA", "2+", "Abnormal", "mg/dL", "Negative")),
@@ -135,7 +151,10 @@ def test_a_printed_line_is_taken_apart(text, expected):
                                   "Glucose 95 70-99 mg/dL 101 2024-01-01", "Reference 70-99 mg/dL",
                                   "Glucose 95 101 mg/dL 70-99", "LDL-CHOLESTEROL SEE NOTE: <100 mg/dL (calc)", "Potassium TNP 4.4 mmol/L 3.5-5.2",
                                   "Base Excess - 2.1 mmol/L -2-2", "HIV-1 RNA less than 20 copies/mL", "Glucose HIGH 80 mg/dL 70-99",
-                                  "Glucose * 95 mg/dL 70-99", "Glucose 1.2.3x mg/dL 70-99", "Color Yellow Calcium 9.4 mg/dL 8.6-10.2"])
+                                  "Glucose * 95 mg/dL 70-99", "Glucose (H) 107 mg/dL 70-99", "Glucose [L] 60 mg/dL 70-99",
+                                  "Potassium Hemolyzed 4.4 mmol/L 3.5-5.2", "Potassium Not Performed 4.4 mmol/L 3.5-5.2", "Potassium DNR 4.4 mmol/L 3.5-5.2",
+                                  "Potassium Invalid 4.4 mmol/L 3.5-5.2", "LDL Unable to calculate 120 mg/dL <100", "Glucose 107 mg/dL 70-99 CH",
+                                  "Glucose 107 mg/dL 70-99 ABN", "RF 45 IU/mL <14 POS", "Glucose 107 mg/dL 70-99 TNP", "Glucose 1.2.3x mg/dL 70-99", "Color Yellow Calcium 9.4 mg/dL 8.6-10.2"])
 def test_what_is_no_clear_result_is_not_taken_for_one(text):
     assert labreport.parse_line(text) is None
 
@@ -144,7 +163,14 @@ def test_what_is_no_clear_result_is_not_taken_for_one(text):
     ("Deficiency <20 ng/mL", "explanation"), ("Optimal: > or = 30 ng/mL", "explanation"), ("Reference range: <100 mg/dL", "explanation"),
     ("Therapeutic target <70 mg/dL", "explanation"), ("High risk >3.0 mg/L", "explanation"), ("Prediabetes 5.7 % 5.7-6.4", "explanation"),
     ("HDL-C <100 mg/dL", "may be the normal range"), ("Platelets 250.000 /uL 150.000-400.000", "point can mean thousands"),
-    ("Leukocytes 6.500 /uL 4.000-10.000", "point can mean thousands"), ("Glucose 95 N/A 70-99", "unknown unit"), ("You should repeat this in 3 months", "unknown unit"),
+    ("Leukocytes 6.500 /uL 4.000-10.000", "point can mean thousands"), ("Glucose 95 N/A 70-99", "unknown unit"),
+    ("Platelets 250.000 cells/uL 150.000-400.000", "point can mean thousands"), ("Platelets 250.000 cel/mm3 150.000-400.000", "point can mean thousands"),
+    ("Leukocytes 6.500 4.000-10.000", "point can mean thousands"), ("Potassium 3.2 mmol/ L 3.5-5.1", "unknown unit"),
+    ("ESR 25 mm/1 h 0-20", "unknown unit"), ("Collagen Type 1 <150 pg/mL", "belong to the name"), ("IgG Subclass 4 <86 mg/dL", "belong to the name"),
+    ("Interleukin 6 <2.0 pg/mL", "belong to the name"), ("Vitamin D 3 <4 ng/mL", "belong to the name"), ("CKD Stage 5 <15 mL/min/1.73", "explanation"),
+    ("Class 0 <0.10 kU/L", "belong to the name"), ("Tanner Stage 2 1.0-5.0 ng/dL", "explanation"), ("Trimester 1 0.1-4.0 mIU/L", "explanation"),
+    ("Day 3 <10 mIU/mL", "belong to the name"), ("Males >50 <4.0 ng/mL", "explanation"), ("LDL SMALL <90 nmol/L", "word may belong"),
+    ("Testosterone, 4.5 ng/dL 2.0-9.0", "next row"), ("You should repeat this in 3 months", "unknown unit"),
     ("Platelets 250,000 /uL 150,000-400,000", "comma"), ("Glucose 1321 mg/dL 70-99", "far outside"),
     ("Glucose 85 H mg/dL 70-99", "marked high"), ("Glucose 60 mg/dL 70-99", "not marked")])
 def test_a_doubtful_line_says_why(text, reason):
@@ -190,7 +216,11 @@ def test_every_part_of_a_hidden_text_layer_is_compared(report, wrong):
     assert report()["lines"][0]["status"] == "check"
 
 
-@pytest.mark.parametrize("text, seen", [("Protein C", "Protein S"), ("LDL", "HDL"), ("Free T3", "Free T4"), ("Albumin", "Albumen S")])
+@pytest.mark.parametrize("text, seen", [("Protein C", "Protein S"), ("LDL", "HDL"), ("Free T3", "Free T4"), ("Albumin", "Albumen S"),
+                                        ("T3, Free(Direct)", "T4, Free(Direct)"), ("Vitamin B6, Plasma", "Vitamin B8, Plasma"),
+                                        ("CD4 Count, Abs", "CD8 Count, Abs"), ("Hepatitis A Ab, IgM", "Hepatitis B Ab, IgM"),
+                                        ("Immunoglobulin A, Serum", "Immunoglobulin G, Serum"), ("Cholesterol, HDL Direct", "Cholesterol, LDL Direct"),
+                                        ("Creatine", "Creatinine")])
 def test_one_letter_can_be_another_test(report, text, seen):
     rest = ("80", "mg/dL", "70 - 99")
     report.read["pages"] = [page([(text, *rest), *TABLE], seen=[(seen, *rest), *TABLE])]
@@ -213,6 +243,14 @@ def test_results_that_were_not_understood_are_counted_also_at_the_edges(report):
 def test_a_wrapped_name_is_asked(report):
     report.read["pages"] = [page([TABLE[0], ("eGFR If Non-African", "", "", ""), ("American", "88", "mL/min/1.73", ">59")])]
     assert "eGFR If Non-African" in by_name(report())["American"]["why"][0]
+
+
+@pytest.mark.parametrize("rows, name, other", [
+    ([("VITAMIN D,25-OH,", "", "", ""), ("TOTAL,IA", "33", "ng/mL", "30-100")], "TOTAL,IA", "VITAMIN D,25-OH,"),
+    ([("Testosterone", "4.5", "ng/dL", "2.0-9.0"), ("(Free)", "", "", "")], "Testosterone", "(Free)")])
+def test_the_other_half_of_a_name_can_hold_a_digit_or_stand_below(report, rows, name, other):
+    report.read["pages"] = [page([TABLE[0], *rows, *TABLE[2:]])]
+    assert any(other in why for why in by_name(report())[name]["why"])
 
 
 def test_a_flag_in_words_is_kept_and_an_unknown_one_refused(report):
