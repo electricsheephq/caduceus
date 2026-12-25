@@ -722,7 +722,7 @@ def _remember_withdrawal(vault, resource, identity, rows):
     for row in rows:
         contents.discard(row["dedupe_key"])
         with suppress(Exception):  # here too; the writing follows below, because a database error must get through
-            key, document = _withdrawn_key(identity, row["dedupe_key"]), json.loads(row["raw_json"])
+            document, keep = json.loads(row["raw_json"]), []
             test, whole = (row["code_system"], row["code"] or _normalized_name(row["name"])), None
             if document.get("component"):  # a part of a panel
                 system, code, name = _concept(document.get("code") or {}, loinc=True)
@@ -733,18 +733,25 @@ def _remember_withdrawal(vault, resource, identity, rows):
             own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
             # A part that the withdrawal of its panel doesn't mention has no value there.
             values = tests.get(test, set() if whole else set().union(*tests.values()))
-            value = _observation_value(_stored_part(document))[:2]
+            part = _stored_part(document)
+            value, keys = _observation_value(part)[:2], [row["dedupe_key"]]
+            if own and (row["value_num"], row["value_text"]) == (None, None) != value:
+                # A row that several records shared before 0.13.0 has no value, but an older file will ask with one. What
+                # the other records said isn't known.
+                keys.append(_observation_key(row["code_system"], row["code"], row["effective_at"], *value, row["unit"],
+                                             part is not document, row["name"]))
             if value[0] is not None:
                 values = {(num, text) for num, text in values if num is not None or re.search(r"\d", str(text))}
             if values and value not in values:
                 if own and _later(versions, _versions(document)) > 0:
-                    marks.append((key, _versions(document), _report_rank(document)))
+                    keep.append((_versions(document), _report_rank(document)))
             elif own:
-                marks.append((key, versions, _report_rank(document)))
+                keep.append((versions, _report_rank(document)))
                 if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
-                    marks.append((key, _versions(document), 0))
+                    keep.append((_versions(document), 0))
             else:  # the row kept another record's document, so this one's status isn't known
-                marks.append((key, versions, 2))
+                keep.append((versions, 2))
+            marks += [(_withdrawn_key(identity, content), *mark) for content in keys for mark in keep]
     if resource.get("status") == "entered-in-error":
         marks += [(_withdrawn_key(identity, content), versions, 2) for content in contents]
     for mark in marks:
@@ -839,7 +846,7 @@ def _retract(vault, resource, kind, counts, full_url=None):
         except (AttributeError, TypeError, IndexError):
             pass
     rows = vault.execute(
-        f"SELECT id, code_system, code, name, {column} AS at, dedupe_key, raw_json FROM {table} WHERE source='fhir' AND EXISTS "
+        f"SELECT *, {column} AS at FROM {table} WHERE source='fhir' AND EXISTS "
         "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (identity,)).fetchall()
     removed, matched = 0, []
     for row in rows:

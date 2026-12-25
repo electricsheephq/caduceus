@@ -4,7 +4,8 @@ import json
 import pytest
 
 from caduceus import ops
-from caduceus.core.db import open_vault
+from caduceus.core.db import open_vault, write_txn
+from caduceus.health.fhir import _key
 from tests.test_records_truth import chart, lab  # noqa: F401  (chart is a fixture)
 
 GONE = {"status": "entered-in-error"}
@@ -25,6 +26,29 @@ def test_an_older_file_does_not_bring_a_withdrawn_result_back(chart, base):
     chart(lab(250, **GONE), base=base)
     chart(lab(250), lab(90, rid="o2", when="2025-03-01"), base=base)
     assert values(chart) == [90]
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_withdrawn_titer_does_not_come_back_from_a_row_that_two_records_shared(chart, named):
+    """Until 0.13.0 such a row had no value, so the withdrawal that names none has to take it from the record."""
+    def titer(rid, **extra):
+        result = {**lab(1, "5048-4", name="ANA titer", rid=rid, when="2025-01-02", **extra),
+                  "valueRatio": {"numerator": {"value": 1}, "denominator": {"value": 640}}}
+        del result["valueQuantity"]
+        if extra and not named:
+            del result["valueRatio"]
+        return result
+    chart(titer("a"))
+    with open_vault() as vault, write_txn(vault):
+        [row] = vault.execute("SELECT * FROM observation").fetchall()
+        document = json.loads(row["raw_json"])
+        document["_caduceus"]["resource_ids"] = ["a", "b"]
+        key = _key(["Observation", row["code_system"], row["code"], row["effective_at"], [None, None], row["unit"], None])
+        vault.execute("UPDATE observation SET value_text=NULL,dedupe_key=?,raw_json=? WHERE id=?", (key, json.dumps(document), row["id"]))
+    chart(titer("a", **GONE), titer("b", **GONE))
+    chart(titer("a"), lab(90))
+    with open_vault() as vault:
+        assert [r[0] for r in vault.execute("SELECT value_text FROM observation WHERE code='5048-4'")] == []
 
 
 def test_the_withdrawal_can_arrive_before_the_older_file(chart):
