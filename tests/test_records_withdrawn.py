@@ -46,9 +46,12 @@ def test_a_withdrawn_titer_does_not_come_back_from_a_row_that_two_records_shared
         key = _key(["Observation", row["code_system"], row["code"], row["effective_at"], [None, None], row["unit"], None])
         vault.execute("UPDATE observation SET value_text=NULL,dedupe_key=?,raw_json=? WHERE id=?", (key, json.dumps(document), row["id"]))
     chart(titer("a", **GONE), titer("b", **GONE))
-    chart(titer("a"), lab(90))
-    with open_vault() as vault:
-        assert [r[0] for r in vault.execute("SELECT value_text FROM observation WHERE code='5048-4'")] == []
+    blank = titer("a")
+    del blank["valueRatio"]
+    for older in (titer("a"), blank):  # an older copy without its value doesn't come back as an empty entry either
+        chart(older, lab(90))
+        with open_vault() as vault:
+            assert vault.execute("SELECT value_text FROM observation WHERE code='5048-4'").fetchall() == []
 
 
 def test_the_withdrawal_can_arrive_before_the_older_file(chart):
