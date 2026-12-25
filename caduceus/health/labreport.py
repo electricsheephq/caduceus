@@ -1,0 +1,704 @@
+"""Laboratory reports from a PDF or a photo (#19). Nothing is saved until the user has agreed.
+
+Two readers: this Mac (``mac_read.js``: PDFKit and Vision, no network), and, if the setting allows it, the agent, which passes
+what it saw as ``rows``. A line counts as read when the PDF holds its text, or when both readers of a picture agree. Every other
+line is marked, and is saved only if the user has checked it. Confirmed lines become FHIR Observations and take the usual import."""
+from __future__ import annotations
+
+import difflib
+import html
+import json
+import os
+import re
+import shutil
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+from datetime import date
+from pathlib import Path
+
+from ..core import sources
+from ..core.contracts import SourceKind
+from ..core.db import write_txn
+from ..core.paths import reports_dir
+from ..core.policy import Category, text_visible
+from . import fhir
+
+OSASCRIPT, MAX_PAGES, MAX_BYTES, MAX_LINES = Path("/usr/bin/osascript"), 40, 60 << 20, 400
+PREFIX = fhir.REPORT_PREFIX
+_FLAGS = {"h": "High", "hh": "High", "high": "High", "↑": "High", "l": "Low", "ll": "Low", "low": "Low", "↓": "Low",
+          "a": "Abnormal", "abnormal": "Abnormal", "*": "Abnormal"}
+_NUM = r"(?:\d+(?:[.,]\d+)*|\.\d+)"
+_WORD = (r"(?:(?:slightly|very|dark|pale|light|weakly|strongly|faintly|moderately)\s)?"
+         r"(?:non[- ]?(?:reactive|detected)|not (?:detected|present|reactive|seen)|none (?:seen|detected|present)|negative|positive|detected|reactive|trace|normal|abnormal|absent|present"
+         r"|small|moderate|large|few|many|rare|[1-4]\+|1:\d+|yellow|amber|straw|clear|cloudy|hazy|turbid)")
+_VALUE = re.compile(rf"(?:(?P<sign>[<>≤≥]=?)\s?|(?P<minus>-))?(?P<num>{_NUM})(?:\(?(?P<glued>HH|LL|H|L|A|\*)\)?)?(?=\s|$)|(?P<word>{_WORD})(?=\s|$)", re.I)
+_RANGE = re.compile(rf"\(?\s*(?:(?P<low>-?{_NUM})\s*(?:-|–|—|to)\s*(?P<high>-?{_NUM})|(?P<op><=?|>=?|≤|≥)\s*(?P<one>{_NUM}))\s*\)?(?=\s|$)")
+_WORD_RANGE = re.compile(rf"{_WORD}(?:/{_WORD})?(?=\s|$)", re.I)
+_UNIT = re.compile(r"(?:(?:[xX×]\s?)?10[\^*]?\d+/\S+|mL/min/1[.,]73\s?m\S{0,2}|% of total Hgb|[A-Za-zµμ]+/24\s?h(?:rs?|ours?)?|s/co ratio|\S+/\S+ creat\w*|[A-Za-zµμ%‰/][^\s<>]*)"
+                   r"(?:\s\(calc\))?(?=\s|$)", re.I)
+# A word after a number is a unit only if it looks like one: "in 3 months" is a sentence.
+_KNOWN_UNIT = re.compile(r".*/.*[A-Za-zµμ].*|.*[%‰].*|fl|pg|ng|[µμu]?iu|u|sec(?:onds?|s)?|s|ratio|index|inr|mm|cm|[mk]?pa|mmhg|mosm|meq|mmol|[µμu]mol|g|mg|kg|"
+                         r"titer|s/co|au|copies|log|score|units?", re.I)
+_NO_UNIT = re.compile(rf"(?:^|/){_WORD}(?:/|$)|\bn/a\b", re.I)
+_EARLIER = re.compile(rf"{_NUM}\s+\d{{1,2}}/\d{{1,2}}/\d{{2,4}}(?=\s|$)")  # the previous result, with its day
+_LAB_CODE = re.compile(r"(?<!\S)0\d(?=\s|$)")  # "01": which laboratory did the test
+_NAME_NUMBER = re.compile(r"25(?= OH\b)|\d[\d,]*-[A-Za-z]{2,}\S*", re.I)  # numbers that belong to a test's own name
+_AFTER = {"b": r"1|2|6|12", "ca": r"125|19-9|15-3|27[.-]29", "omega": r"3|6"}
+_NOT_A_NAME = re.compile(r"see|note|comment|tnp|qns|dnr|pending|cancell?ed|n/a|less|greater|than|above|below|not|none|unable|invalid|"
+                         r"clotted|insufficient|rejected|lipa?emic|previous|prior|presumptive|sl|"
+                         r"hemoly[sz]ed|[^A-Za-z0-9]+", re.I)
+# "Collagen Type 1", "IgG Subclass 4", "CKD Stage 5": a small number behind these belongs to the name.
+_NUMBERED = re.compile(r"\b(?:(?:sub|sero)?type|(?:sub)?class|stage|grade|group|day|week|trimester|(?<!rheumatoid )factor|interleukin|il|igf|hpv|hsv|htlv|cd|hour)$", re.I)
+_CELLS = re.compile(r"(?:c[eé]l\w*)?/(?:[uµμ]l|mm3|mm³|cumm)", re.I)
+_NOT_ESTABLISHED = re.compile(r"not estab(?:\.|lished)?(?=\s|$)", re.I)
+# Words of the explanations that laboratories print under a result.
+_EXPLAINS = re.compile(r"deficien|optimal|desirable|target|goal|\brisk|reference|\brange|diabet|borderline|therapeutic|interpret|should|"
+                       r"consistent|suggest|(?<!egfr )\bif\b|\bfor\b|\b(?:fe)?males?\b|\badults?\b|\bchildren\b|trimester|\bstage\b|tanner", re.I)
+_NO_TEST = re.compile(r"\b(?:age|dob|born|birth|phone|tel|fax|page|patient|id|mrn|account|accession|address|street|zip|room|order|"
+                      r"collected|received|reported|printed|date|(?<!thrombin )(?<!thromboplastin )(?<!bleeding )(?<!clotting )time|specimen|sample)\b", re.I)
+_DATE_LABEL = re.compile(r"\b(?:collected|collection|drawn|draw date|date of service|specimen date|sample date)\b", re.I)
+_MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+
+
+class ReportError(ValueError):
+    """Something the user can act on."""
+
+
+# ---------------------------------------------------------------- reading
+
+def _suffix(path: Path) -> str:
+    with path.open("rb") as stream:
+        head = stream.read(16)
+    for magic, suffix in ((b"%PDF", ".pdf"), (b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"II*\0", ".tif"), (b"MM\0*", ".tif")):
+        if head.startswith(magic):
+            return suffix
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis"):
+        return ".heic"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    raise ReportError("not a PDF or a picture (PNG, JPEG, HEIC, TIFF or WebP)")
+
+
+BESIDE = " may belong to the name: "
+
+
+def mac_available() -> bool:
+    return sys.platform == "darwin" and OSASCRIPT.is_file()
+
+
+def read_on_mac(path: Path, out: Path) -> dict:
+    """Read *path* on this machine. The child gets no secrets in its environment and opens no connection."""
+    command = [str(OSASCRIPT), "-l", "JavaScript", str(Path(__file__).with_name("mac_read.js")), str(path), str(out), str(MAX_PAGES)]
+    env = {key: os.environ[key] for key in ("HOME", "TMPDIR", "USER", "LANG") if key in os.environ} | {"PATH": "/usr/bin:/bin"}
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=300, env=env, stdin=subprocess.DEVNULL, check=False)
+        found = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        found = None
+    if not isinstance(found, dict):
+        raise ReportError("this Mac could not read the file")
+    if found.get("locked"):
+        raise ReportError("the PDF is locked with a password. Save a copy without a password; never send the password in the chat")
+    return found
+
+
+def visual_rows(page: dict) -> list[dict]:
+    """Put pieces of text that stand beside each other into one row, also in a photo that is a little tilted."""
+    pieces = [(str(t), float(x), float(y), float(h), s) for t, x, y, h, s in page["lines"] if str(t).strip()]
+    if not pieces:
+        return []
+    height = statistics.median(p[3] for p in pieces) or 0.01
+    slope = 0.0
+    if page["how"] == "picture":
+        told = [p[4] for p in pieces if p[4]]
+        middle = statistics.median(told) if told else 0.0
+
+        def spread(s):  # how far apart the rows' members lie, and how many rows it takes
+            rows = _cluster([(y - s * x, 0) for _, x, y, _, _ in pieces], height)
+            return len(rows), sum(max(v) - min(v) for v in ([y for y, _ in r] for r in rows))
+
+        slope = min((middle + step / 1000 for step in range(-45, 46, 3)), key=lambda s: (*spread(s), abs(s - middle)))
+    rows = _cluster([(y - slope * x, (x, t, y)) for t, x, y, _, _ in pieces], height)
+    out = []
+    for row in rows:
+        cells = sorted(cell for _, cell in row)
+        out.append({"text": " ".join(" ".join(t for _, t, _ in cells).split()), "cells": [t for _, t, _ in cells], "left": cells[0][0],
+                    "top": max(0.0, min(y for *_, y in cells) - height), "bottom": min(1.0, max(y for *_, y in cells) + height)})
+    return out
+
+
+def _cluster(items, height):
+    rows = []
+    for item in sorted(items, key=lambda i: i[0]):
+        if rows and item[0] - statistics.fmean(y for y, _ in rows[-1]) <= height * 0.55:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    return rows
+
+
+# ---------------------------------------------------------------- one line
+
+def number(text):
+    """(number, sure): a comma can be a decimal sign or a thousands sign, so it is never taken as sure."""
+    if not text:
+        return None, True
+    if "," not in text:
+        return (fhir._number(float(text)), True) if text.count(".") <= 1 else (None, False)
+    if "." in text or re.fullmatch(r"-?\d{1,3}(?:,\d{3})+", text):
+        return (fhir._number(float(text.replace(",", ""))), False) if text.count(".") <= 1 else (None, False)
+    return (fhir._number(float(text.replace(",", "."))), False) if text.count(",") == 1 else (None, False)
+
+
+def _split(text):
+    """(name, value match, rest). The first thing in a row that is no part of a name has to be the value. If it is not a clean
+    one ("SEE NOTE", "1.2.3"), there is none: what stands behind it is an earlier result or the normal range."""
+    words = text.split()
+    for i, word in enumerate(words):
+        rest, before = " ".join(words[i:]), words[i - 1].casefold().strip("-") if i else ""
+        if _NAME_NUMBER.match(rest) or (before in _AFTER and re.fullmatch(_AFTER[before], word)):
+            continue
+        name = " ".join(words[:i])
+        if i and (match := _VALUE.match(rest)):
+            return name, match, rest[match.end():].strip(" |")
+        # A flag before the value; but "A" is part of a name there: "Vitamin A", "Lipoprotein (a)".
+        bare = word.strip("()[]").casefold()
+        flag = i and bare in _FLAGS and (bare != "a" or word != "A" and not before.endswith(("lipoprotein", "lp", "influenza"))) and _VALUE.match(" ".join(words[i + 1:]))
+        if flag or not re.match(r"[A-Za-zµμα-ω(\[%#&/]", word) or _NOT_A_NAME.fullmatch(word.strip(":,.")):
+            return name, None, rest
+    return " ".join(words), None, ""
+
+
+def parse_line(text: str, loose=False) -> dict | None:
+    """Name, value, flag, unit and range of one row; None if any part of it can't be placed.
+
+    *loose*: if name and value are clear, what can't be placed is kept as ``rest``, and the line has to be checked."""
+    text = re.sub(r"([<>])\s*or\s*=\s*", r"\1=", " ".join(_LAB_CODE.sub(" ", str(text)).split()), flags=re.I)
+    name, match, rest = _split(text)
+    name = name.strip(" :.|")
+    if not match or len(name) < 2 or not re.search(r"[A-Za-z]{2}|^p[Hh]$", name) or _NO_TEST.search(name) or (
+            _RANGE.match(match.string) and not match["sign"]):  # the range of a line whose value was not seen
+        return None
+    found = {"name": name, "value": (match["sign"] or match["minus"] or "") + match["num"] if match["num"] else match["word"],
+             "flag": _FLAGS.get((match["glued"] or "").casefold()), "unit": None, "range": None}
+    while rest:
+        word = rest.split(" ", 1)[0]
+        if found["flag"] is None and word.strip("()[]").casefold() in _FLAGS:
+            found["flag"], rest = _FLAGS[word.strip("()[]").casefold()], rest[len(word):]
+        elif part := _EARLIER.match(rest):
+            rest = rest[part.end():]
+        elif found["range"] is None and (part := _RANGE.match(rest)):
+            found["range"], rest = part[0].strip(), rest[part.end():]
+        elif found["range"] is None and match["word"] and (part := _WORD_RANGE.match(rest)):
+            found["range"], rest = part[0], rest[part.end():]
+        elif found["range"] is None and (part := _NOT_ESTABLISHED.match(rest)):
+            found["range"], rest = part[0], rest[part.end():]
+        elif part := re.match(r"\(calc\)(?=\s|$)", rest):
+            rest = rest[part.end():]
+        elif found["unit"] is None and (part := _UNIT.match(rest)):
+            found["unit"], rest = part[0].rstrip(".,"), rest[part.end():]
+        elif found["unit"] and found["range"] and re.fullmatch(r"(?!CH|CL|ABN|POS|NEG|TNP|QNS|DNR)[A-Z][A-Z0-9]{1,2}", rest):  # the laboratory's letters
+            rest = ""
+        else:
+            break
+        rest = rest.strip(" |")
+    if not rest and (found["unit"] or found["range"]):
+        return found
+    return {**found, "rest": rest} if loose else None
+
+
+def limits(text) -> dict:
+    part = _RANGE.fullmatch(str(text or "").strip())
+    if not part:
+        return {}
+    if part["low"]:
+        low, high = number(part["low"])[0], number(part["high"])[0]
+        return {"low": low, "high": high} if low is not None and high is not None and low <= high else {}
+    one = number(part["one"])[0]
+    return {} if one is None else {"high" if part["op"] in ("<", "<=", "≤") else "low": one}
+
+
+def _value(line) -> tuple:
+    """(sign, number, sure) of a printed value; number is None for words."""
+    match = re.fullmatch(rf"([<>≤≥]=?)?\s?(-?{_NUM})", str(line.get("value") or "").strip())
+    if not match:
+        return None, None, True
+    return ({"≤": "<=", "≥": ">="}.get(match[1], match[1]), *number(match[2]))
+
+
+def doubts(line, flags_used=True) -> list[str]:
+    """What the report itself says against this reading: a lost decimal point or an "L" read as 1 rarely fits its range."""
+    sign, value, sure = _value(line)
+    out, bounds, flag, unit = [], limits(line.get("range")), line.get("flag"), line.get("unit") or ""
+    name, printed = " ".join(str(line.get("name") or "").split()), str(line.get("value") or "").strip()
+    if _split(name)[0] != name:
+        out.append("something in the name is not part of a name")
+    if name.endswith((",", "-", " and", " or")):
+        out.append("the name may go on in the next row")
+    if re.fullmatch(r"\d{1,2}", printed) and (_NUMBERED.search(name) or (
+            len(printed) == len(bounds) == 1 and re.search(r"(?:^|\s)[A-Za-z]$", name))):
+        out.append("this number may belong to the name")
+    if _EXPLAINS.search(name):
+        out.append("this may be an explanation, not a result")
+    if unit and (not _KNOWN_UNIT.fullmatch(unit) or _NO_UNIT.search(unit)):
+        out.append("unknown unit")
+    if not line.get("range") and (sign or value is None):
+        out.append("this may be the normal range, not the result")
+    elif not line.get("range") and not unit:
+        out.append("neither a unit nor a normal range")
+    if value is None:
+        if bounds and printed.casefold() in ("small", "large"):
+            out.append("this word may belong to the name")
+        return out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"]
+    # Without a unit "1.015" is a density or a pH, but "250.000" can be a count of cells.
+    thousands = r"\d{1,3}(?:\.\d{3})+" if _CELLS.fullmatch(unit) else r"\d{2,3}(?:\.\d{3})+" if not unit else None
+    grouped = lambda text, form: any(re.fullmatch(form, n) for n in re.findall(_NUM, str(text or "")))
+    if thousands and grouped(f"{printed} {line.get('range')}", thousands) or (  # "CK 1.250 U/L <190", but not "TSH 1.230 0.450-4.500"
+            unit and grouped(printed, r"[1-9]\d{0,2}(?:\.\d{3})+") and not grouped(line.get("range"), r"\d+\.\d{3}")):
+        out.append("a point can mean thousands here")
+    low, high = bounds.get("low"), bounds.get("high")
+    if not sure:
+        out.append("a comma can mean a decimal point or thousands")
+    if line.get("range") and not bounds and not _WORD_RANGE.fullmatch(line["range"]) and not _NOT_ESTABLISHED.fullmatch(line["range"]):
+        out.append("the normal range could not be read")
+    if bounds and not sign:
+        above, below = high is not None and value > high, low is not None and value < low
+        if flag == "High" and not above or flag == "Low" and not below:
+            out.append(f"marked {flag.lower()}, but the value does not fit that")
+        elif flags_used and flag is None and (above or below):
+            out.append("outside the printed range, but not marked")
+        if (high or 0) > 0 and value > high * 5 or (low or 0) > 0 and value < low / 5:
+            out.append("far outside the printed range")
+    if not unit:
+        out.append("no unit")
+    return out
+
+
+# The doubts that a corrected name, unit or flag can settle while the value stays as it was read.
+_SETTLED = ("the name may go on in the next row", "unknown unit", "outside the printed range, but not marked", "no unit")
+
+
+def correct(line, new, flags_used) -> None:
+    """Put the user's corrections into a line. What another reader or a neighbouring row said against it stays until the user has
+    compared the line. So does every doubt about the value, unless the value itself was corrected: "yes, that is the normal
+    range" must not turn that range into a result."""
+    settled = doubts(line) if _value(new)[:2] != _value(line)[:2] else _SETTLED
+    stays = [why for why in line["why"] if why not in settled and why != "corrected by the user"
+             and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"]))]
+    line.update({k: new[k] for k in ("name", "value", "unit", "range", "flag")})
+    left = list(dict.fromkeys(stays + doubts(line, flags_used)))
+    doubtful = any(why != "no unit" for why in left)  # then an earlier yes to this line doesn't cover it any more
+    line.update(why=[*left, "corrected by the user"], status="check" if doubtful else "ok", recheck=doubtful)
+
+
+def _alike(name) -> str:
+    """One spelling for a name that a reader may have seen as "Alc" instead of "A1c"."""
+    return re.sub(r"[^a-z0-9%]", "", str(name or "").casefold()).translate(str.maketrans("lio", "110"))
+
+
+def _differences(one, two) -> list[str]:
+    """In what the agent's row *two* differs. In a picture both must have seen the same unit and range too."""
+    plain = lambda text: re.sub(r"\s", "", str(text or "")).casefold()
+    span = lambda line: limits(line.get("range")) or plain(line.get("range"))
+    same = {"name": _alike(one["name"]) == _alike(two["name"]), "value": plain(one.get("value")) == plain(two.get("value")),
+            "unit": fhir.same_unit(one.get("unit") or "") == fhir.same_unit(two.get("unit") or ""),
+            "range": span(one) == span(two), "flag": one.get("flag") == two.get("flag")}
+    return [part for part, equal in same.items() if not equal]
+
+
+def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
+    """All lines of the report, each with ``status`` ok or check and the reasons, and the rows that could not be placed."""
+    lines, unread, places = [], [], []
+    for page in pages:
+        rows_here = visual_rows(page)
+        if page["how"] == "picture":
+            rows_here = [{**row, "text": _tidy(row["text"])} for row in rows_here]
+        places += [(page["page"], row) for row in rows_here]
+        seen = visual_rows({"how": "picture", "lines": page["seen"]}) if "seen" in page else None
+        found = [(row, _line_of(row, page["how"])) for row in rows_here]
+        hits = [i for i, (_, line) in enumerate(found) if line]
+        gaps = [b["bottom"] - a["bottom"] for a, b in zip(rows_here, rows_here[1:])]
+        pitch = statistics.median(gaps) if gaps else 0
+        for i, (row, line) in enumerate(found):
+            if line:
+                lines.append({**line, "page": page["page"], "top": row["top"], "bottom": row["bottom"],
+                              "read": "text" if page["how"] == "text" else "mac",
+                              "unlike": seen is not None and _unlike(line, row, seen)})
+                for side, n, close in (("above", i - 1, 1.2), ("below", i + 1, 0.9)):  # a name can take two rows of its cell
+                    if not 0 <= n < len(found) or found[n][1]:
+                        continue
+                    text, gap = rows_here[n]["text"], abs(row["bottom"] - rows_here[n]["bottom"])
+                    more = side == "below" and re.match(r"[a-z(]", text)
+                    if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
+                            re.search(r":|\d/\d", text) or _looks_like_a_result(text)):
+                        lines[-1].setdefault("beside", []).append(f"the row {side}{BESIDE}{text}")
+            elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
+                unread.append({"page": page["page"], "text": row["text"]})
+        if not hits:
+            unread.append({"page": page["page"], "text": "(no result found on this page)"})
+    left = [clean_row(row) for row in rows or []]
+    for line in lines:
+        other = next((r for r in left if _alike(r["name"]) == _alike(line["name"]) and r.get("page") in (None, line["page"])), None)
+        if other is not None:
+            left.remove(other)
+            parts = ("value", "unit", "range", "flag")
+            if line["read"] == "text":  # the PDF's own letters stay
+                if _differences(line, other):
+                    line["other"] = {k: other[k] for k in parts}
+                continue
+            line["mac_name"], line["name"] = line["name"], other["name"]
+            if not _differences(line, other) and not line.get("rest"):
+                line["read"] = "both"
+                line.update({k: other[k] for k in parts})  # its spelling of the unit: "mg/dL", not "mg/dl"
+            else:  # of two readers of one picture the agent misread less, so its reading is the one proposed
+                line["other"] = {k: line[k] for k in parts}
+                line.update({k: other[k] for k in parts})
+                line.pop("rest", None)
+    taken = {(line["page"], line["top"]) for line in lines if line["read"] != "mac" or line.get("other")}
+    for row in left:  # the Mac did not see this name; the row that comes closest belongs beside it on the check page
+        near = [(_likeness(place, row), n, place) for n, place in places if row.get("page") in (None, n) and (n, place["top"]) not in taken]
+        _, page, place = max(near, key=lambda c: c[0], default=(0, 1, None))
+        if not place or _likeness(place, row) < 0.8:
+            lines.append({**row, "page": row.get("page") or 1, "read": "agent"})
+            continue
+        taken.add((page, place["top"]))
+        mine = next((x for x in lines if (x["page"], x.get("top")) == (page, place["top"])), None)
+        spot = {"page": page, "top": place["top"], "bottom": place["bottom"]}
+        if mine is None:
+            lines.append({**row, **spot, "read": "agent", "mac_name": place["text"]})  # its words count for hiding
+        else:  # the Mac saw this row, but misread its name
+            mine.update({**row, **spot, "read": "agent", "other": {k: mine[k] for k in ("name", "value", "unit", "range", "flag")}})
+            mine.pop("rest", None)
+    lines.sort(key=lambda x: (x["page"], x.get("top", 2)))
+    flags_used = any(line.get("flag") for line in lines)
+    names = [_alike(line["name"]) for line in lines]
+    for n, line in enumerate(lines, 1):
+        why = doubts(line, flags_used)
+        if rest := line.pop("rest", None):
+            why.insert(0, f"not understood: {rest}")
+        why += line.pop("beside", [])
+        if unlike := line.pop("unlike", None):
+            why.insert(0, "the text in the PDF and its picture differ: " + unlike)
+        if line.get("other"):
+            why.insert(0, "the two readers differ: " + (", ".join(_differences(line, {"name": line["name"], **line["other"]})) or "rest of the line"))
+        elif line["read"] in ("mac", "agent"):
+            why.insert(0, "read by one reader only")
+        if names.count(_alike(line["name"])) > 1:
+            why.append("this name is on the report more than once")
+        line.update(line=n, why=why, status="check" if [w for w in why if w != "no unit"] else "ok")
+    return lines, unread
+
+
+def _tidy(text) -> str:
+    """What this Mac often makes of a unit or an edge in a blurred photo. Digits and decimal points are never touched."""
+    text = re.sub(r"[^\x20-\x7eµμ×°²³‰≤≥–—↑↓]", "", text)
+    text = re.sub(r"\b10\s?[°~/*]\s?(\d+)\s?/\s?(\S)", r"10^\1/\2", text)
+    text = re.sub(r"\b(m?mo)\s?[1iI|]\s?/\s?[L1]\.?(?=\s|$)", r"\1l/L", text)
+    text = re.sub(r"\b([mnpu]?g)\s?/\s?d\s?[Ll1It]\.?(?=\s|$)", r"\1/dL", text)
+    return re.sub(r"(?<=\s)[U0]/[L1]\.?(?=\s)", "U/L", text)
+
+
+def _likeness(place, row) -> float:
+    """How close the words before the first number of a row come to a name."""
+    return difflib.SequenceMatcher(None, _alike(_split(place["text"])[0]), _alike(row["name"])).ratio()
+
+
+def _line_of(row, how):
+    """A picture's columns show which part is the value; in a PDF's text a range or a known unit has to."""
+    line = parse_line(row["text"], loose=True)
+    if not line or "rest" not in line or (how == "picture" and len(row["cells"]) > 2):
+        return line
+    return line if how == "text" and (line["range"] or _KNOWN_UNIT.fullmatch(line["unit"] or "")) else None
+
+
+def _looks_like_a_result(text) -> bool:
+    words = text.split()
+    return not _DATE_LABEL.search(text) and any(_RANGE.match(" ".join(words[i:])) or re.search(r"[A-Za-z%]/[A-Za-z]|%$", word) and
+                                                _KNOWN_UNIT.fullmatch(word) or re.fullmatch(_WORD, word, re.I) for i, word in enumerate(words) if i)
+
+
+def _unlike(line, row, seen) -> str | None:
+    """In what the picture of the page differs from the PDF's own text at the same height."""
+    middle = (row["top"] + row["bottom"]) / 2
+    near = min(seen, key=lambda r: abs((r["top"] + r["bottom"]) / 2 - middle), default=None)
+    other = near and row["top"] < (near["top"] + near["bottom"]) / 2 < row["bottom"] and parse_line(_tidy(near["text"]), loose=True)
+    if not other:
+        return "the picture is not readable there"
+    # In small print some letters look alike, and a "%" is often not seen. That is no difference; digits, signs and points are.
+    unit = lambda text: re.sub(r"[^a-zµμ0-9/]", "", str(text or "").casefold().translate(str.maketrans("li|", "111")))
+    parts = [p for p in _differences(line, other)
+             if not (p == "unit" and (unit(line["unit"]) == unit(other["unit"]) or not _KNOWN_UNIT.fullmatch(other["unit"] or "")))
+             and not (p == "name" and _same_name(line["name"], other["name"]))]
+    return ", ".join(parts) or None
+
+
+def _same_name(one, two) -> bool:
+    """Word by word, with one misread letter inside a long word: never "HDL" for "LDL", "T3" for "T4" or "Hepatitis A" for "B"."""
+    one, two = (re.findall(r"[^\W_]+", str(name).casefold()) for name in (one, two))
+
+    def same(a, b):
+        shape = lambda word: re.sub("r[rn1]|m", "n", _alike(word))  # "rr", "rn" and "ri" look like "n" in small print
+        if _alike(a) == _alike(b):
+            return True
+        if min(len(a), len(b)) < 6 or re.search(r"\d", a) or a[0] + a[-1] != b[0] + b[-1]:
+            return False
+        return shape(a) == shape(b) or len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
+
+    return len(one) == len(two) and all(map(same, one, two))
+
+
+def clean_row(row) -> dict:
+    if not isinstance(row, dict) or not str(row.get("name") or "").strip() or row.get("value") in (None, ""):
+        raise ReportError("each row needs a name and a value, as printed")
+    text = lambda key: " ".join(str(row[key]).split())[:200] if row.get(key) not in (None, "") else None
+    flag = text("flag")
+    if flag and flag.casefold() not in _FLAGS:
+        flag = next((k for k in ("high", "low") if re.search(rf"\b{k}\b", flag, re.I)), None) or (
+            "abnormal" if re.search(r"crit|panic|alert|abn", flag, re.I) else flag)
+        if flag not in _FLAGS:
+            raise ReportError("flag must be high, low or abnormal, or left out")
+    return {"name": text("name"), "value": text("value"), "unit": text("unit"), "range": text("range"),
+            "flag": _FLAGS.get(flag.casefold()) if flag else None, "page": row["page"] if type(row.get("page")) is int else None}
+
+
+def report_date(pages) -> str | None:
+    """The day the sample was taken, if the report names exactly one and it can't be read in two ways."""
+    days = set()
+    for page in pages:
+        for row in visual_rows(page):
+            for label in _DATE_LABEL.finditer(row["text"]):
+                own = re.split(r"(?<![A-Za-z])(?!(?:" + "|".join(_MONTHS) + r")|date|time|on\b)[A-Za-z]{3,}", row["text"][label.end():], maxsplit=1, flags=re.I)[0]
+                days.add(_day(own))  # up to the next label: "Received" has its own day
+    return days.pop() if len(days) == 1 else None
+
+
+def _day(text) -> str | None:
+    month = r"([A-Za-z]{3})[a-z]*\.?"
+    m = min((m for p in (r"\b(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})\b", rf"\b(?P<d>\d{{1,2}})\.? ?(?P<name>{month}),? (?P<y>\d{{4}})\b",
+                         rf"\b(?P<name>{month}) (?P<d>\d{{1,2}}),? (?P<y>\d{{4}})\b", r"\b(?P<a>\d{1,2})[/.](?P<b>\d{1,2})[/.](?P<y>\d{4})\b")
+             if (m := re.search(p, text))), key=lambda m: m.start(), default=None)
+    if m is None:
+        return None
+    part = m.groupdict()
+    if "a" in part:
+        a, b = int(part["a"]), int(part["b"])
+        if a <= 12 and b <= 12 and a != b:
+            return None  # 03/04/2025 is March or April
+        part["m"], part["d"] = (b, a) if a > 12 else (a, b)
+    elif "name" in part:
+        part["m"] = _MONTHS.get(part["name"][:3].casefold())
+    try:
+        day = date(int(part["y"]), int(part["m"]), int(part["d"]))
+    except (TypeError, ValueError):
+        return None
+    return day.isoformat() if day <= date.today() else None
+
+
+# ---------------------------------------------------------------- draft, page, saving, undo
+
+def folder(ref) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{16}", str(ref or "")):
+        raise ReportError("no report with that ref")
+    return reports_dir() / f"lab-report-{ref}"
+
+
+def has_draft(ref) -> bool:
+    return (folder(ref) / "draft.json").is_file()
+
+
+def load(ref) -> dict:
+    try:
+        return json.loads((folder(ref) / "draft.json").read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ReportError("no report with that ref") from exc
+
+
+def store(draft) -> None:
+    place = folder(draft["ref"])
+    for name, text in (("draft.json", json.dumps(draft, ensure_ascii=False)), ("check.html", page_html(draft, place))):
+        part = place / (name + ".part")
+        part.write_text(text, encoding="utf-8")
+        os.replace(part, place / name)
+
+
+def ref_of(path: Path) -> str:
+    if path.stat().st_size > MAX_BYTES:
+        raise ReportError("the file is larger than 60 MB")
+    _suffix(path)
+    return sources.sha256_file(path)[:16]
+
+
+def read(path: Path, rows=None) -> dict:
+    """Read a report into a new draft."""
+    suffix, digest = _suffix(path), sources.sha256_file(path)
+    if not mac_available() and not rows:
+        if suffix == ".pdf":  # the agent's own PDF tools can send it to an online service
+            raise ReportError("a PDF can only be read on a Mac. Don't open it yourself: ask the user for a photo or screenshot of the page")
+        raise ReportError("this computer is not a Mac, so only your model can read this picture. Look at it yourself (vision_analyze reads "
+                          "the path), copy every result exactly as printed, then call again with the same path and rows. If you can't see it, tell the user; a JPEG or PNG may help")
+    place = folder(digest[:16])
+    work = Path(tempfile.mkdtemp(prefix="lab-report-", dir=reports_dir()))
+    try:
+        original = work / ((sources._SAFE_NAME.sub("_", path.stem).strip("._")[:80] or "report") + suffix)
+        shutil.copyfile(path, original)
+        found = read_on_mac(original, work) if mac_available() else {"pages": [], "total": None}
+        lines, unread = merge(found["pages"], rows)
+        draft = {"ref": digest[:16], "sha256": digest, "file": path.name, "original": original.name,
+                 "pages": [[p["page"], p["how"]] for p in found["pages"]],
+                 "pages_left_out": max(0, (found.get("total") or 0) - len(found["pages"])), "date": report_date(found["pages"]),
+                 "lines": lines[:MAX_LINES], "lines_left_out": max(0, len(lines) - MAX_LINES), "unread": unread, "saved": []}
+        (work / "draft.json").write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
+        old = work.with_name(work.name + "-old")
+        if place.exists():
+            os.replace(place, old)
+        os.replace(work, place)
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return draft
+
+
+def resource(draft, line) -> dict:
+    """The confirmed line as a hospital would have sent it. No code is added: which test is meant is the report's word."""
+    sign, value, _ = _value(line)
+    unit = {"unit": line["unit"]} if line.get("unit") else {}
+    bounds = {k: {"value": v, **unit} for k, v in limits(line.get("range")).items()}
+    return {"resourceType": "Observation", "id": f"{PREFIX}{draft['ref']}-{line['line']}", "status": "final",
+            "category": [{"coding": [{"code": "laboratory"}]}], "code": {"text": line["name"]}, "effectiveDateTime": draft["date"],
+            **({"valueString": line["value"] + (f" {line['unit']}" if ":" in line["value"] and line.get("unit") else "")} if value is None else
+               {"valueQuantity": {"value": value, **unit, **({"comparator": sign} if sign else {})}}),
+            **({"referenceRange": [bounds or {"text": line["range"]}]} if line.get("range") else {}),
+            **({"interpretation": [{"text": line["flag"]}]} if line.get("flag") else {}),
+            "note": [{"text": f"Read from a report, page {line['page']}, and confirmed by the user"}]}
+
+
+def shown(policy, draft, line) -> bool:
+    """A line about a hidden subject is neither shown nor saved. Each reader's own words count: one may have misread the name."""
+    other = line.get("other") or {}
+    if not text_visible(policy, *(str(t) for t in (line["name"], line.get("mac_name"), *line["why"], *other.values()) if t)):
+        return False
+    document = resource({**draft, "date": draft["date"] or "2000-01-01"}, line)
+    system, code, name = fhir._concept(document["code"], loinc=True)
+    row = {"category": fhir._category([document["code"]], Category.RECORDS).value, "raw_json": json.dumps(document), "name": name,
+           "value_text": line["value"], "interpretation": line.get("flag"), "unit": line.get("unit"), "code": code, "code_system": system}
+    return fhir.observation_visible(policy, row)
+
+
+def _rows_of(vault, ref):
+    return vault.execute("SELECT * FROM observation WHERE EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') "
+                         "WHERE value LIKE ?)", (f"%{PREFIX}{ref}-%",)).fetchall()
+
+
+def _plain(number, text):
+    """"<0.40" and "<0.4" are the same result."""
+    match = re.fullmatch(r"([<>]=?)\s*(\d+(?:\.\d+)?)", (text or "").strip())
+    return (match[1], float(match[2])) if match else (number, (text or "").strip().casefold())
+
+
+def saved_count(vault, ref) -> int:
+    return len(_rows_of(vault, ref))
+
+
+def known(vault, draft, line) -> bool:
+    """Whether another record already has this result: same name, day, value and unit."""
+    if not draft["date"]:
+        return False
+    document = resource(draft, line)
+    system, code, name = fhir._concept(document["code"], loinc=True)
+    number, text, unit = fhir._observation_value(document)
+    key = fhir._observation_key(system, code, draft["date"], number, text, unit, False, name)
+    if vault.execute("SELECT 1 FROM observation, json_each(raw_json,'$._caduceus.superseded') s WHERE s.key LIKE ? AND s.value=?",
+                     (f"{PREFIX}{draft['ref']}-%", key)).fetchone():  # any line of this report: read anew, the lines can have other numbers
+        return True  # the hospital sent this result too and has corrected it since
+    same = lambda row: _plain(row["value_num"], row["value_text"]) == _plain(number, text)
+    rows = vault.execute("SELECT name,value_num,value_text,unit,raw_json FROM observation WHERE substr(effective_at,1,10)=?", (draft["date"],))
+    return any(fhir._normalized_name(r["name"]) == fhir._normalized_name(line["name"])
+               and same(r)
+               and fhir.same_unit(r["unit"]) == fhir.same_unit(unit)
+               and any(f"{PREFIX}{draft['ref']}-" not in i for i in fhir._resource_ids(json.loads(r["raw_json"])) or {""}) for r in rows)
+
+
+def _clear(vault, ref) -> int:
+    rows = _rows_of(vault, ref)
+    for row in rows:
+        for identity in sorted(i for i in fhir._resource_ids(json.loads(row["raw_json"])) if f"{PREFIX}{ref}-" in i):
+            current = vault.execute("SELECT * FROM observation WHERE id=?", (row["id"],)).fetchone()
+            if current is not None:
+                fhir._withdraw_row(vault, "observation", current, identity)
+    return len(rows)
+
+
+def save(vault, draft, numbers) -> int:
+    """Save exactly these lines of the report, replacing what an earlier confirmation saved from it."""
+    chosen = [line for line in draft["lines"] if line["line"] in set(numbers)]
+    source, _ = sources.store_source(vault, folder(draft["ref"]) / draft["original"], SourceKind.OTHER)
+    resources = [resource(draft, x) for x in chosen]
+    with write_txn(vault):  # all or nothing: a full disk must not leave the earlier results deleted
+        _clear(vault, draft["ref"])
+        fhir.ingest(vault, {"resourceType": "Bundle", "type": "collection", "entry": [{"resource": r} for r in resources]}, source.id)
+        on_file = {i for row in _rows_of(vault, draft["ref"]) for i in fhir._resource_ids(json.loads(row["raw_json"]))}
+        if missing := {r["id"] for r in resources} - on_file:
+            raise ReportError(f"{len(missing)} of the lines could not be saved, so nothing was changed")
+    draft["saved"] = sorted(line["line"] for line in chosen)
+    for line in chosen:
+        line.update(approved=True, recheck=False)
+    store(draft)
+    return len(_rows_of(vault, draft["ref"]))
+
+
+def remove(vault, draft) -> int:
+    """Undo: the results, the kept original and the check page go. Results that another record states too stay."""
+    from ..core.db import db_dir
+
+    source = vault.execute("SELECT * FROM source_artifact WHERE sha256=?", (draft["sha256"],)).fetchone()
+    kept = db_dir(vault) / "sources" / draft["sha256"]
+    if kept.exists():
+        shutil.rmtree(kept)  # first, and with an error if it fails: until all is gone, undo can be repeated
+    with write_txn(vault):
+        gone = _clear(vault, draft["ref"])
+        if source is not None:
+            vault.execute("UPDATE observation SET source_id=NULL WHERE source_id=?", (source["id"],))
+            vault.execute("DELETE FROM source_artifact WHERE id=?", (source["id"],))
+    shutil.rmtree(folder(draft["ref"]))
+    return gone
+
+
+def _size(picture: Path):
+    with picture.open("rb") as stream:
+        head = stream.read(24)
+    return struct.unpack(">II", head[16:24])
+
+
+def page_html(draft, place) -> str:
+    """Each line of the report as a picture, and beside it what was read."""
+    e, width, rows, sizes = html.escape, 860, [], {}
+    for line in draft["lines"]:
+        if line.get("hidden"):
+            continue
+        name, strip = f"page-{line['page']}.png", "<em>no picture</em>"
+        if "top" in line and (place / name).is_file():
+            wide, tall = sizes.setdefault(name, _size(place / name))
+            full = width * tall / wide
+            strip = (f"<div class='strip' style='height:{(line['bottom'] - line['top']) * full:.0f}px'>"
+                     f"<img src='{name}' alt='' style='margin-top:-{line['top'] * full:.0f}px'></div>")
+        what = " ".join(filter(None, (line["value"], line.get("unit"), f"({line['flag'].lower()})" if line.get("flag") else "")))
+        other = line.get("other")
+        note = "; ".join(line["why"]) + (f". The other reader has: {' '.join(filter(None, (other.get('name'), other['value'], other['unit'], other['range'])))}" if other else "")
+        state = "saved" if line["line"] in draft["saved"] else "already in your records" if line.get("known") else "left out" if line.get("skipped") else "please check" if line["status"] == "check" else "read"
+        rows.append(f"<section class='{line['status']}'><p class='page'>Line {line['line']}, page {line['page']}: {state}</p>{strip}"
+                    f"<p><b>{e(line['name'])}</b>: {e(what)}{', range ' + e(line['range']) if line.get('range') else ''}</p>"
+                    f"{f'<p class=note>{e(note)}</p>' if note else ''}</section>")
+    left_out = [f"{draft[k]} {what}" for k, what in (("pages_left_out", "pages"), ("lines_left_out", "lines")) if draft.get(k)]
+    unread = "".join(f"<li>Page {u['page']}: {e(u['text'])}</li>" for u in draft["unread"] if not u.get("hidden"))
+    return ("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+            "<title>Check your lab report</title><style>body{font:16px/1.45 system-ui;margin:2rem auto;max-width:900px;padding:0 1rem;"
+            "color:#1c1c1e;background:#fff}section{border:1px solid #ccc;border-radius:8px;padding:.6rem 1rem;margin:.8rem 0}"
+            ".check{border-color:#c77700;background:#fff8ec}.strip{overflow-x:auto;overflow-y:hidden;max-width:100%;border:1px solid #ddd}"
+            f".strip img{{width:{width}px;display:block}}.page,.note{{color:#555;font-size:.88rem;margin:.3rem 0}}p{{margin:.4rem 0}}</style>"
+            f"<h1>Check your lab report</h1><p>{'Your report' if draft.get('file_hidden') else e(draft['file'])}, taken on {e(draft['date'] or 'an unknown day')}. Compare each picture with "
+            "the line below it. Tell your agent which lines are wrong. Nothing is saved before you say yes.</p>"
+            + "".join(rows) + (f"<h2>Not read</h2><ul>{unread}</ul>" if unread else "") 
+            + (f"<p>Too long to read in full: {' and '.join(left_out)} are missing here.</p>" if left_out else "") + "</html>")

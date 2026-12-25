@@ -2,6 +2,122 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.15.0 — 2026-12-31
+
+**Lab reports as PDF, scan or photo** (#19). Off until you switch it on with the setting `lab_reports`. Give your agent the
+file's path. You get a page with a picture of each line beside what was read, and nothing is saved before you say yes.
+
+- **Two readers.** This Mac reads the report with what macOS has, without a connection. With `lab_reports: both`, your agent's
+  model reads scans and photos too, before it sees the Mac's reading; its provider then sees the picture. With
+  `lab_reports: mac`, only this Mac reads the picture, and your agent gets the lines it found. We recommend `both`,
+  unless the page, with name and date of birth, must not leave your Mac as a picture. A photo that you send in the chat reaches
+  the provider in any case. Write a few words first and then the file's path instead: Hermes attaches a picture if the message
+  starts with its path. On a computer that is no Mac, `mac` does not work, and `both` reads photos but no PDFs, and you check every line. A line that the readers see differently, or that doesn't fit its own
+  normal range, is marked, and is saved only once you have checked or corrected it.
+- **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 520 needed no question, 200 were
+  marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
+  of a picture. In 100 invented PDFs with real text, all 1,500 lines were right. In the 48 of them with plausible values, 47 of
+  720 lines were asked about, nearly all because the Mac misread the picture of the page.
+- **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
+  records already have is not saved twice. Lines that could not be read are listed.
+- **One command takes a report out again,** with its results and the kept copy.
+
+## 0.14.2 — 2026-12-30
+
+**A lab result without a unit is shown, not only counted** (#102). Some hospitals send a result as a bare whole number. Beside
+results in mg/dL, a glucose of 166 was only "1 with no unit". Now the answer and the brief list it with its date and say that
+it was recorded without a unit. It still never joins the other results or the chart, because nobody can tell which unit is meant.
+
+## 0.14.1 — 2026-12-29
+
+Six small faults in lab names, the overview and the brief's chart (#102). All were found with invented people.
+
+- **A urine result no longer slips into a short date range.** If you also have glucose from blood on file, a question about one
+  month could still answer with glucose from urine, with a note. Now it says that there is no result in these dates.
+- **A test named "Protein, Urine" keeps all its results.** Before, those whose record also names the specimen were left out if
+  others don't.
+- **"Neutrophil count" is not answered with a test given as a share,** also when the laboratory writes "percent", "% of WBC"
+  or "/100 WBC" instead of "%". Both tests are named to choose from.
+- **"Urine albumin/creatinine ratio" finds "Albumin/Creatinine Ratio, Urine".** Before, it was only listed.
+- **A combination written without spaces,** such as "Metformin 500 mg/sitagliptin 50 mg", gets its own mark in the brief's
+  chart. Before, it counted as a renewal of metformin. The medication table was right. Another strength of a combination is
+  no longer a new start.
+- **The overview says that it syncs nothing,** if "sync when I ask" is on. Before, an answer could say "data until yesterday"
+  although today's steps were ready to be synced.
+
+## 0.14.0 — 2026-12-28
+
+**A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
+nothing in the answer said so. Found with invented people: 35 of 1,500.
+
+- **Only exactly that result** stays away: the same record with the same test, time and value. A different value or time, a
+  correction, or a copy with a later date than the withdrawal is shown, so a valid result isn't hidden. A blood pressure
+  sent again with one new number is shown with both.
+- **The import says so:** "Observation: skipped 1 resource(s) (withdrawn by the hospital in another file)".
+- **It also works in the other order,** when a result marked as entered in error arrives before the older file and names the
+  test, the time and the value. Words without a digit in place of the number, such as "Entered in error", count as no value.
+- **What is remembered** is a hash, dates and a status number: no name, no value.
+
+**A withdrawal removes its own result and no other hospital's.** Two hospitals can use the same short number for two results.
+Until now, withdrawing one hospital's glucose also deleted the other's potassium of the same time.
+
+- **Another test or another patient stays,** if codes, names and values, or the patients, show that the result is another
+  hospital's. In doubt it goes, as before, for example if the withdrawal gives no value.
+- **A time written differently is recognised:** a withdrawal that gives only the day, or only an issue date, finds its result
+  if test and value agree. Before, the withdrawn result stayed.
+
+**Known limits**
+- A withdrawal that gives only an issue date takes every result with its number, test and value, and one that gives only the
+  day takes every such result of that day, unless the file shows that the result is newer.
+- If an older withdrawal with the same time is imported after a newer version of the result, the newer version goes, until an
+  export shows by the same kind of date that it is newer.
+- A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
+- Before 0.13.0, two records with a whole number, a titer, a range or yes and no shared one row without a value. If the one
+  whose record was not kept is withdrawn and the withdrawal doesn't name its value, an older file can bring that result back.
+- If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
+  the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
+  was on file.
+- An earlier value of a withdrawn result, for example from before a correction, can come back with an older file, unless
+  that value was on file when the withdrawal came and both files are dated.
+- A withdrawal with only a short number and no readable test removes the result, but isn't remembered. The same goes for an
+  undated one that says "Entered in error" in place of a result in words, such as "Positive" or "<5".
+- Results that the `standard` privacy level hides, such as mental health scores, are not covered: a report that mentions them
+  is only hidden as long as they are on file. Diagnoses, medicines and reports are not covered either.
+- A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
+  zone or unit differently. If the withdrawal of a blood pressure arrives before the older file, it has to name both parts.
+
+## 0.13.0 — 2026-12-27
+
+**What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
+model answer 300 questions about invented people, and by the larger test with invented records.
+
+- **Lab results sent as a whole number, a titer, a range, or yes and no** have their value now. Before, "1:80" was on file
+  without a value. A titer stays as it is written ("<1:10") and is never turned into a number.
+- **Two different whole numbers of one day** (a pain score of 3 in the morning and 8 in the evening, both sent without a
+  time) are both kept. Before, only the first was.
+- **mg/dL and MG/DL are one unit.** The results stand in one series instead of being counted as "in another unit". Only
+  spellings that can't change the size are joined: mU/L and MU/L stay apart.
+- **Ruled-out allergies and withdrawn results** leave a sentence: "In at least one imported file, an allergy entry is marked
+  as ruled out or entered in error." The entry isn't listed or named.
+- **Codes that only begin like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
+
+**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. That
+needs some free disk space: if the disk is full, nothing changes and the vault doesn't open until there is space again. It
+changes stored entries, so keep a copy of the vault if you want to be able to go back to exactly the old state. Going back
+to 0.12.1 keeps the values that were filled in, but such results that you import there have none again, and stay without one
+until you import a newer export with a newer version.
+
+**Known limits**
+- Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
+  so it stays without a value until you import a newer export. After a correction one of them can stay missing, even after a newer export. If one panel
+  held two values of the same test, only one shows until then.
+- A result that the hospital sent without an ID gets no value either. A newer export adds it with its value, and the old
+  entry without one stays beside it.
+- If a hospital changed such a result without marking it as changed, the first value shows until you import a newer export.
+  Then both show, as with other results.
+- A period, a series of samples, or a coded result without words is still on file without a value.
+- The sentence about left-out entries needs an import with 0.11.0 or later.
+
 ## 0.12.1 — 2026-12-26
 
 **The daily check's steps average changes.** Until now it took today's steps so far for a full day. After two quiet days,

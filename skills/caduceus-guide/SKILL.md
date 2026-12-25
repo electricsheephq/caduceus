@@ -94,6 +94,17 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 | The user mentions an allergy, an intolerance or a past operation of their own | Offer to record it: `caduceus_capture op=allergy` or `op=procedure`, see below |
 | A one-page brief for a doctor | `caduceus_capture op=brief` |
 
+## Lab reports as PDF, scan or photo
+
+- Only `caduceus_capture op=lab_report path=<file>`. Never open the report with `read_file` or a PDF tool, also when this function is off: a scan can be sent to an online service.
+- If it says that this is off, tell the user about the setting `lab_reports`: `both` is recommended, because two readers catch misreads, but the model that looks at pictures and its provider see the whole page of a scan or photo, with name and date of birth. With `mac` you get only the lines this Mac read (a name printed in such a line too) and the file's name, and the user checks every line that was read from a picture. A photo sent in the chat has already reached your model, also if the message starts with its path: they should write a few words first. On a computer that is no Mac, `mac` does not work, and `both` reads photos but no PDFs, and the user checks every line. The choice is theirs.
+- On `needs_rows`, look at the pictures yourself first and copy every line exactly as printed: name, value with `<` or `>`, unit, range, flag. Never correct a value that looks unlikely, and leave out what you can't read.
+- Then give the user the `check_page` link (it is for the user: never open that page yourself, it can show the patient's name), name each line with `status: check` and why, and say how many rows are in `unread` (their text is on the page). Ask if the date is the day of the blood draw and if the report is about them.
+- If `why` says that a row above or below may belong to the name, ask the user for the full name on the check page and pass it in `fixes`; otherwise only half of the name is saved.
+- Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`, and lines the user doesn't want in `skip`. A corrected line that is still `check` needs its number in `checked` too, once the user compared all of it.
+- Your reading counts only before you see the Mac's. Once lines were listed, never send new `rows`: ask the user.
+- To undo, pass the `ref` with `remove=true`. `read_from` on a result names the report it came from.
+
 ## Allergies and past operations
 
 - Record with `caduceus_capture op=allergy name=<substance>` (add `allergy_type`, `allergen`, `reaction` when given) or `op=procedure name=<operation>` (add `body_site`). Use the user's words, show the preview, and set `confirm=true` only after they agree.

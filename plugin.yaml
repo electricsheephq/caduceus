@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.12.1"
+version: "0.15.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -122,6 +122,12 @@ config_schema:
     default: false
     label: "Retrospective check-in signal"
     description: "Allow op=checkin to flag a change in your recent Oura readings and offer a check-in question. You can turn it off at any time."
+  lab_reports:
+    type: str
+    default: "off"
+    label: "Read lab reports (PDF, photo)"
+    description: "off: reports are not read. both (recommended): this Mac and your agent's model read scans and photos separately, so misreads stand out and you check fewer lines; the provider of the model that looks at pictures sees the whole page, with name and date of birth. mac: only this Mac sees the picture, your agent gets the lines that were read (a name printed in such a line too) and the file's name, and you check every line that was read from a picture. Made for a Mac: elsewhere mac does not work, and both reads photos but no PDFs, and you check every line. Nothing is saved before you say yes. A photo you send in the chat reaches the provider in any case. To avoid that, write a few words first and then the file's path: Hermes attaches a picture if the message starts with its path."
+    choices: ["off", "mac", "both"]
   privacy_level:
     type: str
     default: "open"

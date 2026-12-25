@@ -116,17 +116,26 @@ def _current(meds) -> list[str]:
     return [drug for drug, m in last.items() if m["event"] != "stop" and not _not_current(m)]
 
 
+# The slash of "Metformin 500 mg/sitagliptin 50 mg": a strength before it, and a name with its own strength after it. A unit
+# or a pack size ("44 mcg/actuat inhaler 120", "100 unit/milliliter 10 ml") is no second medicine.
+_STRENGTH = r"(?<![\d.,])\d[\d.,]*\s*(?:mg|mcg|ug|g|iu|units?|meq|mmol|%)"
+_PACKED = (r"(?:(?:drop(?:per)?|pen|tube|pump|packet|sachet|bottle|blister|cartridge|syringe|lozenge|cap(?:sule|let)?|hour|gram|unit|dose|vial|week(?:ly)?|scoop|injection|pack|aerosol|cream|ointment|gel|lotion|foam|powder|solution|suspension|liquid)s?\b"
+           r"|actuat|spray|puff|inhal|tablet|patch|millilit|ampo?ul|auto-?inject|applicat|supposit)")
+_COMBINED = re.compile(rf"({_STRENGTH})\s*/\s*(?=(?!{_PACKED})"
+                       rf"[a-z][a-z-]{{3,}}(?: [a-z-]+){{0,3}} {_STRENGTH}(?![a-z]))", re.I)
+
+
 def _markers(vault, meds):
     """One mark in a chart for each course of a medicine: another strength is no new start, a combination is."""
     from .ops import canonical_drug, course_starts, short_drug
 
     medicines = {}
     for event in (e for m in meds for e in (m, *m["renewed"])):
-        name = event["drug"].casefold()
-        medicines.setdefault(name if " / " in name else canonical_drug(name) or _medicine(name), []).append(event)
-    label = lambda drug: " / ".join(short_drug(part) for part in drug.split(" / "))
-    marks = [{"day": course["date"][:10], "label": f"{label(events[0]['drug'])} {_EVENT['start']}"}
-             for events in medicines.values() for course in course_starts(vault, events) if _is_day(course["date"])]
+        parts = _COMBINED.sub(r"\1 / ", event["drug"]).split(" / ")
+        key = " / ".join(canonical_drug(part) or _medicine(part) for part in map(str.casefold, parts))
+        medicines.setdefault(key, (parts, []))[1].append(event)
+    marks = [{"day": course["date"][:10], "label": f"{' / '.join(map(short_drug, parts))} {_EVENT['start']}"}
+             for parts, events in medicines.values() for course in course_starts(vault, events) if _is_day(course["date"])]
     return sorted(marks, key=lambda mark: mark["day"])
 
 
@@ -245,6 +254,9 @@ def _history_section(vault, policy, kind, heading, noun, columns, order, extra=l
         notes.append(f"{hidden} {'entry here is' if hidden == 1 else 'entries here are'} hidden by your privacy settings.")
     elif not shown:
         notes.append(f"No {noun} are recorded in Caduceus. That doesn't mean there are none.")
+    from .health import fhir
+
+    notes += filter(None, [fhir.left_out(vault, policy, {"allergy": "AllergyIntolerance", "procedure": "Procedure"}[kind])])
     entries = sorted((e for e in shown if not e["details"].get("none_known")), key=order)
     return (f"<h2>{heading}</h2>" + "".join(f"<p class='note'>{note}</p>" for note in notes)
             + _none_known(e for e in shown if e["details"].get("none_known"))
@@ -387,7 +399,7 @@ def _trend_section(vault, samples, meds, policy, today) -> tuple[str, int]:
 
 
 def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
-    from .ops import _lab_matches, lab_series
+    from .ops import _LOINC, _lab_matches, lab_series
 
     fhir = _module("health.fhir")
     if fhir is None:
@@ -398,9 +410,10 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
     blocks, withheld, uncoded = [], 0, {}
     labs = LABS
     if lab_codes:  # a hospital's own code, or none, can't be matched to a specialty: such tests are named, not left out unsaid
-        for row in vault.execute(
-                "SELECT * FROM observation WHERE (code IS NULL OR code NOT GLOB "
-                "'[0-9]*-[0-9]') AND (value_num IS NOT NULL OR value_text IS NOT NULL) ORDER BY name COLLATE NOCASE,id"):
+        for row in vault.execute("SELECT * FROM observation WHERE value_num IS NOT NULL OR value_text IS NOT NULL "
+                                 "ORDER BY name COLLATE NOCASE,id"):
+            if _LOINC.match(row["code"] or ""):
+                continue
             name = " ".join((row["name"] or "").split())
             if name and name.casefold() not in uncoded and fhir.observation_visible(policy, row):
                 kinds = {*fhir.observation_categories(json.loads(row["raw_json"] or "{}"))}
@@ -433,7 +446,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             label = series["name"]
         points = [p for p in series.get("points") or [] if p.get("value") is not None or p.get("value_text")]
         points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
-                   if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
+                   if p.get("unit_note") or (p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points)]
         points.sort(key=lambda p: fhir._instant(p["date"]))
         for p in (p for p in points if p.get("converted_from")):  # only these are rounded, never a recorded number
             p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
@@ -449,7 +462,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         if series.get("specimen_note"):
             others = f"<p class='note'>{_e(series['specimen_note'])}</p>" + others
-        blank = [p for p in series.get("unplotted_points") or [] if not p.get("value_text")]
+        blank = [p for p in series.get("unplotted_points") or [] if p.get("value") is None and not p.get("value_text")]
         units = Counter(series.get("other_units") or {})
         units.subtract(p.get("unit") or "unknown" for p in (*points, *blank) if p.get("unit") != series.get("unit"))
         left = {"older": len(points) - 12, **{f"in {u}" if u != "unknown" else "with no unit": n for u, n in units.items()},
@@ -464,14 +477,16 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             continue
         unit = series.get("unit") if isinstance(series.get("unit"), str) else ""
         chart = ""
-        numbers = [abs(p["value"]) for p in points if p.get("value") is not None]
+        plotted = [p for p in points if not p.get("unit_note")]
+        numbers = [abs(p["value"]) for p in plotted if p.get("value") is not None]
         if trends_mod is not None and unit and len(numbers) > 1 and max(numbers) >= 0.1:  # its axis has two decimals
-            chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
-            if words := len(points) - len(numbers):
-                chart += f"<p class='note'>Not in the chart: {words} recorded with a sign or in words.</p>"
+            chart = f"<div class='chart'>{trends_mod.trend_svg(plotted, unit=unit, title=f'{label} over time')}</div>"
+            left_out = ((len(plotted) - len(numbers), "recorded with a sign or in words"), (len(points) - len(plotted), "recorded without a unit"))
+            if words := "; ".join(f"{n} {how}" for n, how in left_out if n):
+                chart += f"<p class='note'>Not in the chart: {words}.</p>"
         rows = "".join(
             f"<tr><td>{_e(_result_day(p['date'], fhir))}</td><td>"
-            f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
+            f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or ('(no unit)' if p.get('unit_note') else ''))}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"
@@ -493,7 +508,8 @@ def _result_day(when, fhir) -> str:
 
 def _point_range(point) -> str:
     if point.get("reference_range_mismatch"):
-        return "not comparable: different units"
+        bare = point.get("value") is not None and not point.get("unit")
+        return "not comparable: the result has no unit" if bare else "not comparable: different units"
     if point.get("reference_range_by_group"):
         return "given per group, such as sex or age"
     return _range(point.get("reference_range"))
