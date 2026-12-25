@@ -2,6 +2,38 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.13.0 — 2026-12-27
+
+**What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
+model answer 300 questions about invented people, and by the larger test with invented records.
+
+- **Lab results sent as a whole number, a titer, a range, or yes and no** have their value now. Before, "1:80" was on file
+  without a value. A titer stays as it is written ("<1:10") and is never turned into a number.
+- **Two different whole numbers of one day** (a pain score of 3 in the morning and 8 in the evening, both sent without a
+  time) are both kept. Before, only the first was.
+- **mg/dL and MG/DL are one unit.** The results stand in one series instead of being counted as "in another unit". Only
+  spellings that can't change the size are joined: mU/L and MU/L stay apart.
+- **Ruled-out allergies and withdrawn results** leave a sentence: "In at least one imported file, an allergy entry is marked
+  as ruled out or entered in error." The entry isn't listed or named.
+- **Codes that only begin like LOINC,** such as `2024-LAB-1`, no longer hide a test from the brief for a specialist.
+
+**Upgrading:** nothing to do. Results from files you imported before get their value when the vault is first opened. That
+needs some free disk space: if the disk is full, nothing changes and the vault doesn't open until there is space again. It
+changes stored entries, so keep a copy of the vault if you want to be able to go back to exactly the old state. Going back
+to 0.12.1 keeps the values that were filled in, but such results that you import there have none again, and stay without one
+until you import a newer export with a newer version.
+
+**Known limits**
+- Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
+  so it stays without a value until you import a newer export. After a correction one of them can stay missing. If one panel
+  held two values of the same test, only one shows until then.
+- A result that the hospital sent without an ID gets no value either. A newer export adds it with its value, and the old
+  entry without one stays beside it.
+- If a hospital changed such a result without marking it as changed, the first value shows until you import a newer export.
+  Then both show, as with other results.
+- A period, a series of samples, or a coded result without words is still on file without a value.
+- The sentence about left-out entries needs an import with 0.11.0 or later.
+
 ## 0.12.1 — 2026-12-26
 
 **The daily check's steps average changes.** Until now it took today's steps so far for a full day. After two quiet days,
