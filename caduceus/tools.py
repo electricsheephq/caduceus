@@ -125,7 +125,7 @@ TOOLS = (
             "says about themselves, with name, date if known, and the same preview and confirm=true step; use these, not "
             "op=journal. ref corrects an entry the user added, and ref with remove=true removes it. "
             "op=lab_report reads a laboratory report (PDF or photo, by path) when the user has switched it on: it returns the lines "
-            "to check and saves nothing until the user agrees; never open such a file with read_file, which can send a scan to an online service. "
+            "to check and saves nothing until the user agrees. "
             "op=consent records only an answer the user gave in this conversation; never infer one. "
             "It never changes visibility; omit answer to read remembered answers. op=phenotype records the user's "
             "confirmation or correction about a marker or trait, in their own words. "

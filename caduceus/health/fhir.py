@@ -614,8 +614,12 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 typed_ids.add(f"Observation/{stored_id}")
             source_ids.update(report_source_ids(meta, existing["source_id"]))
             superseded = {**((stored.get("_caduceus") or {}).get("superseded") or {}), **superseded}
-            # A newer version of the same record brings its own status and range, as a correction does.
+            # A newer version of the same record brings its own status and range, as a correction does. So does a health
+            # record that states what was only read from a report until now; without an id, it alone keeps the row.
             corrected = corrected or identity in _resource_ids(stored) and _order(resource, stored) > 0
+            if _read_from(stored) and REPORT_PREFIX not in str(identity):
+                corrected = True
+                identities = {i for i in identities if identity or REPORT_PREFIX not in i}
         superseded = {rid: copy for rid, copy in superseded.items() if rid not in identities}
         if corrected or existing is None:
             document, scope = own, full_url
@@ -1769,6 +1773,11 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
                "_specimen": _specimen(document), "_named": bool(_NOT_BLOOD.search(r["name"] or "")),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
+    # A result that the user confirmed from a report and that a health record states too, under a code, is one result.
+    stated = {(p["date"][:10], p["value"], p["value_text"], same_unit(p["unit"])) for p in points
+              if not p.get("_hidden") and "read_from" not in p}
+    points = [p for p in points if p.get("_hidden") or "read_from" not in p
+              or (p["date"][:10], p["value"], p["value_text"], same_unit(p["unit"])) not in stated]
     # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
     # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
     # All visible results decide, not only those in the dates asked for: a short range must not let a urine result in.

@@ -1953,7 +1953,7 @@ def _lab_report_steps(ctx, args, labreport):
         draft = labreport.load(ref)
         with _Store() as store:
             if args.get("confirm") is not True:
-                return {"needs_confirmation": True, "action": "remove", "file": draft["file"],
+                return {"needs_confirmation": True, "action": "remove", "file": draft["file"] if text_visible(policy, draft["file"]) else "(hidden)",
                         "saved_results": labreport.saved_count(store.vault, ref),
                         "instruction": "This removes every result saved from this report, and the kept copy. Call again with "
                                        "confirm=true only after the user agrees."}
@@ -1963,9 +1963,16 @@ def _lab_report_steps(ctx, args, labreport):
                         "'mac' (only this Mac reads the report) or 'both' (the agent's model reads it too).")
     if not allowed(policy, Category.RECORDS):
         raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
-    need_rows = False
+    day, fixes, checked = _report_day(args.get("date")), args.get("fixes") or [], args.get("checked") or []
+    if not (isinstance(fixes, list) and all(isinstance(f, dict) and type(f.get("line")) is int for f in fixes)):
+        raise ToolError("fixes must be a list such as [{\"line\": 3, \"value\": \"4.1\"}]")
+    if not (isinstance(checked, list) and all(type(n) is int for n in checked)):
+        raise ToolError("checked must be a list of line numbers")
+    confirming, need_rows = args.get("confirm") is True, False
     if ref:
         draft = labreport.load(ref)
+    elif confirming or fixes or checked:
+        raise ToolError("the user has to see the lines first: read the report with path alone, then call again with its ref")
     else:
         try:
             path = check_user_path(args.get("path"))
@@ -1974,26 +1981,35 @@ def _lab_report_steps(ctx, args, labreport):
         rows = args.get("rows")
         if rows is not None and (not isinstance(rows, list) or len(rows) > labreport.MAX_LINES):
             raise ToolError(f"rows must be a list of at most {labreport.MAX_LINES} lines")
-        draft = labreport.read(path, rows if mode == "both" else None)
-        need_rows = mode == "both" and rows is None and not draft["saved"] and any(how == "picture" for _, how in draft["pages"])
+        ref = labreport.ref_of(path)
+        with _Store() as store:
+            on_file = labreport.saved_count(store.vault, ref)
+        if on_file and labreport.has_draft(ref):  # with the user's corrections; to start anew, take the report out first
+            draft = labreport.load(ref)
+        else:
+            draft = labreport.read(path, rows if mode == "both" else None)
+            need_rows = mode == "both" and rows is None and any(how == "picture" for _, how in draft["pages"])
     ref = draft["ref"]
-    if (day := _report_day(args.get("date"))) and day != draft["date"]:
+    if day and day != draft["date"]:
         draft.update(date=day, saved=[])  # the results on file keep the old day until the user confirms again
-    fixes = {f.get("line"): f for f in args.get("fixes") or [] if isinstance(f, dict)}
-    if unknown := set(fixes) - {line["line"] for line in draft["lines"]}:
-        raise ToolError(f"no line {sorted(unknown, key=str)[0]} in this report")
+    fixes = {f["line"]: f for f in fixes}
+    listed = {line["line"] for line in draft["lines"] if labreport.shown(policy, draft, line)}
+    if unknown := (set(fixes) | set(checked)) - listed:  # a hidden line is not there
+        raise ToolError(f"no line {min(unknown)} in this report")
     parts = ("name", "value", "unit", "range", "flag")
     with _Store() as store:
         for line in draft["lines"]:
             if fix := fixes.get(line["line"]):
                 new = labreport.clean_row({**{k: line.get(k) for k in parts}, **fix})
                 line.update({k: new[k] for k in parts}, read="user", status="ok", why=["corrected by the user"])
-                line.pop("other", None)
+                for key in ("other", "mac_name"):
+                    line.pop(key, None)
                 draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
             line["hidden"] = not labreport.shown(policy, draft, line)
             line["known"] = labreport.known(store.vault, draft, line)
         for row in draft["unread"]:
             row["hidden"] = not text_visible(policy, row["text"])
+        draft["file_hidden"] = not text_visible(policy, draft["file"])
         labreport.store(draft)
         if need_rows:
             place = labreport.folder(ref)
@@ -2003,32 +2019,40 @@ def _lab_report_steps(ctx, args, labreport):
                                    "every result exactly as printed, then call again with the same report path and rows. Your reading "
                                    "must not depend on the Mac's, so that is shown afterwards. If you can't see them, send rows=[]."}
         visible = [line for line in draft["lines"] if not line["hidden"]]
-        unread = [{k: row[k] for k in ("page", "text")} for row in draft["unread"] if not row["hidden"]]
-        checked = {n for n in args.get("checked") or [] if type(n) is int}
-        ready = [n["line"] for n in visible if not n["known"] and (n["status"] == "ok" or n.get("checked") or n["line"] in checked)]
-        base = {"ref": f"lab_report:{ref}", "file": draft["file"], "date": draft["date"],
+        open_rows = [row["page"] for row in draft["unread"] if not row["hidden"]]
+        # Only what an earlier reply listed can be saved. What the user approved before stays, even if it is hidden now.
+        ready = [n["line"] for n in draft["lines"] if not n["known"] and (n.get("approved") or (
+            not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked)))]
+        base = {"ref": f"lab_report:{ref}", "file": "(hidden)" if draft["file_hidden"] else draft["file"], "date": draft["date"],
                 "check_page": _file_url(labreport.folder(ref) / "check.html"),
-                **_withheld(len(draft["lines"]) - len(visible) + len(draft["unread"]) - len(unread))}
-        if args.get("confirm") is True:
+                **_withheld(len(draft["lines"]) - len(visible) + len(draft["unread"]) - len(open_rows))}
+        if confirming:
             if not draft["date"]:
                 raise ToolError("the day of the blood draw is missing: ask the user and pass it as date. Never guess it.")
+            if not ready and visible and all(n["known"] for n in visible):
+                raise ToolError("every result of this report is already in the records")
             if not ready:
                 raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
             saved = labreport.save(store.vault, draft, ready)
             with write_txn(store.vault):
                 store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
                                     (sources.now_iso(), "agent", "lab_report_saved", json.dumps({"ref": ref, "results": saved})))
-            left = [n["line"] for n in visible if n["line"] not in ready]
-            return {**base, "saved": True, "results": saved, **({"not_saved": left} if left else {}),
+            left = [n["line"] for n in visible if n["line"] not in ready and not n["known"]]
+            known = [n["line"] for n in visible if n["known"]]
+            return {**base, "saved": True, "results": saved, **({"not_saved": left} if left else {}), **({"already_in_the_records": known} if known else {}),
                     "note": "Saved as results read from a report. ref with remove=true takes them all out again."}
+        for line in draft["lines"]:
+            line["listed"] = not line["hidden"]
+        labreport.store(draft)
     keep = ("line", "page", *parts, "status", "why", "other")
     lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])}, **({"status": "already in the records"} if n["known"] else {})}
              for n in visible]
-    return {**base, "needs_confirmation": True, "lines": lines, "unread": unread,
+    return {**base, "needs_confirmation": True, "lines": lines,
+            "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],
             **({"already_saved": draft["saved"]} if draft["saved"] else {}),
-            **({"pages_left_out": draft["pages_left_out"]} if draft["pages_left_out"] else {}),
+            **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
             "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
-                            "read. Name every line with status=check and why, and what is in unread. "
+                            "read, and the lines that were not read. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
                             + " and if the report is about the user. Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "

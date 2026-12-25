@@ -126,7 +126,7 @@ config_schema:
     type: str
     default: "off"
     label: "Read lab reports (PDF, photo)"
-    description: "off: reports are not read. mac: only this Mac reads them, with what macOS has. both: your agent's model looks at scans and photos too, so its provider sees the picture; two readers catch more misreads. Nothing is saved before you have checked it."
+    description: "off: reports are not read. mac: this Mac reads them with what macOS has; your agent gets the lines that were read, not the picture. both: your agent's model looks at scans and photos too, so its provider sees the picture; two readers catch more misreads. Nothing is saved before you say yes. A photo you send in the chat reaches the provider in any case: to avoid that, give the file's path."
     choices: ["off", "mac", "both"]
   privacy_level:
     type: str

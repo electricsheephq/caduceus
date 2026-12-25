@@ -96,10 +96,10 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 
 ## Lab reports as PDF, scan or photo
 
-- Only `caduceus_capture op=lab_report path=<file>`. Never open the report with `read_file` or a PDF tool: a scan can be sent to an online service.
-- If it says that this is off, tell the user about the setting `lab_reports`: `mac` keeps the report on this Mac, `both` lets your model see scans and photos too. The choice is theirs.
+- Only `caduceus_capture op=lab_report path=<file>`. Never open the report with `read_file` or a PDF tool, also when this function is off: a scan can be sent to an online service.
+- If it says that this is off, tell the user about the setting `lab_reports`: with `mac` you get only the lines this Mac read, with `both` your model sees scans and photos too. A photo sent in the chat has already reached your model. The choice is theirs.
 - On `needs_rows`, look at the pictures yourself first and copy every line exactly as printed: name, value with `<` or `>`, unit, range, flag. Never correct a value that looks unlikely, and leave out what you can't read.
-- Then give the user the `check_page` link, name each line with `status: check` and why, and what is in `unread`. Ask if the date is the day of the blood draw and if the report is about them.
+- Then give the user the `check_page` link, name each line with `status: check` and why, and say how many rows are in `unread` (their text is on the page). Ask if the date is the day of the blood draw and if the report is about them.
 - Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`.
 - To undo, pass the `ref` with `remove=true`. `read_from` on a result names the report it came from.
 
