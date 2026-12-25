@@ -185,7 +185,8 @@ def _other_value(part):
     """(number, text) of a value sent as a whole number, a titer, a range, yes or no, or a date, in the record's own form."""
     def amount(value):
         value = _report_object(value)
-        number, unit, sign = value.get("value"), value.get("unit") or value.get("code"), value.get("comparator") or ""
+        number, unit, sign = value.get("value"), value.get("unit") or value.get("code"), value.get("comparator")
+        sign = "" if sign is None else sign
         if isinstance(number, bool) or _number(number) is None or not isinstance(sign, str):
             return ""
         return f"{sign}{number}" + (f" {unit}" if isinstance(unit, str) and unit not in ("", "1") else "")
@@ -547,6 +548,8 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
             (num, text) != (None, None) and (num, text) == _other_value(part)) else None
         legacy_key = _key(["Observation", system, code, when, [num, text], unit, None]) if (
             system is None and code is None) else None
+        # Before 0.3.1 the key of an uncoded result had no name either; "superseded" can still hold that form.
+        oldest_key = _key(["Observation", system, code, when, [None, None], unit, None]) if old_key and legacy_key else None
         identities = {identity} if identity else set()
         typed_ids = {f"Observation/{rid}"} if (rid := _identity(resource)) else set()
         source_ids = {source_id} - {None}
@@ -558,7 +561,7 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 "OR EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.superseded') WHERE key=?))",
                 (system, code, identity, identity)).fetchall() if _instant(row["effective_at"]) == _instant(when)
                 and (system is not None or code is not None or _normalized_name(row["name"]) == _normalized_name(name))]
-            if not corrected and any(_stale(json.loads(row["raw_json"]), identity, key, legacy_key, old_key) for row in previous):
+            if not corrected and any(_stale(json.loads(row["raw_json"]), identity, key, legacy_key, old_key, oldest_key) for row in previous):
                 counts["observation_ignored_after_correction"] = counts.get("observation_ignored_after_correction", 0)+1
                 continue
             if old_key and (shared := _shared_row(vault, old_key, identity)):

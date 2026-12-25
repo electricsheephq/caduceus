@@ -42,6 +42,7 @@ QUANTITY = {"value": 5, "unit": "mg"}
     ("valueRange", {"high": {"value": 5}}, None, "at most 5"),
     ("valueRatio", {"numerator": {"value": 1}, "denominator": {"value": 640, "comparator": "\u2265"}}, None, "1:\u2265640"),
     ("valueRatio", {"numerator": {"value": 1}, "denominator": {"value": 640, "comparator": ["<"]}}, None, None),
+    ("valueRange", {"low": {"value": 3, "comparator": False}}, None, None), ("valueRange", {"low": {"value": 3, "comparator": None}}, None, "at least 3"),
     ("valueRange", {"low": {"value": 3}, "high": {"value": "n/a"}}, None, None), ("valueRange", {"low": "?", "high": {"value": 5}}, None, None),
     ("valueInteger", 7.0, 7, None),
     ("valueBoolean", True, None, "yes"), ("valueBoolean", False, None, "no"),
@@ -225,6 +226,23 @@ def test_a_vault_from_before_names_were_kept_apart_gives_both_values_back(chart)
     assert pains() == []
     chart(score(3, "a"), score(8, "b"), lab(90))
     assert [v for v in pains() if v != 90] == [3, 8]
+
+
+def test_a_value_corrected_before_names_were_kept_apart_does_not_come_back(chart):
+    """The correction, made before 0.3.1, remembers the copy it replaced under the key of that time."""
+    def score(value, rid, **extra):
+        return {**{k: v for k, v in pain(value, rid, **extra).items() if k != "code"}, "code": {"text": "Pain"}}
+    chart(score(3, "a"), score(3, "b"))
+    chart(score(5, "a", status="corrected"))
+    with open_vault() as vault, write_txn(vault):
+        [row] = vault.execute("SELECT * FROM observation").fetchall()
+        document = json.loads(row["raw_json"])
+        [copy] = document["_caduceus"]["superseded"]
+        document["_caduceus"]["superseded"][copy] = _key(["Observation", None, None, row["effective_at"], [None, None], row["unit"], None])
+        vault.execute("UPDATE observation SET raw_json=? WHERE id=?", (json.dumps(document), row["id"]))
+    chart(score(3, "b"), lab(90))
+    with open_vault() as vault:
+        assert sorted(r[0] for r in vault.execute("SELECT value_num FROM observation")) == [5, 90]
 
 
 def test_an_old_row_of_two_resources_has_no_value_until_they_are_sent_again(chart):
