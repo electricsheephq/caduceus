@@ -294,12 +294,48 @@ def test_a_corrected_name_does_not_vouch_for_a_doubtful_value(report, mode, agai
     assert len(stored()) == 1
 
 
-def test_a_corrected_value_needs_no_further_check(report):
-    report.ctx.config["lab_reports"] = "mac"
-    report.read["pages"] = [page([("Free", "1321", "ng/dL", "2.0-9.0")], how="picture")]
+def test_a_corrected_value_does_not_vouch_for_the_unit_and_the_name(report):
+    report.read["pages"] = [page([("Testosterone", "", "", ""), ("Free", "1321", "ng/dL", "2.0-9.0")], how="picture")]
+    ref = report(rows=[{"page": 1, "name": "Free", "value": "13.21", "unit": "ng/mL", "range": "2.0-9.0"}])["ref"]
+    line = report(ref=ref, fixes=[{"line": 1, "value": "8.21"}])["lines"][0]
+    assert line["value"] == "8.21" and line["status"] == "check" and line["other"]["unit"] == "ng/dL"
+    assert any("belong to the name" in w for w in line["why"]) and any("two readers differ" in w for w in line["why"])
+
+
+@pytest.mark.parametrize("row, fix, left", [
+    (("Glucose", "1321", "mg/dL", "70 - 99"), {"value": "88"}, []),
+    (("Glucose", "1321", "mg/dL", "70 - 99"), {"value": "1321.0"}, ["far outside the printed range"]),
+    (("Glucose", "1321", "mg/dL", "70 - 99"), {"unit": "mg/L"}, ["far outside the printed range"]),
+    (("Testosterone,", "4.5", "ng/dL", "2.0 - 9.0"), {"name": "Testosterone, Free"}, []),
+    (("Glucose", "88", "mgdL", "70 - 99"), {"unit": "mg/dL"}, [])])
+def test_a_corrected_line_is_judged_anew(report, row, fix, left):
+    report.read["pages"] = [page([row, *TABLE[1:]])]
+    answer = report()
+    assert answer["lines"][0]["status"] == "check"
+    line = report(ref=answer["ref"], fixes=[{"line": 1, **fix}])["lines"][0]
+    assert [w for w in line["why"] if w != "corrected by the user" and "not marked" not in w] == left
+    assert line["status"] == ("check" if left else "ok")
+
+
+def test_a_line_named_twice_in_fixes_is_refused(report):
     ref = report()["ref"]
-    assert report(ref=ref, fixes=[{"line": 1, "value": "13.21"}])["lines"][0]["status"] == "ok"
-    assert report(ref=ref, fixes=[{"line": 1, "name": "Testosterone, Free"}])["lines"][0]["status"] == "ok"
+    answer = report(ref=ref, fixes=[{"line": 1, "value": "101"}, {"line": 1, "name": "Glucose, fasting"}], confirm=True)
+    assert "twice" in answer["error"] and not stored()
+
+
+@pytest.mark.parametrize("first", [[], [{"page": 1, "name": "Zinc", "value": "83", "unit": "ug/dL", "range": "60-120"}]])
+def test_the_agent_can_not_read_again_after_it_saw_the_macs_lines(report, first):
+    report.read["pages"] = [page([("Zinc", "88", "ug/dL", "60-120")], how="picture")]
+    assert report()["needs_rows"] and report()["needs_rows"]  # nothing was shown yet
+    seen = report(rows=first)
+    assert seen["lines"][0]["status"] == "check" and "read_before" not in seen
+    copied = [{"page": 1, "name": "Zinc", "value": "88", "unit": "ug/dL", "range": "60-120"}]
+    for more in ({"rows": copied}, {}):
+        later = report(**more)
+        assert later["read_before"] and later["lines"] == seen["lines"]
+    assert "no line is ready" in report(ref=seen["ref"], confirm=True, date="2025-03-14")["error"]
+    report(ref=seen["ref"], remove=True, confirm=True)
+    assert report(rows=copied)["lines"][0]["status"] == "ok"
 
 
 def test_a_flag_in_words_is_kept_and_an_unknown_one_refused(report):

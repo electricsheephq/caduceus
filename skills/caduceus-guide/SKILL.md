@@ -101,7 +101,8 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 - On `needs_rows`, look at the pictures yourself first and copy every line exactly as printed: name, value with `<` or `>`, unit, range, flag. Never correct a value that looks unlikely, and leave out what you can't read.
 - Then give the user the `check_page` link (it is for the user: never open that page yourself, it can show the patient's name), name each line with `status: check` and why, and say how many rows are in `unread` (their text is on the page). Ask if the date is the day of the blood draw and if the report is about them.
 - If `why` says that a row above or below may belong to the name, ask the user for the full name on the check page and pass it in `fixes`; otherwise only half of the name is saved.
-- Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`, and lines the user doesn't want in `skip`.
+- Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`, and lines the user doesn't want in `skip`. A corrected line that is still `check` needs its number in `checked` too, once the user compared all of it.
+- Your reading counts only before you see the Mac's. Once lines were listed, never send new `rows`: ask the user.
 - To undo, pass the `ref` with `remove=true`. `read_from` on a result names the report it came from.
 
 ## Allergies and past operations

@@ -277,6 +277,16 @@ def doubts(line, flags_used=True) -> list[str]:
     return out
 
 
+def correct(line, new, flags_used) -> None:
+    """Put the user's corrections into a line. The line is judged anew by itself; what another reader or a neighbouring row said
+    against it stays until the user has compared the line, because a right name says nothing about the value."""
+    own = {*doubts(line, True), "corrected by the user"}
+    outside = [why for why in line["why"] if why not in own and not (BESIDE in why and new["name"] != line["name"])]
+    line.update({k: new[k] for k in ("name", "value", "unit", "range", "flag")})
+    left = outside + doubts(line, flags_used)
+    line.update(why=[*left, "corrected by the user"], status="check" if [why for why in left if why != "no unit"] else "ok")
+
+
 def _alike(name) -> str:
     """One spelling for a name that a reader may have seen as "Alc" instead of "A1c"."""
     return re.sub(r"[^a-z0-9%]", "", str(name or "").casefold()).translate(str.maketrans("lio", "110"))

@@ -1972,7 +1972,9 @@ def _lab_report_steps(ctx, args, labreport):
         raise ToolError("fixes must be a list such as [{\"line\": 3, \"value\": \"4.1\"}]")
     if not all(isinstance(numbers, list) and all(type(n) is int for n in numbers) for numbers in (checked, skip)):
         raise ToolError("checked and skip must be lists of line numbers")
-    confirming, need_rows = args.get("confirm") is True, False
+    if len({f["line"] for f in fixes}) < len(fixes):
+        raise ToolError("fixes names a line twice: put everything the user corrected in it into one entry")
+    confirming, need_rows, again = args.get("confirm") is True, False, False
     if ref:
         draft = labreport.load(ref)
     elif confirming or fixes or checked or skip:
@@ -1988,9 +1990,10 @@ def _lab_report_steps(ctx, args, labreport):
         ref = labreport.ref_of(path)
         with _Store() as store:
             on_file = labreport.saved_count(store.vault, ref)
-        if on_file and labreport.has_draft(ref):  # with the user's corrections; to start anew, take the report out first
-            draft = labreport.load(ref)
-        else:
+        draft = labreport.load(ref) if labreport.has_draft(ref) else None
+        # Once the lines were shown, a new reading by the agent is no longer independent, and corrections would be lost.
+        again = draft is not None and (on_file or any(line.get("listed") for line in draft["lines"]))
+        if not again:
             if mode == "mac" and not labreport.mac_available():
                 raise ToolError("lab_reports is set to 'mac', which needs a Mac, so this report can't be read here. Never read it "
                                 "yourself: the user chose that no model sees the page.")
@@ -2004,19 +2007,12 @@ def _lab_report_steps(ctx, args, labreport):
     if unknown := (set(fixes) | set(checked) | set(skip)) - listed:  # a hidden line is not there
         raise ToolError(f"no line {min(unknown)} in this report")
     parts = ("name", "value", "unit", "range", "flag")
+    flags_used = any(line.get("flag") for line in draft["lines"])
     with _Store() as store:
         for line in draft["lines"]:
             if fix := fixes.get(line["line"]):
                 new = labreport.clean_row({**{k: line.get(k) for k in parts}, **fix})
-                if fix.get("value") is not None and new["value"] != line.get("value"):
-                    line.update(read="user", status="ok", why=["corrected by the user"])
-                    for key in ("other", "mac_name"):
-                        line.pop(key, None)
-                else:  # a right name or unit says nothing about the value: what was doubtful about that stays
-                    line["why"] = [w for w in line["why"] if not (new["name"] != line["name"] and labreport.BESIDE in w)]
-                    if not [w for w in line["why"] if w not in ("no unit", "corrected by the user")]:
-                        line.update(status="ok", why=["corrected by the user"])
-                line.update({k: new[k] for k in parts})
+                labreport.correct(line, new, flags_used)
                 draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
             if line["line"] in skip:
                 line.update(skipped=True, approved=False)
@@ -2075,6 +2071,8 @@ def _lab_report_steps(ctx, args, labreport):
             "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],
             **({"already_saved": draft["saved"]} if draft["saved"] else {}),
             **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
+            **({"read_before": "These are the lines of the first reading, with the corrections since; new rows are not used. To have the "
+                               "report read anew, take it out with remove=true, if the user agrees."} if again else {}),
             "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
                             "read, and the lines that were not read. That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
@@ -2083,7 +2081,7 @@ def _lab_report_steps(ctx, args, labreport):
                             + "Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "
                             "or the user's correction in fixes. If a row may belong to a line's name, ask for the full name and pass it in fixes. "
-                            "A line whose value was not corrected keeps its other doubts, so the user still has to compare it. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
+                            "A corrected line that is still marked check needs its number in checked too, once the user compared all of it. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
 
 
 def _report_day(value):
