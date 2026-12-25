@@ -119,10 +119,10 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   are told apart by name.
 - Diagnostic reports, documents and notes are stored and searchable; imaging studies are kept as metadata. Text
   attachments sent inline are read locally; PDFs and images are only listed, and attachment links are never followed.
-- **Lab reports as PDF, scan or photo** (off by default): set `lab_reports` to `mac` or `both` and give your agent the file's path.
+- **Lab reports as PDF, scan or photo** (off by default): set `lab_reports` to `both` (recommended) or `mac` and give your agent the file's path.
   This Mac reads the report without a connection, and your agent gets the lines it found, as with any other answer. With `both`,
-  your agent's model looks at scans and photos too, so its provider sees the picture, and you have to check fewer lines
-  yourself. A photo that you send in the chat reaches the provider in any case, so give the path if you use `mac`. You see a page with a picture of each line beside what was
+  your agent's model looks at scans and photos too, so you have to check fewer lines yourself, and its provider sees the whole
+  page, with name and date of birth. Choose `mac` if the page must not leave your Mac: then you check every line of a scan or photo. A photo that you send in the chat reaches the provider in any case, so give the path if you use `mac`. You see a page with a picture of each line beside what was
   read; doubtful lines are marked, and nothing is saved before you say yes. "Take that report out again" removes its results.
 - Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
   "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can correct or remove what

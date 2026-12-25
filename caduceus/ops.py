@@ -1960,7 +1960,8 @@ def _lab_report_steps(ctx, args, labreport):
             return {"removed": True, "results": labreport.remove(store.vault, draft)}
     if mode not in ("mac", "both"):
         raise ToolError("Reading lab reports is off. The user can switch it on with the plugin setting lab_reports: "
-                        "'mac' (only this Mac reads the report) or 'both' (the agent's model reads it too).")
+                        "'both' (recommended: the agent's model reads scans and photos too, so its provider sees the "
+                        "page) or 'mac' (only this Mac reads the report).")
     if not allowed(policy, Category.RECORDS):
         raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
     day, fixes, checked = _report_day(args.get("date")), args.get("fixes") or [], args.get("checked") or []

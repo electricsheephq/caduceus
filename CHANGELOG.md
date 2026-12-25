@@ -10,7 +10,8 @@ file's path. You get a page with a picture of each line beside what was read, an
 - **Two readers.** This Mac reads the report with what macOS has, without a connection. With `lab_reports: both`, your agent's
   model reads scans and photos too, before it sees the Mac's reading; its provider then sees the picture. With
   `lab_reports: mac`, only this Mac reads the picture, and your agent gets the lines it found. (A photo that you send in the
-  chat reaches the provider in any case. Give the file's path instead.) A line that the readers see differently, or that doesn't fit its own
+  chat reaches the provider in any case. Give the file's path instead.) We recommend `both`, unless the page, with name and date
+  of birth, must not leave your Mac. A line that the readers see differently, or that doesn't fit its own
   normal range, is marked, and is saved only once you have checked or corrected it.
 - **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 520 needed no question, 200 were
   marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line

@@ -54,6 +54,20 @@ For each file:
    - **If it says `skipped`, it was already imported.**
    - **If it says `failed`, show the error and stop on that file.**
 
+### Lab reports as PDF, scan or photo
+
+This is off until the user switches it on with the plugin setting `lab_reports`; you cannot do that for them. Offer it if
+they have such reports, and say both sides in plain words before they choose:
+- **`both` (recommended):** this Mac and your model read a scan or photo separately, so misreads stand out and the user has
+  fewer lines to check. Your model's provider sees the whole page, with name and date of birth.
+- **`mac`:** only this Mac reads the picture. You get the lines it read, and the user checks every line of a scan or photo.
+  This is the choice if the page, with name and date of birth, must not leave the Mac. They then give you the file's path: a photo sent in
+  the chat has already reached your model.
+
+Most lab portals give PDFs with real text; this Mac reads those alone, whichever they choose. Import a report with
+`caduceus_capture op=lab_report path=<absolute path>`, not with `op=import`. `caduceus-guide` has the steps. Nothing is saved
+before the user has seen the lines and said yes.
+
 ### Health Auto Export
 
 - **JSON export:** in HAE, export metrics as JSON using Manual Export, or an automation that saves JSON files to a
