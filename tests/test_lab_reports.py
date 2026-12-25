@@ -120,6 +120,9 @@ def by_name(answer):
     ("Lyme Ab Weakly Positive Negative", ("Lyme Ab", "Weakly Positive", None, None, "Negative")),
     ("HPV Non Detected Not Detected", ("HPV", "Non Detected", None, None, "Not Detected")),
     ("Lipoprotein (a) 12 nmol/L <75", ("Lipoprotein (a)", "12", None, "nmol/L", "<75")),
+    ("Lp (a) 20 nmol/L <75", ("Lp (a)", "20", None, "nmol/L", "<75")),
+    ("Influenza (A) Negative Negative", ("Influenza (A)", "Negative", None, None, "Negative")),
+    ("Troponin I 0.012 ng/mL <0.04", ("Troponin I", "0.012", None, "ng/mL", "<0.04")),
     ("TSH 1.230 uIU/mL 0.450-4.500", ("TSH", "1.230", None, "uIU/mL", "0.450-4.500")),
     ("Influenza A Not Detected Not Detected", ("Influenza A", "Not Detected", None, None, "Not Detected")),
     ("Free Kappa Light Chains 12.1 mg/L 3.3-19.4", ("Free Kappa Light Chains", "12.1", None, "mg/L", "3.3-19.4")),
@@ -156,7 +159,7 @@ def test_a_printed_line_is_taken_apart(text, expected):
                                   "Base Excess - 2.1 mmol/L -2-2", "HIV-1 RNA less than 20 copies/mL", "Glucose HIGH 80 mg/dL 70-99",
                                   "Glucose * 95 mg/dL 70-99", "Glucose (H) 107 mg/dL 70-99", "Glucose [L] 60 mg/dL 70-99",
                                   "Potassium Hemolyzed 4.4 mmol/L 3.5-5.2", "Potassium Not Performed 4.4 mmol/L 3.5-5.2", "Potassium DNR 4.4 mmol/L 3.5-5.2",
-                                  "Potassium Invalid 4.4 mmol/L 3.5-5.2", "Potassium Clotted 4.4 mmol/L 3.5-5.2",
+                                  "Potassium Invalid 4.4 mmol/L 3.5-5.2", "Potassium Clotted 4.4 mmol/L 3.5-5.2", "Glucose Lipemic 95 mg/dL 70-99", "Glucose Lipaemic 95 mg/dL 70-99",
                                   "Potassium Insufficient 4.4 mmol/L 3.5-5.2", "THC Presumptive Positive Negative", "Appearance Sl Cloudy Clear",
                                   "Protein, UA (A) 2+ Negative", "LDL Unable to calculate 120 mg/dL <100", "Glucose 107 mg/dL 70-99 CH",
                                   "Glucose 107 mg/dL 70-99 ABN", "RF 45 IU/mL <14 POS", "Glucose 107 mg/dL 70-99 TNP", "Glucose 1.2.3x mg/dL 70-99", "Color Yellow Calcium 9.4 mg/dL 8.6-10.2"])
@@ -436,6 +439,19 @@ def test_a_result_the_hospital_corrected_does_not_block_the_others(report):
     assert answer["already_in_the_records"] == [1] and stored()["Glucose"]["value_num"] == 110 and len(stored()) == 6
     answer = report(ref=ref, fixes=[{"line": 1, "value": "109"}], confirm=True)  # another value is another statement
     assert "already_in_the_records" not in answer and answer["results"] == 6
+
+
+def test_a_corrected_result_is_known_also_after_the_lines_got_other_numbers(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+        fhir.ingest(vault, hospital(status="corrected", valueQuantity={"value": 110, "unit": "mg/dL"}), None)
+    report(ref=ref, remove=True, confirm=True)
+    report.read["pages"] = [page([*TABLE[1:], TABLE[0]])]
+    answer = report()
+    assert by_name(answer)["Glucose"]["status"] == "already in the records" and by_name(answer)["Glucose"]["line"] == 6
+    assert report(ref=ref, confirm=True)["results"] == 5 and stored()["Glucose"]["value_num"] == 110
 
 
 def test_a_word_is_known_from_the_records_without_its_unit(report):
