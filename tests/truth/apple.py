@@ -700,8 +700,21 @@ def _read_metrics(home, check, series):
             check.add("MISLABELLED", "metrics-row", f"{metric}: {json.dumps(row)[:600]}")
 
 
-def _read_check(home, check, series, today):
-    """op=check against its stated windows: the last three days, all present, compared with the days before them."""
+def _goes_on(deliveries, day, value, today):
+    """Whether a provider that counted this steps total for the day also has steps from a later one, from what was sent."""
+    said = {(d.provider, key[1]): [] for d in deliveries for key in _days(d.rows) if key[0] == "steps"}
+    for d in deliveries:
+        for key, (total, _) in _days(d.rows).items():
+            if key[0] == "steps":
+                said[d.provider, key[1]].append(total)
+    counted = {provider for (provider, when), totals in said.items() if when == day and any(close(t, value) for t in totals)}
+    ahead = (today + DAY).isoformat()
+    return not counted or any(provider in counted and day < when <= ahead for provider, when in said)
+
+
+def _read_check(home, check, series, today, deliveries):
+    """op=check against its stated windows: the last three days, all present, compared with the days before them;
+    for steps the last three full days, if today has steps too and whoever counted each day goes on after it."""
     answer = home.trend(op="check")
     limits = {"resting_heart_rate": 10, "sleep_hours": 5, "weight": 2, "steps": 0.4}
     rows = {row["metric"]: row for row in answer.get("checked", ())}
@@ -711,8 +724,13 @@ def _read_check(home, check, series, today):
         return
     for metric, limit in limits.items():
         days = {(today - date.fromisoformat(d)).days: p["value"] for d, p in series.get(metric, {}).items()}
-        recent = [v for back, v in days.items() if 0 <= back <= 2]
-        before = [v for back, v in days.items() if 3 <= back <= 30]
+        skip = int(metric == "steps")
+        recent = [v for back, v in days.items() if skip <= back <= 2 + skip]
+        before = [v for back, v in days.items() if 3 + skip <= back <= 30]
+        if metric == "steps" and (0 not in days or not all(
+                _goes_on(deliveries, d, p["value"], today) for d, p in series.get(metric, {}).items()
+                if 1 <= (today - date.fromisoformat(d)).days <= 3)):
+            recent = []
         if metric == "weight":
             before = [v for back, v in days.items() if 7 <= back <= 9]
             value = sum(recent) / len(recent) if len(recent) >= 2 else None
@@ -927,7 +945,7 @@ def check(seed):
             _read_bucket(home, checker, metric, series.get(metric, {}), rng.choice(("week", "week", "month", "day")),
                          start, end)
             _read_metrics(home, checker, series)
-            _read_check(home, checker, series, today)
+            _read_check(home, checker, series, today, order)
     if abroad:
         with Home(config=config, today=today) as home:
             _deliver(home, checker, rng, list(reversed(deliveries)), [], tz, today)

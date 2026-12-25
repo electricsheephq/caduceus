@@ -975,14 +975,12 @@ def trend_tool(ctx, args: dict) -> dict:
         note = None if extended else _refresh_rollups(store, ctx)
         if op == "check":
             result = _lane(_need("health.trends", "daily_check"), store.samples)
-            today = date.today()
+            today = date.fromisoformat(result["today"])
             first = today - timedelta(days=30)
             points = {row["metric"]: _need("health.trends", "_points")(store.samples, row["metric"], first, today)
                       for row in result["checked"]}
             notes = answer_notes(store.vault, store.samples, points, first, today, today)
-            if any(row["metric"] == "steps" and row["recent"] is not None for row in result["checked"]):
-                notes = [*notes, "The recent steps average counts today as a full day although it isn't over, so it can be "
-                                 "far too low: don't call the steps lower than usual because of it."]
+            notes = [*notes, *_need("health.trends", "check_notes")(result["checked"], points, today)]
             return {**result, "notes": notes} if notes else result
         if not metric:
             raise ToolError("give a metric, e.g. weight; op=metrics lists them")

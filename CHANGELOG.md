@@ -2,6 +2,29 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.12.1 — 2026-12-26
+
+**The daily check's steps average changes.** Until now it took today's steps so far for a full day. After two quiet days,
+the first steps of a morning could look like a low day, and a normal week could read "a bit lower than usual".
+
+- **Your number will be different.** `op=check` now averages the last three full days of steps, so it is usually higher
+  than before. Example: 11,147 and 9,023 steps on two full days and 1,528 so far today gave 7,233; now today is left out.
+- **Three quiet full days still say "low".** But a low can show a day later than before, because a day counts once it is
+  over.
+- **It says which days it used,** and it compares steps only when there is a sign that the three days arrived in full: today
+  already has steps, and the app, export or device that counted each day's steps sent some for a later day too. So a phone
+  that last synced yesterday at noon doesn't make yesterday a low day, even if a ring has steps from today.
+- **It says why something was not compared,** for example "resting_heart_rate (needs a value on each of the last 3 days,
+  today included)". Before, that could sound as if there were no data to compare with.
+
+Resting heart rate, sleep and weight are compared as before. The session plan uses the same check, so it changes too.
+
+**Known limits:** If a source sent only part of a day and never the rest, but did send later days, that part counts as a full
+day. The day you make an Apple export is only partly in it. If your answer for that day comes from the export, steps are not
+compared for the next three days, unless you import a newer one.
+
+**Upgrading:** nothing to do, and stored data doesn't change.
+
 ## 0.12.0 — 2026-12-25
 
 **Sync when I ask.** Set `refresh_after_hours`, for example to 3, and a question about recent days first syncs each

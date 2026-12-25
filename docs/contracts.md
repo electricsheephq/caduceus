@@ -137,6 +137,10 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
 def trend_svg(points, *, unit, title, markers=()) -> str
 ```
 
+**`daily_check`:** compares the last 3 days, today included, with the days before (weight: with the days 7 to 9 days ago; sleep: with a
+fixed limit). For steps these are the last 3 full days, and only if today has steps too and whoever counted each
+day's total (an Apple export, Health Auto Export or Oura, or one device of the other apps) has steps on a later day, a sign that the day arrived in full (0.12.1). `op=check` names these days in a note, and in another which metrics it could not compare and what they need. A metric without values in the last 30 days gets no such note.
+
 **`import_apple_health`:**
 - **Run:** the `import_run` lives in the vault; samples go to `samples`.
 - **Parsing:** streams a lone Apple Health XML or a safe XML member from a zip. A single `export.xml` takes
@@ -394,7 +398,7 @@ apart from the fixed breathing disclaimer. Quoted journal text is exempt and rem
 - **Every result carries** `unit`, `source_policy`, `coverage` (with gaps), and `calc_version`.
 - **`notes`** (`series`, `compare` and `check`, only when there is something to say; also printed in the brief) is a list of
   sentences for the reader: a day that is not over, days dated after today, readings left out because their unit has no
-  conversion, the day Apple Health data ends, in `check` that the recent steps average counts today, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
+  conversion, the day Apple Health data ends, in `check` the days of the steps average and which metrics could not be compared, and a source used in the window or the 30 days before it whose latest sync failed or could not read everything.
 - **Source per day.** The highest-ranked provider with data answers a day. On the last day provider `apple` has data for a
   daily-total metric or `sleep_hours`, and only if it ranks best that day, the largest total of any provider answers
   instead, because the export stops during it.
