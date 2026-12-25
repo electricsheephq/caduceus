@@ -38,6 +38,7 @@ Ask which of these they have. They don't need all of them:
 | Living DNA raw data (`.zip` or `.txt`) | Living DNA settings: download raw data. |
 | Promethease report (`.zip` or `.html`) | The report file they downloaded from Promethease. |
 | Apple Health export (`export.zip`) | iPhone Health app → their picture → Export All Health Data, then AirDrop or save it to this machine. If Health Records is connected, the export includes their clinical records. |
+| Lab report as PDF, scan or photo | Their lab's portal, or a photo of the paper. See "Lab reports" below: off until they switch it on. |
 | Health records as FHIR JSON | Patient portals that offer a FHIR or "download my record" export. |
 
 **No files yet?** They can try Caduceus with an invented demo person: they type `/caduceus demo`, wait about a minute,
@@ -56,17 +57,24 @@ For each file:
 
 ### Lab reports as PDF, scan or photo
 
-This is off until the user switches it on with the plugin setting `lab_reports`; you cannot do that for them. Offer it if
-they have such reports, and say both sides in plain words before they choose:
+This is off until the user switches it on with the plugin setting `lab_reports`. Never change it yourself. Offer it if they
+have such reports, and say both sides in plain words before they choose:
 - **`both` (recommended):** this Mac and your model read a scan or photo separately, so misreads stand out and the user has
-  fewer lines to check. Your model's provider sees the whole page, with name and date of birth.
-- **`mac`:** only this Mac reads the picture. You get the lines it read, and the user checks every line of a scan or photo.
-  This is the choice if the page, with name and date of birth, must not leave the Mac. They then give you the file's path: a photo sent in
-  the chat has already reached your model.
+  fewer lines to check. The provider of the model that looks at pictures sees the whole page, with name and date of birth.
+- **`mac`:** only this Mac sees the picture, and the user checks every line of a scan or photo. This is the choice if the page
+  must not leave the Mac as a picture. You still get the lines that were read and the file's name; if a name is printed
+  in the row of a result, it can be in there.
 
-Most lab portals give PDFs with real text; this Mac reads those alone, whichever they choose. Import a report with
-`caduceus_capture op=lab_report path=<absolute path>`, not with `op=import`. `caduceus-guide` has the steps. Nothing is saved
-before the user has seen the lines and said yes.
+This is made for a Mac. On another computer `mac` does not work, and with `both` only your model reads the report, so the
+user checks every line: say so, and don't promise fewer checks.
+
+With `mac`, ask the user to write a few words first and then the file's path. A photo sent in the chat has already reached your
+model, and Hermes also attaches a picture if the message starts with its path.
+
+This Mac reads pages with text in them alone, also a scan whose scanner added a text layer, and you get the lines. With `both`, your model also sees every page that is only a
+picture or is turned, also inside a PDF. Import a report with `caduceus_capture op=lab_report path=<absolute path>`, not with
+`op=import`; `caduceus-guide` has the steps. Never open the report yourself. The only exception are the page pictures that
+`needs_rows` names. Nothing is saved before the user has seen the lines and said yes.
 
 ### Health Auto Export
 

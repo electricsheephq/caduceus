@@ -251,9 +251,17 @@ def test_results_that_were_not_understood_are_counted_also_at_the_edges(report):
     assert answer["unread"] == [{"page": 1, "lines": 1}]
 
 
+def neighbour(answer, name):
+    """The row that may belong to this line's name: the reply asks, and only the check page shows its words."""
+    assert any("may belong to the name: see the check page" in why for why in by_name(answer)[name]["why"])
+    text = labreport.folder(answer["ref"].split(":")[1]).joinpath("check.html").read_text()
+    section = next(part for part in text.split("<section")[1:] if f"<b>{name}</b>" in part)
+    return re.search(r"may belong to the name: ([^<;]*)", section)[1]
+
+
 def test_a_wrapped_name_is_asked(report):
     report.read["pages"] = [page([TABLE[0], ("eGFR If Non-African", "", "", ""), ("American", "88", "mL/min/1.73", ">59")])]
-    assert "eGFR If Non-African" in by_name(report())["American"]["why"][0]
+    assert neighbour(report(), "American") == "eGFR If Non-African"
 
 
 @pytest.mark.parametrize("rows, name, other", [
@@ -261,7 +269,7 @@ def test_a_wrapped_name_is_asked(report):
     ([("Testosterone", "4.5", "ng/dL", "2.0-9.0"), ("(Free)", "", "", "")], "Testosterone", "(Free)")])
 def test_the_other_half_of_a_name_can_hold_a_digit_or_stand_below(report, rows, name, other):
     report.read["pages"] = [page([TABLE[0], *rows, *TABLE[2:]])]
-    assert any(other in why for why in by_name(report())[name]["why"])
+    assert neighbour(report(), name) == other
 
 
 def test_a_flag_in_words_is_kept_and_an_unknown_one_refused(report):
@@ -544,7 +552,31 @@ def test_a_coded_copy_from_the_hospital_does_not_double_the_point(report):
 
 def test_it_is_off_until_the_user_switches_it_on(report):
     del report.ctx.config["lab_reports"]
-    assert "Reading lab reports is off" in report()["error"]
+    assert "Reading lab reports is off" in report()["error"] and "not a Mac" not in report()["error"]
+
+
+def test_without_a_mac_it_says_that_every_line_has_to_be_checked(report, monkeypatch):
+    del report.ctx.config["lab_reports"]
+    monkeypatch.setattr(labreport, "mac_available", lambda: False)
+    assert "not a Mac" in report()["error"] and "checks every line" in report()["error"]
+
+
+@pytest.mark.parametrize("mode", ["mac", "both"])
+def test_the_words_of_a_row_beside_a_result_are_only_on_the_page(report, mode):
+    """It can be the patient's name."""
+    report.ctx.config["lab_reports"] = mode
+    report.read["pages"] = [page([("Jane Example", "", "", ""), *TABLE])]
+    answer = report()
+    text = labreport.folder(answer["ref"].split(":")[1]).joinpath("check.html").read_text()
+    assert "Jane" not in json.dumps(answer) and "may belong to the name: Jane Example" in text
+    assert "the row above may belong to the name: see the check page" in answer["lines"][0]["why"]
+
+
+def test_a_hidden_subject_in_the_row_above_hides_the_line(report):
+    report.read["pages"] = [page([("BRCA1 mutation", "", "", ""), *TABLE])]
+    report.ctx.config["hidden_categories"] = ["cancer_risk"]
+    answer = report()
+    assert answer["withheld"] and "BRCA" not in json.dumps(answer) and TABLE[0][0] not in by_name(answer)
 
 
 def test_a_hidden_subject_is_neither_shown_nor_saved_nor_on_the_page(report):

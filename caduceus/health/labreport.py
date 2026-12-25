@@ -82,6 +82,9 @@ def _suffix(path: Path) -> str:
     raise ReportError("not a PDF or a picture (PNG, JPEG, HEIC, TIFF or WebP)")
 
 
+BESIDE = " may belong to the name: "
+
+
 def mac_available() -> bool:
     return sys.platform == "darwin" and OSASCRIPT.is_file()
 
@@ -314,7 +317,7 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                     more = side == "below" and re.match(r"[a-z(]", text)
                     if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
                             re.search(r":|\d/\d", text) or _looks_like_a_result(text)):
-                        lines[-1].setdefault("beside", []).append(f"the row {side} may belong to the name: {text}")
+                        lines[-1].setdefault("beside", []).append(f"the row {side}{BESIDE}{text}")
             elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
                 unread.append({"page": page["page"], "text": row["text"]})
         if not hits:

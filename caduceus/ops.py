@@ -1961,7 +1961,9 @@ def _lab_report_steps(ctx, args, labreport):
     if mode not in ("mac", "both"):
         raise ToolError("Reading lab reports is off. The user can switch it on with the plugin setting lab_reports: "
                         "'both' (recommended: the agent's model reads scans and photos too, so its provider sees the "
-                        "page) or 'mac' (only this Mac reads the report).")
+                        "page) or 'mac' (only this Mac sees the picture, and the agent gets the lines that were read)."
+                        + ("" if labreport.mac_available() else " This computer is not a Mac: 'mac' does not work here, and "
+                           "with 'both' only the agent's model reads the report, so the user checks every line."))
     if not allowed(policy, Category.RECORDS):
         raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
     day, fixes, checked = _report_day(args.get("date")), args.get("fixes") or [], args.get("checked") or []
@@ -2054,7 +2056,11 @@ def _lab_report_steps(ctx, args, labreport):
             line["listed"] = not line["hidden"]
         labreport.store(draft)
     keep = ("line", "page", *parts, "status", "why", "other")
-    lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])}, **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
+    # A row beside a result can be the patient's name: its words are only on the check page.
+    lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])},
+              **({"why": [w.split(labreport.BESIDE)[0] + labreport.BESIDE + "see the check page" if labreport.BESIDE in w else w
+                          for w in n["why"]]} if n["why"] else {}),
+              **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
              for n in visible]
     return {**base, "needs_confirmation": True, "lines": lines,
             "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],

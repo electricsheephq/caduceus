@@ -121,9 +121,14 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   attachments sent inline are read locally; PDFs and images are only listed, and attachment links are never followed.
 - **Lab reports as PDF, scan or photo** (off by default): set `lab_reports` to `both` (recommended) or `mac` and give your agent the file's path.
   This Mac reads the report without a connection, and your agent gets the lines it found, as with any other answer. With `both`,
-  your agent's model looks at scans and photos too, so you have to check fewer lines yourself, and its provider sees the whole
-  page, with name and date of birth. Choose `mac` if the page must not leave your Mac: then you check every line of a scan or photo. A photo that you send in the chat reaches the provider in any case, so give the path if you use `mac`. You see a page with a picture of each line beside what was
-  read; doubtful lines are marked, and nothing is saved before you say yes. "Take that report out again" removes its results.
+  your agent's model looks at scans and photos too, so you have to check fewer lines yourself, and the provider of the model
+  that looks at pictures sees the whole page, with name and date of birth. Choose `mac` if the page must not leave your Mac as
+  a picture: your agent then gets only the lines that were read and the file's name, and you check every line of a scan or
+  photo. A photo that you send in the chat reaches the provider in any case. With `mac`, write a few words first and then the
+  path, because Hermes attaches a picture if the message starts with its path. This is made for a Mac: on another computer
+  `mac` does not work, and with `both` only the model reads the report, so you check every line. You see a page with a picture of each line
+  beside what was read; doubtful lines are marked, and nothing is saved before you say yes. "Take that report out again"
+  removes its results.
 - Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
   "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can correct or remove what
   you added. "No known allergies" in a record is kept as that statement and its date, never as an allergy. The health
@@ -340,6 +345,7 @@ Your data lives in your Hermes profile's `plugin-data/caduceus/`. It is not encr
 | `unlocked_categories` | none | Sensitive categories you chose to see at `standard` |
 | `research_watch` | on | Lets research-watch runs query Europe PMC and NCBI with gene, drug and topic terms. Genotypes are never sent |
 | `research_topics` | none | Topics to watch besides your genes and medications |
+| `lab_reports` | `off` | `both` (recommended) or `mac`: reads lab reports as PDF, scan or photo (see Imports above) |
 | `vault_hint` | on | Adds the short fixed note to the first health question of each chat (see Accuracy and limits) |
 
 Change them in the plugin settings, or for privacy with `/caduceus` commands.

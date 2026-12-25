@@ -11,7 +11,8 @@ LOG = logging.getLogger("caduceus")
 
 NEVER_READ = (
     "Never open or read the user's DNA, health or records files yourself: pass the file's absolute path to "
-    "caduceus_capture op=import and query the vault with these tools."
+    "caduceus_capture op=import (op=lab_report for a laboratory report as PDF or photo) and query the vault with these tools. "
+    "The only exception is a page picture that op=lab_report names in needs_rows."
 )
 MEDICATION_RULE = ("Never suggest starting, stopping or changing a medication or its dose; for any medication "
                    "decision, say to talk to the prescriber.")
