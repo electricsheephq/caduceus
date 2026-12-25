@@ -62,6 +62,13 @@ def test_the_brief_lists_it_and_keeps_it_out_of_the_chart(chart):  # noqa: F811
     assert "Not in the chart: 1 recorded with a sign or in words; 1 recorded without a unit." in chart.page()
 
 
+def test_its_range_is_not_called_another_unit(chart):  # noqa: F811
+    limits = [{"low": {"value": 70, "unit": "mg/dL"}, "high": {"value": 99, "unit": "mg/dL"}}]
+    chart(lab(100, LDL, "2024-01-02", name="LDL", rid="a", referenceRange=limits), whole(166, "2024-03-02", "c", referenceRange=limits))
+    page = chart.page()
+    assert "100 mg/dL 70 to 99" in page and "166 (no unit) not comparable: the result has no unit" in page and "different units" not in page
+
+
 def test_the_session_plan_gives_it_no_unit(chart):  # noqa: F811
     chart(lab(100, LDL, "2024-01-02", name="LDL", rid="a"), whole(166, "2024-03-02", "c"))
     plan = ops.capture_tool(chart.ctx, {"op": "session_plan"})

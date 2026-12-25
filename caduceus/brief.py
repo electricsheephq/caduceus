@@ -508,7 +508,8 @@ def _result_day(when, fhir) -> str:
 
 def _point_range(point) -> str:
     if point.get("reference_range_mismatch"):
-        return "not comparable: different units"
+        bare = point.get("value") is not None and not point.get("unit")
+        return "not comparable: the result has no unit" if bare else "not comparable: different units"
     if point.get("reference_range_by_group"):
         return "given per group, such as sex or age"
     return _range(point.get("reference_range"))
