@@ -52,8 +52,8 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
 - If an older withdrawal with the same time is imported after a newer version of the result, the newer version goes, until an
   export shows by the same kind of date that it is newer.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
-- Before 0.13.0, two records with a titer, a range or yes and no shared one row without a value. If both are withdrawn, only the
-  one whose record was kept surely stays away when an older file is imported.
+- Before 0.13.0, two records with a whole number, a titer, a range or yes and no shared one row without a value. If the one
+  whose record was not kept is withdrawn and the withdrawal doesn't name its value, an older file can bring that result back.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
   was on file.
