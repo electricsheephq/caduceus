@@ -47,4 +47,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.10:** connect your own phone app through the `caduceus-phone/1` contract.
 - **0.11:** allergies and past operations (#29), days a Health Auto Export sync could not read are asked for again (#37), and wrong numbers fixed after a test with invented people. Every pull request now repeats that test on a small scale.
 - **0.12:** sync when I ask, an opt-in setting: a question about recent days first syncs sources whose data is too old.
-- **0.13:** whole numbers, titers, ranges and yes or no from hospital files keep their value, and an answer says when an import left entries out.
+- **0.13:** whole numbers, titers, ranges and yes or no from hospital files keep their value, and an answer says when an import left out entries marked as withdrawn, ruled out or not done.
