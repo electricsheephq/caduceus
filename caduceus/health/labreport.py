@@ -277,14 +277,21 @@ def doubts(line, flags_used=True) -> list[str]:
     return out
 
 
+# The doubts that a corrected name, unit or flag can settle while the value stays as it was read.
+_SETTLED = ("the name may go on in the next row", "unknown unit", "outside the printed range, but not marked", "no unit")
+
+
 def correct(line, new, flags_used) -> None:
-    """Put the user's corrections into a line. The line is judged anew by itself; what another reader or a neighbouring row said
-    against it stays until the user has compared the line, because a right name says nothing about the value."""
-    own = {*doubts(line, True), "corrected by the user"}
-    outside = [why for why in line["why"] if why not in own and not (BESIDE in why and new["name"] != line["name"])]
+    """Put the user's corrections into a line. What another reader or a neighbouring row said against it stays until the user has
+    compared the line. So does every doubt about the value, unless the value itself was corrected: "yes, that is the normal
+    range" must not turn that range into a result."""
+    settled = doubts(line) if _value(new)[:2] != _value(line)[:2] else _SETTLED
+    stays = [why for why in line["why"] if why not in settled and why != "corrected by the user"
+             and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"]))]
     line.update({k: new[k] for k in ("name", "value", "unit", "range", "flag")})
-    left = outside + doubts(line, flags_used)
-    line.update(why=[*left, "corrected by the user"], status="check" if [why for why in left if why != "no unit"] else "ok")
+    left = list(dict.fromkeys(stays + doubts(line, flags_used)))
+    doubtful = any(why != "no unit" for why in left)  # then an earlier yes to this line doesn't cover it any more
+    line.update(why=[*left, "corrected by the user"], status="check" if doubtful else "ok", recheck=doubtful)
 
 
 def _alike(name) -> str:
@@ -637,7 +644,7 @@ def save(vault, draft, numbers) -> int:
             raise ReportError(f"{len(missing)} of the lines could not be saved, so nothing was changed")
     draft["saved"] = sorted(line["line"] for line in chosen)
     for line in chosen:
-        line["approved"] = True
+        line.update(approved=True, recheck=False)
     store(draft)
     return len(_rows_of(vault, draft["ref"]))
 

@@ -307,14 +307,38 @@ def test_a_corrected_value_does_not_vouch_for_the_unit_and_the_name(report):
     (("Glucose", "1321", "mg/dL", "70 - 99"), {"value": "1321.0"}, ["far outside the printed range"]),
     (("Glucose", "1321", "mg/dL", "70 - 99"), {"unit": "mg/L"}, ["far outside the printed range"]),
     (("Testosterone,", "4.5", "ng/dL", "2.0 - 9.0"), {"name": "Testosterone, Free"}, []),
-    (("Glucose", "88", "mgdL", "70 - 99"), {"unit": "mg/dL"}, [])])
+    (("Glucose", "88", "mgdL", "70 - 99"), {"unit": "mg/dL"}, []),
+    (("LDL-C", "<100", "mg/dL", ""), {"range": "<100"}, ["this may be the normal range, not the result"]),
+    (("LDL-C", "<100", "mg/dL", ""), {"value": "88", "range": "<100"}, []),
+    (("LDL-C", "<100", "mg/dL", ""), {"value": "<100.0", "range": "<100"}, ["this may be the normal range, not the result"]),
+    (("Glucose", "1321", "mg/dL", "70 - 99"), {"value": "1421"}, ["far outside the printed range"]),
+    (("CK", "1.250", "U/L", "<190"), {"value": "1250"}, ["far outside the printed range"]),
+    (("Vitamin D", "3", "<4", "ng/mL"), {"name": "Vitamin D3", "range": "<4", "unit": "ng/mL"}, None),
+    (("Glucose", "1321", "mg/dL", "70 - 99"), {"range": "700 - 1990"}, ["far outside the printed range"])])
 def test_a_corrected_line_is_judged_anew(report, row, fix, left):
     report.read["pages"] = [page([row, *TABLE[1:]])]
     answer = report()
     assert answer["lines"][0]["status"] == "check"
     line = report(ref=answer["ref"], fixes=[{"line": 1, **fix}])["lines"][0]
-    assert [w for w in line["why"] if w != "corrected by the user" and "not marked" not in w] == left
-    assert line["status"] == ("check" if left else "ok")
+    if left is not None:
+        assert [w for w in line["why"] if w != "corrected by the user" and "not marked" not in w] == left
+    assert line["status"] == ("ok" if left == [] else "check")
+
+
+def test_an_earlier_yes_does_not_cover_a_doubtful_correction(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    assert report(ref=ref, fixes=[{"line": 3, "value": "42"}])["lines"][2]["status"] == "check"
+    for _ in range(2):  # the second call can't slip through either
+        assert "line 3 was corrected" in report(ref=ref, confirm=True)["error"] and stored()["Potassium"]["value_num"] == 3.2
+    assert report(ref=ref, confirm=True, checked=[3])["saved"] and stored()["Potassium"]["value_num"] == 42
+    assert report(ref=ref, confirm=True)["saved"]  # compared once is enough
+
+
+def test_another_spelling_of_the_name_does_not_answer_the_row_above(report):
+    report.read["pages"] = [page([TABLE[0], ("eGFR If Non-African", "", "", ""), ("American", "88", "mL/min/1.73", ">59")])]
+    line = report(ref=report()["ref"], fixes=[{"line": 2, "name": "american"}])["lines"][1]
+    assert line["status"] == "check" and "belong to the name" in line["why"][0]
 
 
 def test_a_line_named_twice_in_fixes_is_refused(report):
