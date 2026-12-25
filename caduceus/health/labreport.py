@@ -32,7 +32,7 @@ _FLAGS = {"h": "High", "hh": "High", "high": "High", "↑": "High", "l": "Low", 
           "a": "Abnormal", "abnormal": "Abnormal", "*": "Abnormal"}
 _NUM = r"(?:\d+(?:[.,]\d+)*|\.\d+)"
 _WORD = (r"(?:(?:slightly|very|dark|pale|light|weakly|strongly|faintly|moderately)\s)?"
-         r"(?:non[- ]?reactive|not (?:detected|present|reactive|seen)|none (?:seen|detected|present)|negative|positive|detected|reactive|trace|normal|abnormal|absent|present"
+         r"(?:non[- ]?(?:reactive|detected)|not (?:detected|present|reactive|seen)|none (?:seen|detected|present)|negative|positive|detected|reactive|trace|normal|abnormal|absent|present"
          r"|small|moderate|large|few|many|rare|[1-4]\+|1:\d+|yellow|amber|straw|clear|cloudy|hazy|turbid)")
 _VALUE = re.compile(rf"(?:(?P<sign>[<>≤≥]=?)\s?|(?P<minus>-))?(?P<num>{_NUM})(?:\(?(?P<glued>HH|LL|H|L|A|\*)\)?)?(?=\s|$)|(?P<word>{_WORD})(?=\s|$)", re.I)
 _RANGE = re.compile(rf"\(?\s*(?:(?P<low>-?{_NUM})\s*(?:-|–|—|to)\s*(?P<high>-?{_NUM})|(?P<op><=?|>=?|≤|≥)\s*(?P<one>{_NUM}))\s*\)?(?=\s|$)")
@@ -48,10 +48,11 @@ _LAB_CODE = re.compile(r"(?<!\S)0\d(?=\s|$)")  # "01": which laboratory did the 
 _NAME_NUMBER = re.compile(r"25(?= OH\b)|\d[\d,]*-[A-Za-z]{2,}\S*", re.I)  # numbers that belong to a test's own name
 _AFTER = {"b": r"1|2|6|12", "ca": r"125|19-9|15-3|27[.-]29", "omega": r"3|6"}
 _NOT_A_NAME = re.compile(r"see|note|comment|tnp|qns|dnr|pending|cancell?ed|n/a|less|greater|than|above|below|not|none|unable|invalid|"
+                         r"clotted|insufficient|rejected|lip[ae]emic|previous|prior|presumptive|sl|"
                          r"hemoly[sz]ed|[^A-Za-z0-9]+", re.I)
 # "Collagen Type 1", "IgG Subclass 4", "CKD Stage 5": a small number behind these belongs to the name.
-_NUMBERED = re.compile(r"\b(?:type|subclass|class|stage|grade|group|day|week|trimester|(?<!rheumatoid )factor|interleukin|il|igf|hpv|hsv|cd|hour)$", re.I)
-_CELLS = re.compile(r"(?:cel\w*)?/(?:[uµμ]l|mm3|mm³|cumm)", re.I)
+_NUMBERED = re.compile(r"\b(?:(?:sub|sero)?type|(?:sub)?class|stage|grade|group|day|week|trimester|(?<!rheumatoid )factor|interleukin|il|igf|hpv|hsv|htlv|cd|hour)$", re.I)
+_CELLS = re.compile(r"(?:c[eé]l\w*)?/(?:[uµμ]l|mm3|mm³|cumm)", re.I)
 _NOT_ESTABLISHED = re.compile(r"not estab(?:\.|lished)?(?=\s|$)", re.I)
 # Words of the explanations that laboratories print under a result.
 _EXPLAINS = re.compile(r"deficien|optimal|desirable|target|goal|\brisk|reference|\brange|diabet|borderline|therapeutic|interpret|should|"
@@ -161,7 +162,8 @@ def _split(text):
         if i and (match := _VALUE.match(rest)):
             return name, match, rest[match.end():].strip(" |")
         # A flag before the value; but "A" is part of a name there: "Vitamin A", "Lipoprotein (a)".
-        flag = i and (bare := word.strip("()[]").casefold()) in _FLAGS and bare != "a" and _VALUE.match(" ".join(words[i + 1:]))
+        bare = word.strip("()[]").casefold()
+        flag = i and bare in _FLAGS and (bare != "a" or word != "A" and not before.endswith("lipoprotein")) and _VALUE.match(" ".join(words[i + 1:]))
         if flag or not re.match(r"[A-Za-zµμα-ω(\[%#&/]", word) or _NOT_A_NAME.fullmatch(word.strip(":,.")):
             return name, None, rest
     return " ".join(words), None, ""
@@ -250,7 +252,9 @@ def doubts(line, flags_used=True) -> list[str]:
         return out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"]
     # Without a unit "1.015" is a density or a pH, but "250.000" can be a count of cells.
     thousands = r"\d{1,3}(?:\.\d{3})+" if _CELLS.fullmatch(unit) else r"\d{2,3}(?:\.\d{3})+" if not unit else None
-    if thousands and any(re.fullmatch(thousands, n) for n in re.findall(_NUM, f"{printed} {line.get('range')}")):
+    grouped = lambda text, form: any(re.fullmatch(form, n) for n in re.findall(_NUM, str(text or "")))
+    if thousands and grouped(f"{printed} {line.get('range')}", thousands) or (  # "CK 1.250 U/L <190", but not "TSH 1.230 0.450-4.500"
+            unit and grouped(printed, r"\d{1,3}(?:\.\d{3})+") and not grouped(line.get("range"), r"\d+\.\d{3}")):
         out.append("a point can mean thousands here")
     low, high = bounds.get("low"), bounds.get("high")
     if not sure:
@@ -579,15 +583,18 @@ def known(vault, draft, line) -> bool:
     """Whether another record already has this result: same name, day, value and unit."""
     if not draft["date"]:
         return False
-    if vault.execute("SELECT 1 FROM observation, json_each(raw_json,'$._caduceus.superseded') s WHERE s.key=?",
-                     (resource(draft, line)["id"],)).fetchone():
+    document = resource(draft, line)
+    system, code, name = fhir._concept(document["code"], loinc=True)
+    number, text, unit = fhir._observation_value(document)
+    key = fhir._observation_key(system, code, draft["date"], number, text, unit, False, name)
+    if vault.execute("SELECT 1 FROM observation, json_each(raw_json,'$._caduceus.superseded') s WHERE s.key=? AND s.value=?",
+                     (document["id"], key)).fetchone():
         return True  # the hospital sent this result too and has corrected it since
-    number, text, _ = fhir._observation_value(resource(draft, line))
     same = lambda row: _plain(row["value_num"], row["value_text"]) == _plain(number, text)
     rows = vault.execute("SELECT name,value_num,value_text,unit,raw_json FROM observation WHERE substr(effective_at,1,10)=?", (draft["date"],))
     return any(fhir._normalized_name(r["name"]) == fhir._normalized_name(line["name"])
                and same(r)
-               and fhir.same_unit(r["unit"]) == fhir.same_unit(line.get("unit"))
+               and fhir.same_unit(r["unit"]) == fhir.same_unit(unit)
                and any(f"{PREFIX}{draft['ref']}-" not in i for i in fhir._resource_ids(json.loads(r["raw_json"])) or {""}) for r in rows)
 
 

@@ -118,6 +118,9 @@ def by_name(answer):
     ("Appearance Slightly Cloudy Clear", ("Appearance", "Slightly Cloudy", None, None, "Clear")),
     ("Color Dark Yellow Yellow", ("Color", "Dark Yellow", None, None, "Yellow")),
     ("Lyme Ab Weakly Positive Negative", ("Lyme Ab", "Weakly Positive", None, None, "Negative")),
+    ("HPV Non Detected Not Detected", ("HPV", "Non Detected", None, None, "Not Detected")),
+    ("Lipoprotein (a) 12 nmol/L <75", ("Lipoprotein (a)", "12", None, "nmol/L", "<75")),
+    ("TSH 1.230 uIU/mL 0.450-4.500", ("TSH", "1.230", None, "uIU/mL", "0.450-4.500")),
     ("Influenza A Not Detected Not Detected", ("Influenza A", "Not Detected", None, None, "Not Detected")),
     ("Free Kappa Light Chains 12.1 mg/L 3.3-19.4", ("Free Kappa Light Chains", "12.1", None, "mg/L", "3.3-19.4")),
     ("Vitamin A 45.2 ug/dL 20.1-62.0", ("Vitamin A", "45.2", None, "ug/dL", "20.1-62.0")),
@@ -153,7 +156,9 @@ def test_a_printed_line_is_taken_apart(text, expected):
                                   "Base Excess - 2.1 mmol/L -2-2", "HIV-1 RNA less than 20 copies/mL", "Glucose HIGH 80 mg/dL 70-99",
                                   "Glucose * 95 mg/dL 70-99", "Glucose (H) 107 mg/dL 70-99", "Glucose [L] 60 mg/dL 70-99",
                                   "Potassium Hemolyzed 4.4 mmol/L 3.5-5.2", "Potassium Not Performed 4.4 mmol/L 3.5-5.2", "Potassium DNR 4.4 mmol/L 3.5-5.2",
-                                  "Potassium Invalid 4.4 mmol/L 3.5-5.2", "LDL Unable to calculate 120 mg/dL <100", "Glucose 107 mg/dL 70-99 CH",
+                                  "Potassium Invalid 4.4 mmol/L 3.5-5.2", "Potassium Clotted 4.4 mmol/L 3.5-5.2",
+                                  "Potassium Insufficient 4.4 mmol/L 3.5-5.2", "THC Presumptive Positive Negative", "Appearance Sl Cloudy Clear",
+                                  "Protein, UA (A) 2+ Negative", "LDL Unable to calculate 120 mg/dL <100", "Glucose 107 mg/dL 70-99 CH",
                                   "Glucose 107 mg/dL 70-99 ABN", "RF 45 IU/mL <14 POS", "Glucose 107 mg/dL 70-99 TNP", "Glucose 1.2.3x mg/dL 70-99", "Color Yellow Calcium 9.4 mg/dL 8.6-10.2"])
 def test_what_is_no_clear_result_is_not_taken_for_one(text):
     assert labreport.parse_line(text) is None
@@ -165,7 +170,10 @@ def test_what_is_no_clear_result_is_not_taken_for_one(text):
     ("HDL-C <100 mg/dL", "may be the normal range"), ("Platelets 250.000 /uL 150.000-400.000", "point can mean thousands"),
     ("Leukocytes 6.500 /uL 4.000-10.000", "point can mean thousands"), ("Glucose 95 N/A 70-99", "unknown unit"),
     ("Platelets 250.000 cells/uL 150.000-400.000", "point can mean thousands"), ("Platelets 250.000 cel/mm3 150.000-400.000", "point can mean thousands"),
-    ("Leukocytes 6.500 4.000-10.000", "point can mean thousands"), ("Potassium 3.2 mmol/ L 3.5-5.1", "unknown unit"),
+    ("Leukocytes 6.500 4.000-10.000", "point can mean thousands"), ("CK 1.250 U/L <190", "point can mean thousands"),
+    ("CK 1.250* U/L <190", "point can mean thousands"), ("NT-proBNP 1.250 pg/mL <125", "point can mean thousands"),
+    ("Ferritin 1.250 ng/mL 30-400", "point can mean thousands"), ("Leucocitos 6.500 células/µL 4.000-10.000", "point can mean thousands"),
+    ("HTLV 1 <0.90 index", "belong to the name"), ("Potassium 3.2 mmol/ L 3.5-5.1", "unknown unit"),
     ("ESR 25 mm/1 h 0-20", "unknown unit"), ("Collagen Type 1 <150 pg/mL", "belong to the name"), ("IgG Subclass 4 <86 mg/dL", "belong to the name"),
     ("Interleukin 6 <2.0 pg/mL", "belong to the name"), ("Vitamin D 3 <4 ng/mL", "belong to the name"), ("CKD Stage 5 <15 mL/min/1.73", "explanation"),
     ("Class 0 <0.10 kU/L", "belong to the name"), ("Tanner Stage 2 1.0-5.0 ng/dL", "explanation"), ("Trimester 1 0.1-4.0 mIU/L", "explanation"),
@@ -426,6 +434,22 @@ def test_a_result_the_hospital_corrected_does_not_block_the_others(report):
         fhir.ingest(vault, hospital(status="corrected", valueQuantity={"value": 110, "unit": "mg/dL"}), None)
     answer = report(ref=ref, confirm=True)
     assert answer["already_in_the_records"] == [1] and stored()["Glucose"]["value_num"] == 110 and len(stored()) == 6
+    answer = report(ref=ref, fixes=[{"line": 1, "value": "109"}], confirm=True)  # another value is another statement
+    assert "already_in_the_records" not in answer and answer["results"] == 6
+
+
+def test_a_word_is_known_from_the_records_without_its_unit(report):
+    report.read["pages"] = [page([*TABLE, ("Protein", "Negative", "mg/dL", "Negative")])]
+    sent = {k: v for k, v in hospital(code={"text": "Protein"}, valueString="Negative").items() if k != "valueQuantity"}
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, sent, None)
+    assert by_name(report())["Protein"]["status"] == "already in the records"
+
+
+def test_leaving_out_every_line_points_to_undo(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    assert "remove=true" in report(ref=ref, skip=[1, 2, 3, 4, 5, 6], confirm=True)["error"] and len(stored()) == 6
 
 
 def test_a_urine_result_does_not_take_the_place_of_the_blood_result(report):

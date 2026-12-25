@@ -2037,6 +2037,8 @@ def _lab_report_steps(ctx, args, labreport):
                 raise ToolError("the day of the blood draw is missing: ask the user and pass it as date. Never guess it.")
             if not ready and visible and all(n["known"] for n in visible):
                 raise ToolError("every result of this report is already in the records")
+            if not ready and visible and all(n["known"] or n.get("skipped") for n in visible):
+                raise ToolError("every line is left out, so nothing was changed. To take a saved report out, use remove=true")
             if not ready:
                 raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
             saved = labreport.save(store.vault, draft, ready)
