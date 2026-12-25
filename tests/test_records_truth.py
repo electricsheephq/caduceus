@@ -536,7 +536,8 @@ def test_the_brief_says_how_many_results_it_leaves_out(chart):
           lab(99, "13457-7", "2025-03-02", None, "LDL", "none"), lab(1, "13457-7", "2025-04-02", None, "LDL", "blank", valueQuantity={}))
     page = chart.page()
     assert "2023-01-02 113 mg/dL" in page and "2011-01-02" not in page
-    assert "Results not shown: 2 older; 2 in mmol/L; 1 with no unit; 1 with no readable value." in page
+    assert "2025-03-02 99 (no unit)" in page
+    assert "Results not shown: 3 older; 2 in mmol/L; 1 with no readable value." in page
     reply = chart.ask("LDL")
     assert len(reply["points"]) == 14 and reply["other_units"] == {"mmol/L": 2, "unknown": 2}
 

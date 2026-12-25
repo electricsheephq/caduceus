@@ -1030,6 +1030,8 @@ class Checker:
         shown = set()
         for day, value, *_ in rows:
             text, _, unit = value.partition(" ")
+            bare = unit == "(no unit)"  # allowed only beside a result that was sent without one
+            unit = "" if bare else unit
             if not text:
                 self.report("brief", "blank", None, f"brief prints {label} {day} with an empty result")
                 continue
@@ -1044,7 +1046,7 @@ class Checker:
                 number = None
 
             def fits(copy, *, exact):
-                if written(copy) != day or (copy.text in ("<", ">")) != bool(sign):
+                if written(copy) != day or (copy.text in ("<", ">")) != bool(sign) or bare and copy.unit:
                     return False
                 want = copy.num if (unit or None) == copy.unit or not unit else canon(copy.draw.lab, copy.num, copy.unit)
                 got = number if (unit or None) == copy.unit or not unit else canon(copy.draw.lab, number, unit)

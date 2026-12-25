@@ -446,7 +446,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             label = series["name"]
         points = [p for p in series.get("points") or [] if p.get("value") is not None or p.get("value_text")]
         points += [p for p in series.get("unplotted_points") or []  # "<9.1", "Negative"
-                   if p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points]
+                   if p.get("unit_note") or (p.get("value_text") and p.get("unit") in (None, "", series.get("unit")) and p not in points)]
         points.sort(key=lambda p: fhir._instant(p["date"]))
         for p in (p for p in points if p.get("converted_from")):  # only these are rounded, never a recorded number
             p["value"], *limits = (n if n is None else round(n, 2) for n in (p["value"], *p["reference_range"].values()))
@@ -462,7 +462,7 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
         others = f"<p class='note'>Also on file, not shown here: {_e(others)}</p>" if others else ""
         if series.get("specimen_note"):
             others = f"<p class='note'>{_e(series['specimen_note'])}</p>" + others
-        blank = [p for p in series.get("unplotted_points") or [] if not p.get("value_text")]
+        blank = [p for p in series.get("unplotted_points") or [] if p.get("value") is None and not p.get("value_text")]
         units = Counter(series.get("other_units") or {})
         units.subtract(p.get("unit") or "unknown" for p in (*points, *blank) if p.get("unit") != series.get("unit"))
         left = {"older": len(points) - 12, **{f"in {u}" if u != "unknown" else "with no unit": n for u, n in units.items()},
@@ -477,14 +477,16 @@ def _labs_section(vault, policy, lab_codes=None) -> tuple[str, int]:
             continue
         unit = series.get("unit") if isinstance(series.get("unit"), str) else ""
         chart = ""
-        numbers = [abs(p["value"]) for p in points if p.get("value") is not None]
+        plotted = [p for p in points if not p.get("unit_note")]
+        numbers = [abs(p["value"]) for p in plotted if p.get("value") is not None]
         if trends_mod is not None and unit and len(numbers) > 1 and max(numbers) >= 0.1:  # its axis has two decimals
-            chart = f"<div class='chart'>{trends_mod.trend_svg(points, unit=unit, title=f'{label} over time')}</div>"
-            if words := len(points) - len(numbers):
-                chart += f"<p class='note'>Not in the chart: {words} recorded with a sign or in words.</p>"
+            chart = f"<div class='chart'>{trends_mod.trend_svg(plotted, unit=unit, title=f'{label} over time')}</div>"
+            left_out = ((len(plotted) - len(numbers), "recorded with a sign or in words"), (len(points) - len(plotted), "recorded without a unit"))
+            if words := "; ".join(f"{n} {how}" for n, how in left_out if n):
+                chart += f"<p class='note'>Not in the chart: {words}.</p>"
         rows = "".join(
             f"<tr><td>{_e(_result_day(p['date'], fhir))}</td><td>"
-            f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or '')}</td>"
+            f"{_value(p['value']) if p.get('value') is not None else _e(p.get('value_text'))} {_e(p.get('unit') or ('(no unit)' if p.get('unit_note') else ''))}</td>"
             f"<td>{_e(_point_range(p))}</td><td>{_e(p.get('interpretation') or '')}</td></tr>"
             for p in points[-12:])
         blocks.append(f"<div class='panel'><h3>{_e(label)}</h3>{chart}<table><tr><th>Date</th><th>Result</th>"

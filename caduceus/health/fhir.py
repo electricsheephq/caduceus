@@ -1844,7 +1844,10 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     votes = known_units or units
     unit = votes.most_common(1)[0][0] if votes else next((p["unit"] for p in points if p["unit"]), None)
     other_units = {u or "unknown": n for u, n in Counter(p["unit"] for p in points).items() if u != unit}
-    unplotted = [p for p in points if p["value"] is None or (include_other_units and p["unit"] != unit)]
+    for p in points:  # a number without a unit is listed beside the series and says so: which unit is meant isn't known
+        if unit and not p["unit"] and p["value"] is not None:
+            p["unit_note"] = "recorded without a unit"
+    unplotted = [p for p in points if p["value"] is None or "unit_note" in p or (include_other_units and p["unit"] != unit)]
     points = [p for p in points if p["unit"] == unit]
     covered = coverage([p["date"] for p in points], start, end)
     if partial := sorted(p["date"] for p in points if len(p["date"]) < 10):  # no day is invented for them

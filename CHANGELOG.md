@@ -2,6 +2,12 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.14.2 — 2026-12-30
+
+**A lab result without a unit is shown, not only counted** (#102). Some hospitals send a result as a bare whole number. Beside
+results in mg/dL, a glucose of 166 was only "1 with no unit". Now the answer and the brief list it with its date and say that
+it was recorded without a unit. It still never joins the other results or the chart, because nobody can tell which unit is meant.
+
 ## 0.14.1 — 2026-12-29
 
 Six small faults in lab names, the overview and the brief's chart (#102). All were found with invented people.
