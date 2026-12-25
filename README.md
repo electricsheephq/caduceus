@@ -123,10 +123,10 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   This Mac reads the report without a connection, and your agent gets the lines it found, as with any other answer. With `both`,
   your agent's model looks at scans and photos too, so you have to check fewer lines yourself, and the provider of the model
   that looks at pictures sees the whole page, with name and date of birth. Choose `mac` if the page must not leave your Mac as
-  a picture: your agent then gets only the lines that were read and the file's name, and you check every line of a scan or
-  photo. A photo that you send in the chat reaches the provider in any case. With `mac`, write a few words first and then the
+  a picture: your agent then gets only the lines that were read (a name printed in such a line too) and the file's name, and you check every line that was read from a
+  picture. A photo that you send in the chat reaches the provider in any case. With `mac`, write a few words first and then the
   path, because Hermes attaches a picture if the message starts with its path. This is made for a Mac: on another computer
-  `mac` does not work, and with `both` only the model reads the report, so you check every line. You see a page with a picture of each line
+  `mac` does not work, and with `both` only the model reads, photos but no PDFs, and you check every line. You see a page with a picture of each line
   beside what was read; doubtful lines are marked, and nothing is saved before you say yes. "Take that report out again"
   removes its results.
 - Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",

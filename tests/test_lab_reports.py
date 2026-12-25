@@ -253,7 +253,7 @@ def test_results_that_were_not_understood_are_counted_also_at_the_edges(report):
 
 def neighbour(answer, name):
     """The row that may belong to this line's name: the reply asks, and only the check page shows its words."""
-    assert any("may belong to the name: see the check page" in why for why in by_name(answer)[name]["why"])
+    assert any("may belong to the name: the user can see it on the check page" in why for why in by_name(answer)[name]["why"])
     text = labreport.folder(answer["ref"].split(":")[1]).joinpath("check.html").read_text()
     section = next(part for part in text.split("<section")[1:] if f"<b>{name}</b>" in part)
     return re.search(r"may belong to the name: ([^<;]*)", section)[1]
@@ -261,7 +261,11 @@ def neighbour(answer, name):
 
 def test_a_wrapped_name_is_asked(report):
     report.read["pages"] = [page([TABLE[0], ("eGFR If Non-African", "", "", ""), ("American", "88", "mL/min/1.73", ">59")])]
-    assert neighbour(report(), "American") == "eGFR If Non-African"
+    answer = report()
+    assert neighbour(answer, "American") == "eGFR If Non-African" and "ask for the full name" in answer["instruction"]
+    line = by_name(answer)["American"]["line"]
+    fixed = report(ref=answer["ref"], fixes=[{"line": line, "name": "eGFR If Non-African American"}])
+    assert by_name(fixed)["eGFR If Non-African American"]["status"] == "ok"
 
 
 @pytest.mark.parametrize("rows, name, other", [
@@ -569,7 +573,7 @@ def test_the_words_of_a_row_beside_a_result_are_only_on_the_page(report, mode):
     answer = report()
     text = labreport.folder(answer["ref"].split(":")[1]).joinpath("check.html").read_text()
     assert "Jane" not in json.dumps(answer) and "may belong to the name: Jane Example" in text
-    assert "the row above may belong to the name: see the check page" in answer["lines"][0]["why"]
+    assert "the row above may belong to the name: the user can see it on the check page" in answer["lines"][0]["why"]
 
 
 def test_a_hidden_subject_in_the_row_above_hides_the_line(report):
@@ -662,12 +666,28 @@ def test_other_files_are_refused(report, tmp_path):
     assert "not a PDF or a picture" in report(path=str(tmp_path / "a.pdf"))["error"]
 
 
-def test_without_a_mac_the_agents_reading_is_checked_line_by_line(report, monkeypatch):
+def test_without_a_mac_the_agents_reading_is_checked_line_by_line(report, monkeypatch, tmp_path):
     monkeypatch.setattr(labreport, "mac_available", lambda: False)
     monkeypatch.setattr(labreport, "read_on_mac", lambda *_: pytest.fail("no Mac"))
-    assert "needs a Mac" in report()["error"]
-    answer = report(rows=ROWS, date="2025-03-14")
+    pdf = report()["error"]
+    assert "can only be read on a Mac" in pdf and "rows" not in pdf
+    photo = tmp_path / "photo.png"
+    photo.write_bytes(b"\x89PNG\r\n\x1a\n made up")
+    assert "Look at it yourself" in report(path=str(photo))["error"]
+    answer = report(path=str(photo), rows=ROWS, date="2025-03-14")
     assert {line["status"] for line in answer["lines"]} == {"check"}
+
+
+@pytest.mark.parametrize("rows", [None, ROWS])
+def test_with_mac_on_another_computer_the_agent_is_never_asked_to_read(report, monkeypatch, rows):
+    report.ctx.config["lab_reports"] = "mac"
+    monkeypatch.setattr(labreport, "mac_available", lambda: False)
+    answer = report(**({"rows": rows} if rows else {}))
+    assert "Never read it yourself" in answer["error"] and "lines" not in answer
+
+
+def test_the_check_page_is_for_the_user(report):
+    assert "never open it yourself" in report()["instruction"]
 
 
 # ---------------------------------------------------------------- the real reader

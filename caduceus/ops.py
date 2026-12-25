@@ -1963,7 +1963,7 @@ def _lab_report_steps(ctx, args, labreport):
                         "'both' (recommended: the agent's model reads scans and photos too, so its provider sees the "
                         "page) or 'mac' (only this Mac sees the picture, and the agent gets the lines that were read)."
                         + ("" if labreport.mac_available() else " This computer is not a Mac: 'mac' does not work here, and "
-                           "with 'both' only the agent's model reads the report, so the user checks every line."))
+                           "with 'both' only the agent's model reads, photos but no PDFs, and the user checks every line."))
     if not allowed(policy, Category.RECORDS):
         raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
     day, fixes, checked = _report_day(args.get("date")), args.get("fixes") or [], args.get("checked") or []
@@ -1991,6 +1991,9 @@ def _lab_report_steps(ctx, args, labreport):
         if on_file and labreport.has_draft(ref):  # with the user's corrections; to start anew, take the report out first
             draft = labreport.load(ref)
         else:
+            if mode == "mac" and not labreport.mac_available():
+                raise ToolError("lab_reports is set to 'mac', which needs a Mac, so this report can't be read here. Never read it "
+                                "yourself: the user chose that no model sees the page.")
             draft = labreport.read(path, rows if mode == "both" else None)
             need_rows = mode == "both" and rows is None and any(how == "picture" for _, how in draft["pages"])
     ref = draft["ref"]
@@ -2058,7 +2061,7 @@ def _lab_report_steps(ctx, args, labreport):
     keep = ("line", "page", *parts, "status", "why", "other")
     # A row beside a result can be the patient's name: its words are only on the check page.
     lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])},
-              **({"why": [w.split(labreport.BESIDE)[0] + labreport.BESIDE + "see the check page" if labreport.BESIDE in w else w
+              **({"why": [w.split(labreport.BESIDE)[0] + labreport.BESIDE + "the user can see it on the check page" if labreport.BESIDE in w else w
                           for w in n["why"]]} if n["why"] else {}),
               **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
              for n in visible]
@@ -2067,11 +2070,11 @@ def _lab_report_steps(ctx, args, labreport):
             **({"already_saved": draft["saved"]} if draft["saved"] else {}),
             **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
             "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
-                            "read, and the lines that were not read. Name every line with status=check and why, and say how many are in unread. "
+                            "read, and the lines that were not read. That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
                             + " and if the report is about the user. Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "
-                            "or the user's correction in fixes. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
+                            "or the user's correction in fixes. If a row may belong to a line's name, ask for the full name and pass it in fixes. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
 
 
 def _report_day(value):

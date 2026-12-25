@@ -12,7 +12,7 @@ file's path. You get a page with a picture of each line beside what was read, an
   `lab_reports: mac`, only this Mac reads the picture, and your agent gets the lines it found. We recommend `both`,
   unless the page, with name and date of birth, must not leave your Mac as a picture. A photo that you send in the chat reaches
   the provider in any case. Write a few words first and then the file's path instead: Hermes attaches a picture if the message
-  starts with its path. On a computer that is no Mac, `mac` does not work, and with `both` you check every line. A line that the readers see differently, or that doesn't fit its own
+  starts with its path. On a computer that is no Mac, `mac` does not work, and `both` reads photos but no PDFs, and you check every line. A line that the readers see differently, or that doesn't fit its own
   normal range, is marked, and is saved only once you have checked or corrected it.
 - **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 520 needed no question, 200 were
   marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
