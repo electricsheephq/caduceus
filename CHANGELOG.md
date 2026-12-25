@@ -70,6 +70,8 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
 - If an older withdrawal with the same time is imported after a newer version of the result, the newer version goes, until an
   export shows by the same kind of date that it is newer.
 - A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
+- Before 0.13.0, two records with a titer, a range or yes and no shared one row without a value. If both are withdrawn, only the
+  one whose record was kept surely stays away when an older file is imported.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
   the withdrawal and the new copy need the same kind of date, or the copy must be marked as a correction of a result that
   was on file.
@@ -105,7 +107,7 @@ until you import a newer export with a newer version.
 
 **Known limits**
 - Until now, several such results with the same test and the same time shared one entry. It isn't known whose value it kept,
-  so it stays without a value until you import a newer export. After a correction one of them can stay missing. If one panel
+  so it stays without a value until you import a newer export. After a correction one of them can stay missing, even after a newer export. If one panel
   held two values of the same test, only one shows until then.
 - A result that the hospital sent without an ID gets no value either. A newer export adds it with its value, and the old
   entry without one stays beside it.
