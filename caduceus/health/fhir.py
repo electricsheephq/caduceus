@@ -176,7 +176,79 @@ def _observation_value(part):
     if quantity.get("comparator"):
         num = None
         text = str(quantity["comparator"]) + str(quantity.get("value", ""))
+    if num is None and text is None:
+        num, text = _other_value(part)
     return num, text, quantity.get("unit") or quantity.get("code")
+
+
+def _other_value(part):
+    """(number, text) of a value sent as a whole number, a titer, a range, yes or no, or a date, in the record's own form."""
+    def amount(value):
+        value = _report_object(value)
+        number, unit, sign = value.get("value"), value.get("unit") or value.get("code"), value.get("comparator")
+        sign = "" if sign is None else sign
+        if isinstance(number, bool) or _number(number) is None or not isinstance(sign, str):
+            return ""
+        return f"{sign}{number}" + (f" {unit}" if isinstance(unit, str) and unit not in ("", "1") else "")
+
+    whole, ratio, bounds = part.get("valueInteger"), _report_object(part.get("valueRatio")), _report_object(part.get("valueRange"))
+    if isinstance(whole, (int, float)) and not isinstance(whole, bool):
+        return _number(whole), None
+    top, bottom = amount(ratio.get("numerator")), amount(ratio.get("denominator"))
+    if top and bottom:  # never divided: a titer of 1:80 is not 0.0125
+        return None, f"{top} / {bottom}" if " " in top + bottom else f"{top}:{bottom}"
+    low, high = amount(bounds.get("low")), amount(bounds.get("high"))
+    if (low or high) and bool(low) == bool(bounds.get("low")) and bool(high) == bool(bounds.get("high")):
+        # "at least 3" only if no upper end was given, not if it can't be read
+        return None, f"{low} to {high}" if low and high else f"at least {low}" if low else f"at most {high}"
+    if isinstance(part.get("valueBoolean"), bool):
+        return None, "yes" if part["valueBoolean"] else "no"
+    return None, next((part[key] for key in ("valueDateTime", "valueTime") if isinstance(part.get(key), str) and part[key]), None)
+
+
+def fill_other_values(vault):
+    """Once per vault: give results stored before 0.13.0 the value that so far only their record holds. The caller owns
+    the transaction.
+
+    All such results of one code and time shared one row. Where several resources state it, one without an id does, or the
+    one whose record was kept has been withdrawn, whose value it is isn't known: that row stays without one until a file
+    sends it again."""
+    for row in vault.execute("SELECT * FROM observation WHERE source='fhir' AND value_num IS NULL AND value_text IS NULL").fetchall():
+        try:
+            document = json.loads(row["raw_json"] or "{}")
+            part, ids = _stored_part(document), _resource_ids(document)
+            own = _identity(document, _report_object(document.get("_caduceus")).get("full_url"))
+            num, text = _other_value(part)
+            if (num, text) == (None, None) or not own or ids != {own}:
+                continue
+            key = _observation_key(row["code_system"], row["code"], row["effective_at"], num, text, row["unit"],
+                                   part is not document, row["name"])
+            vault.execute("UPDATE OR IGNORE observation SET value_num=?,value_text=?,dedupe_key=? WHERE id=?",
+                          (num, text, key, row["id"]))
+        except sqlite3.Error:  # a full disk ends the transaction: going on would save the "done" mark without the values
+            raise
+        except Exception:  # one unreadable record stays as it is; it must never keep the vault from opening
+            continue
+
+
+def _shared_row(vault, key, identity):
+    """The row without a value that this resource shared with others until 0.13.0, or None."""
+    row = vault.execute("SELECT id,raw_json,source_id FROM observation WHERE dedupe_key=? AND value_num IS NULL "
+                        "AND value_text IS NULL", (key,)).fetchone()
+    return row if row is not None and identity in _resource_ids(json.loads(row["raw_json"])) else None
+
+
+# Spellings of one unit that differ only in upper and lower case. Not here, because the case can change the size: M and m
+# before U, IU or a count ("mU/L", "MU/L"), and "g/L" beside "G/L", which some laboratories write for 10^9 per litre.
+_CASELESS_UNIT = re.compile(r"(?:[pnum]?g/(?:dl|ml|ul|g|mg|kg)|[pnum]g/l|[pnum]?mol/(?:l|dl|ml|g|kg|mol)|m?eq/(?:l|dl)|i?u/(?:l|dl|ml)"
+                            r"|k/ul|fl|pg|mm/hr?)")
+
+
+def same_unit(unit):
+    """A form in which "MG/DL" and "mg/dL" are equal. Only for comparing: a result keeps the unit as it was recorded."""
+    plain = re.sub(r"\s*/\s*", "/", str(unit or "").strip()).replace("\u00b5", "u").replace("\u03bc", "u")
+    folded = re.sub(r"^gm(?=/)", "g", re.sub(r"^mcg", "ug", plain.casefold()))
+    return folded if _CASELESS_UNIT.fullmatch(folded) else plain
 
 
 def _raw(resource, precision, **metadata):
@@ -236,7 +308,7 @@ def _stricter(new, stored):
     return new, False
 
 
-def _stale(document, identity, key, legacy_key=None):
+def _stale(document, identity, *keys):
     """Whether a non-correction only re-sends what a stored correction replaced: anything at this code and time from
     the correcting resource, or the identical copy another resource had sent. A different value is new."""
     if document.get("status") not in ("corrected", "amended"):
@@ -244,14 +316,23 @@ def _stale(document, identity, key, legacy_key=None):
     if identity in _resource_ids(document):
         return True
     superseded = ((document.get("_caduceus") or {}).get("superseded") or {}).get(identity)
-    return superseded == key or (legacy_key is not None and superseded == legacy_key)
+    return superseded is not None and superseded in keys
+
+
+def _versions(document):
+    """When this version was written: ``meta.lastUpdated`` and ``issued``, None where it doesn't say."""
+    return [_instant(v) for v in (_report_object(document.get("meta")).get("lastUpdated"), document.get("issued"))]
+
+
+def _later(new, old):
+    """Above 0 when the version dates *new* are later than *old*, 0 when they can't tell."""
+    return next(((a > b) - (a < b) for a, b in zip(new, old) if a and b and a != b), 0)
 
 
 def _order(new, old):
     """Above 0 when document *new* is the newer version: by status (preliminary, final, corrected), then by
     ``meta.lastUpdated`` or ``issued`` where both give it."""
-    times = [[_instant(v) for v in (_report_object(d.get("meta")).get("lastUpdated"), d.get("issued"))] for d in (new, old)]
-    return _report_rank(new) - _report_rank(old) or next(((a > b) - (a < b) for a, b in zip(*times) if a and b and a != b), 0)
+    return _report_rank(new) - _report_rank(old) or _later(_versions(new), _versions(old))
 
 
 def _patients(*documents):
@@ -297,7 +378,7 @@ def current_results(rows, hidden=None):
                                                       bool(UTC_TIME.fullmatch(p[0]["effective_at"] or "")), p[0]["id"])):
         if row["id"] in gone:
             continue
-        mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], row["unit"])
+        mark = (test(row), _instant(row["effective_at"]), row["value_num"], row["value_text"], same_unit(row["unit"]))
         if "T" in str(row["effective_at"]) and mark in seen and not (hidden and hidden(*seen[mark])):
             # Two hospitals name one patient differently, but one record never belongs to two patients.
             if not _resource_ids(document) & _resource_ids(seen[mark][1]) or len(_patients(document, seen[mark][1]) - {None}) < 2:
@@ -396,10 +477,28 @@ def _medications(vault, resource, source_id, name, counts=None, full_url=None):
     return inserted
 
 
+_LEFT_OUT = {
+    "AllergyIntolerance": "an allergy entry is marked as ruled out or entered in error",
+    "Procedure": "an operation or procedure is marked as not done, cancelled or entered in error",
+    "Observation": "a result is marked as cancelled or entered in error",
+}
+
+
+def left_out(vault, policy, kind):
+    """A sentence when an import left out withdrawn entries of this kind, so that "nothing on file" isn't all that is said.
+
+    Without a number, because two exports can hold the same entry, and without a name, because the vault holds none."""
+    if not visible(policy, Category.RECORDS.value, kind="observation"):
+        return None
+    return f"In at least one imported file, {_LEFT_OUT[kind]}. That was left out here; the file has the details." if vault.execute(
+        "SELECT 1 FROM import_run,json_each(import_run.counts_json) AS c WHERE c.key=? AND c.value>0 "
+        "LIMIT 1", (f"skipped:{kind}:status",)).fetchone() else None
+
+
 def warning_messages(counts):
     reasons = {"date": "missing or invalid date", "status": "excluded resource status",
                "name": "missing medication display name", "unnamed": "no readable name", "unreadable": "could not be read",
-               "attachment_unreadable": "unreadable inline text attachment"}
+               "withdrawn": "withdrawn by the hospital in another file", "attachment_unreadable": "unreadable inline text attachment"}
     return [f"{key.split(':')[1]}: skipped {n} resource(s) ({reasons[key.split(':')[2]]})"
             for key, n in sorted(counts.items()) if key.startswith("skipped:")]
 
@@ -414,26 +513,43 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
     parts = ([(resource, None)] if not components or any(k.startswith("value") for k in resource) else [])
     parts += [(component, component.get("code")) for component in components]
     identity = _identity(resource, full_url)
+
+    def read(part, component):
+        system, code, name = _concept(part.get("code") or {}, loinc=True)
+        num, text, unit = _observation_value(part)
+        # The value can carry the diagnosis too ("Symptom" = depression), so it counts toward the category.
+        category = _category([resource.get("code") or {}, part.get("code") or {}, part.get("valueCodeableConcept") or {}],
+                             Category.RECORDS)
+        return (system, code, name, num, text, unit, category,
+                _observation_key(system, code, when, num, text, unit, component is not None, name))
+
+    contents = [read(part, component) for part, component in parts]
+    # A panel stays away only as a whole: with one new value the hospital sent it again. A part without a value says
+    # nothing. A sensitive result is let in: a report that links to it is only hidden while the result is on file.
+    keys = [key for *_, num, text, _, _, key in contents if (num, text) != (None, None)] or [key for *_, key in contents]
+    withdrawn = bool(identity and keys) and all(_is_withdrawn(vault, resource, identity, key) for key in keys)
+    if withdrawn and any(category not in SENSITIVE for *_, category, _ in contents):
+        _skip(counts, "Observation", "withdrawn")
     inserted = 0
-    for part, component in parts:
+    for (part, component), (system, code, name, num, text, unit, category, key) in zip(parts, contents):
+        if withdrawn and category not in SENSITIVE:
+            continue
         corrected = resource.get("status") in ("corrected", "amended")
         # Each row stores only its own part of a panel: a sibling's code or value must never ride along under
         # this row's category (a glucose result beside a depression score).
         own = base if component is None else {**parent, "component": [part]}
-        concept = part.get("code") or {}
-        system, code, name = _concept(concept, loinc=True)
-        num, text, unit = _observation_value(part)
         rr = next(iter(_read_objects(part.get("referenceRange"))), {})
         interpretations = [_concept(c)[2] for c in _read_objects(part.get("interpretation"))]
         ref_low = _number((rr.get("low") or {}).get("value"))
         ref_high = _number((rr.get("high") or {}).get("value"))
         interpretation = "; ".join(interpretations) or None
-        # The value can carry the diagnosis too ("Symptom" = depression), so it counts toward the category.
-        category = _category([resource.get("code") or {}, concept, part.get("valueCodeableConcept") or {}],
-                             Category.RECORDS)
-        key = _observation_key(system, code, when, num, text, unit, component is not None, name)
+        # Until 0.13.0 a value that is no quantity was not part of the key.
+        old_key = _observation_key(system, code, when, None, None, unit, component is not None, name) if (
+            (num, text) != (None, None) and (num, text) == _other_value(part)) else None
         legacy_key = _key(["Observation", system, code, when, [num, text], unit, None]) if (
             system is None and code is None) else None
+        # Before 0.3.1 the key of an uncoded result had no name either; "superseded" can still hold that form.
+        oldest_key = _key(["Observation", system, code, when, [None, None], unit, None]) if old_key and legacy_key else None
         identities = {identity} if identity else set()
         typed_ids = {f"Observation/{rid}"} if (rid := _identity(resource)) else set()
         source_ids = {source_id} - {None}
@@ -445,9 +561,21 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
                 "OR EXISTS (SELECT 1 FROM json_each(raw_json,'$._caduceus.superseded') WHERE key=?))",
                 (system, code, identity, identity)).fetchall() if _instant(row["effective_at"]) == _instant(when)
                 and (system is not None or code is not None or _normalized_name(row["name"]) == _normalized_name(name))]
-            if not corrected and any(_stale(json.loads(row["raw_json"]), identity, key, legacy_key) for row in previous):
+            if not corrected and any(_stale(json.loads(row["raw_json"]), identity, key, legacy_key, old_key, oldest_key) for row in previous):
                 counts["observation_ignored_after_correction"] = counts.get("observation_ignored_after_correction", 0)+1
                 continue
+            if old_key and (shared := _shared_row(vault, old_key, identity)):
+                document = json.loads(shared["raw_json"])
+                meta = _report_object(document.get("_caduceus"))
+                if _identity(document, meta.get("full_url")) == identity and _order(resource, document) < 0:
+                    counts["observation_ignored_older_version"] = counts.get("observation_ignored_older_version", 0)+1
+                    continue
+                # Now its own value is known, so it leaves the row. Reports of the earlier file still find it.
+                source_ids.update(report_source_ids(meta, shared["source_id"]))
+                _withdraw_row(vault, "observation", shared, identity)
+                if resolver is not None:
+                    resolver.refresh("Observation", shared["id"])
+                previous = [row for row in previous if row["id"] != shared["id"]]
             if corrected:
                 for row in previous:
                     document = json.loads(row["raw_json"])
@@ -555,11 +683,140 @@ def _withdraw_row(vault, table, row, identity):
     return True
 
 
+def _withdrawn_key(identity, content):
+    """One withdrawn result: the record's id with the hash of its test, time and value. No id, name or value is kept."""
+    return "fhir_withdrawn:" + _key([identity, content])
+
+
+def keep_withdrawal(vault, key, versions, rank):
+    """Remember a withdrawn result with the latest dates and the highest status known for it. The caller owns the transaction."""
+    stored = vault.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+    if stored is not None:
+        old = json.loads(stored["value_json"])
+        versions = [max(filter(None, pair), default=None) for pair in zip(versions, old["versions"])]
+        rank = max(rank, old["rank"])
+    vault.execute("INSERT OR REPLACE INTO settings(key,value_json,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+                  (key, json.dumps({"versions": versions, "rank": rank}, sort_keys=True)))
+
+
+def _remember_withdrawal(vault, resource, identity, rows):
+    """Keep exactly what was withdrawn, so that an older file can't bring it back. Any other value stays welcome: whether it
+    is older or newer than the withdrawal often can't be known, and a valid result must not be hidden.
+
+    *rows* are the stored results that the withdrawal matched, whatever their value: one with another value than it names is
+    only kept in mind up to its own date. "Entered in error" in place of a number names none. entered-in-error also counts before the result has arrived; a cancelled test
+    can still be done."""
+    tests, contents = {}, set()
+    when = _date_value(resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
+                       or resource.get("issued"))[0]
+    for part in (resource, *_read_objects(resource.get("component"))):
+        with suppress(Exception):  # an unreadable part must never undo the withdrawal itself
+            system, code, name = _concept(part.get("code") or {}, loinc=True)
+            num, text, unit = _observation_value(part)
+            named = tests.setdefault((system, code or _normalized_name(name)), set())
+            if (num, text) != (None, None):
+                named.add((num, text))
+            if named and when is not None:
+                contents.add(_observation_key(system, code, when, num, text, unit, part is not resource, name))
+    versions, marks = _versions(resource), []
+    for row in rows:
+        contents.discard(row["dedupe_key"])
+        with suppress(Exception):  # here too; the writing follows below, because a database error must get through
+            document, keep = json.loads(row["raw_json"]), []
+            test, whole = (row["code_system"], row["code"] or _normalized_name(row["name"])), None
+            if document.get("component"):  # a part of a panel
+                system, code, name = _concept(document.get("code") or {}, loinc=True)
+                whole = system, code or _normalized_name(name)
+            # A bare id repeats across hospitals: a row of another test may be another hospital's.
+            if not ("://" in identity or identity.startswith("urn:") or test in tests or whole in tests):
+                continue
+            own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
+            # A part that the withdrawal of its panel doesn't mention has no value there.
+            values = tests.get(test, set() if whole else set().union(*tests.values()))
+            part = _stored_part(document)
+            value, keys = _observation_value(part)[:2], [row["dedupe_key"]]
+            if own and (row["value_num"], row["value_text"]) == (None, None) != value:
+                # A row that several records shared before 0.13.0 has no value, but an older file will ask with one. What
+                # the other records said isn't known.
+                keys.append(_observation_key(row["code_system"], row["code"], row["effective_at"], *value, row["unit"],
+                                             part is not document, row["name"]))
+            if value[0] is not None:
+                values = {(num, text) for num, text in values if num is not None or re.search(r"\d", str(text))}
+            if values and value not in values:
+                if own and _later(versions, _versions(document)) > 0:
+                    keep.append((_versions(document), _report_rank(document)))
+            elif own:
+                keep.append((versions, _report_rank(document)))
+                if _later(_versions(document), versions) <= 0:  # a row newer than the withdrawal is valid in the next export
+                    keep.append((_versions(document), 0))
+            else:  # the row kept another record's document, so this one's status isn't known
+                keep.append((versions, 2))
+            marks += [(_withdrawn_key(identity, content), *mark) for content in keys for mark in keep]
+    if resource.get("status") == "entered-in-error":
+        marks += [(_withdrawn_key(identity, content), versions, 2) for content in contents]
+    for mark in marks:
+        keep_withdrawal(vault, *mark)
+
+
+def _is_withdrawn(vault, resource, identity, content):
+    """Whether the hospital withdrew exactly this result, and nothing says that this copy is newer."""
+    stored = vault.execute("SELECT value_json FROM settings WHERE key=?", (_withdrawn_key(identity, content),)).fetchone()
+    if stored is None:
+        return False
+    marker = json.loads(stored["value_json"])
+    later = _later(_versions(resource), marker["versions"])
+    return later < 0 or (later == 0 and _report_rank(resource) <= marker["rank"])
+
+
+def _described(document):
+    """What tells one Observation from another: codes by coding system, names, values (with its components), patient id."""
+    codes, names, values = {}, set(), set()
+    for part in (document, *_read_objects(document.get("component"))):
+        concept = _report_object(part.get("code"))
+        codings = _read_objects(concept.get("coding"))
+        names.update(_normalized_name(n) for n in (concept.get("text"), *(c.get("display") for c in codings)) if isinstance(n, str))
+        values.add(_observation_value(part)[:2])
+        for coding in codings:
+            if isinstance(coding.get("system"), str) and coding["system"].strip() and isinstance(coding.get("code"), str):
+                codes.setdefault(coding["system"].strip().lower(), set()).add(coding["code"].strip().upper())
+    reference = _report_object(document.get("subject")).get("reference")
+    patient = re.fullmatch(r"(?:.*/)?Patient/([^/]+)(?:/_history/.*)?", reference.strip()) if isinstance(reference, str) else None
+    return codes, names - {""}, values - {(None, None)}, patient and patient[1]
+
+
+def _is_the_withdrawn(resource, identity, row, at_that_time):
+    """Whether this withdrawal of an Observation is about this stored result, which has the same id or address.
+
+    At the same time it is, unless a bare id clearly comes from another hospital: both name codes of one coding system and
+    a value, and no code, name or value agrees, or they name two patients. A result that several records state keeps the
+    content of only one of them, which says nothing about the others. A wrong value that stays is worse than one to import again.
+    At another time it is only if test and value agree, one of the two gives just the day of the other's time, or the
+    withdrawal just an issue date, and the stored version isn't dated later."""
+    with suppress(Exception):  # what can't be read proves nothing
+        document = json.loads(row["raw_json"])
+        (codes, names, values, patient), (old_codes, old_names, old_values, old_patient) = _described(resource), _described(document)
+        shared = codes.keys() & old_codes.keys()
+        same_test = bool(names & old_names) or any(codes[system] & old_codes[system] for system in shared)
+        own = _identity(document, _report_object(document.get("_caduceus")).get("full_url")) == identity
+        if own and not ("://" in identity or identity.startswith("urn:")):
+            said = {(num, text) for num, text in values if num is not None or re.search(r"\d", str(text))}  # not "Entered in error"
+            if patient and old_patient and patient != old_patient or (
+                    shared and not same_test and said and old_values and not said & old_values):
+                return False
+        if not at_that_time and same_test and values & old_values:
+            if own and _later(_versions(document), _versions(resource)) > 0:
+                return False
+            effective = resource.get("effectiveDateTime") or _report_object(resource.get("effectivePeriod")).get("start")
+            day, moment = sorted((effective or "", row["at"]), key=len)
+            return not effective or bool(re.fullmatch(r"\d{4}-\d\d-\d\d", day)) and moment.startswith(day)
+    return at_that_time
+
+
 def _retract(vault, resource, kind, counts, full_url=None):
     """A resource re-sent as entered-in-error, cancelled or refuted withdraws what an earlier import stored for it.
 
-    It is matched by identity (fullUrl, else id), then by its time and any of its codes when it gives them.
-    Uncoded Conditions also match by normalized name. A stored value that another resource still asserts is
+    It is matched by identity (fullUrl, else id), then an Observation by _is_the_withdrawn, a Condition by its time and any
+    of its codes when it gives them. Uncoded Conditions also match by normalized name. A stored value that another resource still asserts is
     kept, without the withdrawn identity."""
     identity = _identity(resource, full_url)
     if identity is None:
@@ -589,11 +846,12 @@ def _retract(vault, resource, kind, counts, full_url=None):
         except (AttributeError, TypeError, IndexError):
             pass
     rows = vault.execute(
-        f"SELECT id, code_system, code, name, {column} AS at, raw_json FROM {table} WHERE source='fhir' AND EXISTS "
+        f"SELECT *, {column} AS at FROM {table} WHERE source='fhir' AND EXISTS "
         "(SELECT 1 FROM json_each(raw_json,'$._caduceus.resource_ids') WHERE value=?)", (identity,)).fetchall()
-    removed = 0
+    removed, matched = 0, []
     for row in rows:
-        if when is not None and not (kind == "Condition" and row["at"] is None) and _instant(row["at"]) != when:
+        at_that_time = when is None or kind == "Condition" and row["at"] is None or _instant(row["at"]) == when
+        if not (_is_the_withdrawn(resource, identity, row, at_that_time) if kind == "Observation" else at_that_time):
             continue
         if codes and row["code"] is not None and str(row["code"]).strip().upper() not in codes:
             continue
@@ -601,7 +859,10 @@ def _retract(vault, resource, kind, counts, full_url=None):
         if (kind == "Condition" and row["code_system"] is None and row["code"] is None
                 and _normalized_name(row["name"]) != retracted_name):
             continue
+        matched.append(row)
         removed += _withdraw_row(vault, table, row, identity)
+    if kind == "Observation":
+        _remember_withdrawal(vault, resource, identity, matched)
     if removed:
         counts[f"{table}_retracted"] = counts.get(f"{table}_retracted", 0) + removed
 
@@ -1505,8 +1766,18 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
                "category": r["category"], "status": document.get("status"),
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
-               "_specimen": _specimen(document),
+               "_specimen": _specimen(document), "_named": bool(_NOT_BLOOD.search(r["name"] or "")),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
+    # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
+    # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
+    # All visible results decide, not only those in the dates asked for: a short range must not let a urine result in.
+    # If the name of every one says urine, none is set apart, even if only some of them repeat the specimen.
+    shown = [p for p in points if not p.get("_hidden")]
+    said, blood_codes = {p["_specimen"] for p in shown}, {code for codes in ALIASES.values() for code in codes}
+    named = all([p.pop("_named") for p in shown])
+    for p in shown:
+        p["_apart"] = p["_specimen"] == "other" and said != {"other"} and not named and (
+            not p["code"] or p["code"] in blood_codes or "blood" in said)
     low, high = _bound(start) if start else None, _bound(end, end=True) if end else None
     if (start and low is None) or (end and high is None):
         raise ValueError("invalid series date bound")
@@ -1518,11 +1789,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
     if filtered:
         shown = [p for p in points if not p.get("_hidden")]
         withheld, points = len(points) - len(shown), shown
-    # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says
-    # so. Any other code names its own specimen, so results that share it stay together, unless one of them says blood.
-    said = [p.pop("_specimen") for p in points]
-    other, blood_codes = [s == "other" for s in said], {code for codes in ALIASES.values() for code in codes}
-    leave = [away and (not p["code"] or p["code"] in blood_codes or "blood" in said) and not all(other) for away, p in zip(other, points)]
+    other, leave = [p.pop("_specimen") == "other" for p in points], [p.pop("_apart") for p in points]
     apart, points = sum(leave), [p for p, out in zip(points, leave) if not out]
     specimen_note = ("" if apart == sum(other) else "These results are not from blood, but from another specimen such as urine." if all(other)
                      else "At least one of these results is from another specimen, such as urine.")
@@ -1530,7 +1797,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
         scale, offset = None, 0
         quantity = point.pop("_quantity")
         system = point.pop("_system")
-        original_units = {quantity.get("unit"), quantity.get("code"), point["unit"]} - {None, ""}
+        original_units = {same_unit(u) for u in (quantity.get("unit"), quantity.get("code"), point["unit"]) if u}
         ranges = point.pop("_ranges")
         if len(ranges) > 1:  # the one meant for anyone, or none when each is for a sex, an age or a purpose
             ranges = [_read_bounds(x) for x in ranges if not (x.get("appliesTo") or x.get("age") or _GROUP.search(str(x.get("text"))))
@@ -1540,7 +1807,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             point["reference_range"] = {k: _number(ranges[0].get(k, {}).get("value")) if ranges else None for k in ("low", "high")}
             point.update({} if ranges else {"reference_range_by_group": True})
         first_range = _read_bounds(ranges)
-        if any(bound.get(key) and bound[key] not in original_units
+        if any(bound.get(key) and same_unit(bound[key]) not in original_units
                for bound in (first_range.get("low", {}), first_range.get("high", {})) for key in ("unit", "code")):
             point["reference_range_mismatch"] = True
             point["reference_range"] = {"low": None, "high": None}
@@ -1552,14 +1819,14 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
             unit = re.sub(r"\{[^}]*\}", "", unit)
             if unit == "%" or unit.casefold() == "% of total hgb":
                 point["unit"] = "%"
-            elif unit == "mmol/mol":
+            elif same_unit(unit) == "mmol/mol":
                 point["unit"] = "mmol/mol"
             if point["unit"] != original_unit:
                 point["unit_normalized_from"] = original_unit
         if hba1c and point["unit"] == "mmol/mol":
             scale, offset, target = 1/10.929, 2.15, "%"
         elif glucose and (
-                point["unit"] == "mmol/L" or re.fullmatch(r"mmol<[^>]+>/L", point["unit"] or "")):
+                same_unit(point["unit"]) == "mmol/l" or re.fullmatch(r"mmol<[^>]+>/L", point["unit"] or "")):
             scale, target = 18.016, "mg/dL"
         if scale is not None:
             point["converted_from"], point["unit"] = point["unit"], target
@@ -1571,6 +1838,17 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                 if number is not None:
                     point["value_text"] = match[1] + f"{convert(number):g}"
             point["reference_range"] = {k: convert(v) if v is not None else None for k, v in point["reference_range"].items()}
+    spellings = {}
+    for point in points:
+        if point["unit"]:
+            spellings.setdefault(same_unit(point["unit"]), Counter())[point["unit"]] += 1
+    for point in points:  # one unit spelled two ways is one series, under the spelling used most
+        if point["unit"] and len(spelled := spellings[same_unit(point["unit"])]) > 1:
+            usual = max(spelled, key=lambda u: (spelled[u], u != u.upper(), u))
+            if usual != point["unit"]:
+                if "converted_from" not in point:
+                    point.setdefault("unit_normalized_from", point["unit"])
+                point["unit"] = usual
     units = Counter(p["unit"] for p in points if p["value"] is not None)
     known_units = Counter({unit: n for unit, n in units.items() if unit})
     votes = known_units or units

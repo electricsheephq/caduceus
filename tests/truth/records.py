@@ -81,16 +81,12 @@ RULES = {
     ("labs", "wrong", "revised-final"): ("SILENT_WRONG", "replaced-version-still-shown", "plausible"),
     ("labs", "wrong", "correction-moves-date"): ("SILENT_WRONG", "corrected-date-leaves-old-result", "plausible"),
     ("labs", "wrong", "rotating-urn"): ("SILENT_WRONG", "correction-missed-when-export-renames-resources", "plausible"),
-    ("labs", "wrong", "retracted-then-old-copy"): ("SILENT_WRONG", "withdrawn-result-returns-from-older-file", "plausible"),
-    ("labs", "missing", "value-integer"): ("SILENT_MISSING", "integer-value-dropped", "ghost"),
     ("labs", "missing", "failed-import"): ("SYNC_ONLY", "one-old-style-interpretation-stops-the-file", "plausible"),
     ("labs", "wrong-date", "effective-instant"): ("SILENT_WRONG", "instant-ignored-issue-date-used", "ghost"),
     ("name", "other-test", None): ("SILENT_WRONG", "name-answers-with-another-test", "common"),
-    ("name", "missing", "value-integer"): ("SILENT_MISSING", "integer-value-dropped", "ghost"),
     ("name", "missing", None): ("SILENT_MISSING", "name-drops-second-code", "plausible"),
     ("brief", "other-test", None): ("SILENT_WRONG", "brief-prints-another-test-under-this-name", "common"),
     ("brief", "missing", "other-units"): ("SILENT_MISSING", "brief-drops-results-in-other-units", "plausible"),
-    ("brief", "missing", "unit-spelling"): ("SILENT_MISSING", "brief-drops-results-in-other-units", "plausible"),
     ("brief", "missing", "no-unit"): ("SILENT_MISSING", "brief-drops-results-in-other-units", "plausible"),
     ("brief", "missing", "comparator"): ("SILENT_MISSING", "brief-drops-less-than-and-text-results", "common"),
     ("brief", "missing", "value-string"): ("SILENT_MISSING", "brief-drops-less-than-and-text-results", "common"),
@@ -628,7 +624,7 @@ class Checker:
             tag = "rotating-urn"
         rule = RULES.get((place, symptom, tag)) or RULES.get((place, symptom, None))
         if rule:
-            self.add(rule[0], rule[1], (DOCUMENTED if tag in ("rotating-urn", "retracted-then-old-copy") else "") + str(detail), rule[2])
+            self.add(rule[0], rule[1], (DOCUMENTED if tag == "rotating-urn" else "") + str(detail), rule[2])
         else:
             self.add(kind, f"{place}-{symptom}-{tag or 'plain'}", detail, "common" if tag is None else "plausible")
 
@@ -777,7 +773,7 @@ class Checker:
                 others[point.get("unit") or "unknown"] = others.get(point.get("unit") or "unknown", 0) - 1
         if another:  # the whole answer is about another test: one fault, already reported
             return shown
-        for copy in sorted(copies, key=lambda c: c.tag == "value-integer"):  # the dropped ones are the ones not counted
+        for copy in copies:
             if not copy.true or copy.draw in seen or copy.draw.gone or (wanted and copy.draw.lab != wanted):
                 continue
             if named & {(copy.name or "").lower(), str(copy.code).lower(), f"{copy.system}|{copy.code}".lower()}:
@@ -817,7 +813,7 @@ class Checker:
     def range_of(self, point, copy):
         got, ranges = point.get("reference_range") or {}, copy.ranges or []
         if point.get("reference_range_mismatch"):
-            if copy.tag not in ("range-other-unit", "value-string", "no-unit"):  # no unit on the result: fair to say so
+            if copy.tag not in ("range-other-unit", "value-string", "value-integer", "no-unit"):  # no unit on the result: fair to say so
                 self.add("MISLABELLED", "range-called-mismatched", [point, ranges])
             return
         if copy.tag == "range-other-unit" and got.get("low") is not None:
@@ -1020,7 +1016,7 @@ class Checker:
                     for name in html.unescape(note).partition(". Your agent")[0].casefold().split(";")}
             for copy in self.every_copy():
                 if (copy.true and not copy.draw.gone and not self.failed and copy.system != LOINC and copy.draw.lab in SPECIALTY[specialty]
-                        and copy.tag not in ("value-integer", "effective-instant") and copy.name.casefold() not in told):
+                        and copy.tag != "effective-instant" and copy.name.casefold() not in told):
                     self.add("SILENT_MISSING", "specialty-brief-omits-uncoded-test", f"{specialty}: {copy.name} {copy.code} {copy.when}")
             for lab in SPECIALTY[specialty]:
                 self.brief_lab(lab, lab, LABS[lab][0], [p for label, found in panels.items() if names.get(label) == lab for p in found])
@@ -1035,9 +1031,7 @@ class Checker:
         for day, value, *_ in rows:
             text, _, unit = value.partition(" ")
             if not text:
-                blank = next((c for c in copies if c.when[:10] == day[:10] and c.num is not None and c.tag == "value-integer"), None)
-                self.report("labs" if blank else "brief", "missing" if blank else "blank", blank.tag if blank else None,
-                            f"brief prints {label} {day} with an empty result")
+                self.report("brief", "blank", None, f"brief prints {label} {day} with an empty result")
                 continue
             def written(copy):  # a time in UTC is printed as it is
                 utc = re.fullmatch(r"(.{10})T(\d\d:\d\d).*(?:Z|[+-]00:00)", copy.when)
@@ -1103,7 +1097,7 @@ class Checker:
                 continue
             done.add(copy.draw)
             tag = copy.tag
-            if tag in ("value-integer", "effective-instant"):
+            if tag == "effective-instant":
                 continue  # already judged on op=labs
             if len(rows) >= 12 and tag not in ("other-units", "unit-spelling", "no-unit", "comparator", "value-string"):
                 tag = "older"
