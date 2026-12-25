@@ -100,7 +100,7 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 - If it says that this is off, tell the user about the setting `lab_reports`: with `mac` you get only the lines this Mac read, with `both` your model sees scans and photos too. A photo sent in the chat has already reached your model. The choice is theirs.
 - On `needs_rows`, look at the pictures yourself first and copy every line exactly as printed: name, value with `<` or `>`, unit, range, flag. Never correct a value that looks unlikely, and leave out what you can't read.
 - Then give the user the `check_page` link, name each line with `status: check` and why, and say how many rows are in `unread` (their text is on the page). Ask if the date is the day of the blood draw and if the report is about them.
-- Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`.
+- Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`, and lines the user doesn't want in `skip`.
 - To undo, pass the `ref` with `remove=true`. `read_from` on a result names the report it came from.
 
 ## Allergies and past operations

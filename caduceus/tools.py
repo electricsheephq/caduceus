@@ -162,6 +162,7 @@ TOOLS = (
                          "page": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR},
                          "required": ["name", "value"]}},
             "checked": {"type": "array", "items": {"type": "integer"}, "description": "op=lab_report: lines the user compared with the report."},
+            "skip": {"type": "array", "items": {"type": "integer"}, "description": "op=lab_report: lines the user does not want saved."},
             "fixes": {"type": "array", "description": "op=lab_report: the user's corrections.", "items": {"type": "object", "properties": {
                 "line": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR}, "required": ["line"]}},
             "text": STR,

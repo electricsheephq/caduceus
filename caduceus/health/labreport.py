@@ -319,7 +319,7 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         mine = next((x for x in lines if (x["page"], x.get("top")) == (page, place["top"])), None)
         spot = {"page": page, "top": place["top"], "bottom": place["bottom"]}
         if mine is None:
-            lines.append({**row, **spot, "read": "agent"})
+            lines.append({**row, **spot, "read": "agent", "mac_name": place["text"]})  # its words count for hiding
         else:  # the Mac saw this row, but misread its name
             mine.update({**row, **spot, "read": "agent", "other": {k: mine[k] for k in ("name", "value", "unit", "range", "flag")}})
             mine.pop("rest", None)
@@ -504,7 +504,7 @@ def resource(draft, line) -> dict:
     bounds = {k: {"value": v, **unit} for k, v in limits(line.get("range")).items()}
     return {"resourceType": "Observation", "id": f"{PREFIX}{draft['ref']}-{line['line']}", "status": "final",
             "category": [{"coding": [{"code": "laboratory"}]}], "code": {"text": line["name"]}, "effectiveDateTime": draft["date"],
-            **({"valueString": " ".join(filter(None, (line["value"], line.get("unit"))))} if value is None else
+            **({"valueString": line["value"] + (f" {line['unit']}" if ":" in line["value"] and line.get("unit") else "")} if value is None else
                {"valueQuantity": {"value": value, **unit, **({"comparator": sign} if sign else {})}}),
             **({"referenceRange": [bounds or {"text": line["range"]}]} if line.get("range") else {}),
             **({"interpretation": [{"text": line["flag"]}]} if line.get("flag") else {}),
@@ -542,6 +542,9 @@ def known(vault, draft, line) -> bool:
     """Whether another record already has this result: same name, day, value and unit."""
     if not draft["date"]:
         return False
+    if vault.execute("SELECT 1 FROM observation, json_each(raw_json,'$._caduceus.superseded') s WHERE s.key=?",
+                     (resource(draft, line)["id"],)).fetchone():
+        return True  # the hospital sent this result too and has corrected it since
     number, text, _ = fhir._observation_value(resource(draft, line))
     same = lambda row: _plain(row["value_num"], row["value_text"]) == _plain(number, text)
     rows = vault.execute("SELECT name,value_num,value_text,unit,raw_json FROM observation WHERE substr(effective_at,1,10)=?", (draft["date"],))
@@ -617,7 +620,7 @@ def page_html(draft, place) -> str:
         what = " ".join(filter(None, (line["value"], line.get("unit"), f"({line['flag'].lower()})" if line.get("flag") else "")))
         other = line.get("other")
         note = "; ".join(line["why"]) + (f". The other reader has: {' '.join(filter(None, (other.get('name'), other['value'], other['unit'], other['range'])))}" if other else "")
-        state = "saved" if line["line"] in draft["saved"] else "already in your records" if line.get("known") else "please check" if line["status"] == "check" else "read"
+        state = "saved" if line["line"] in draft["saved"] else "already in your records" if line.get("known") else "left out" if line.get("skipped") else "please check" if line["status"] == "check" else "read"
         rows.append(f"<section class='{line['status']}'><p class='page'>Line {line['line']}, page {line['page']}: {state}</p>{strip}"
                     f"<p><b>{e(line['name'])}</b>: {e(what)}{', range ' + e(line['range']) if line.get('range') else ''}</p>"
                     f"{f'<p class=note>{e(note)}</p>' if note else ''}</section>")

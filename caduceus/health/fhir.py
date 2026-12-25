@@ -620,6 +620,7 @@ def _observations(vault, resource, source_id, when, precision, counts, full_url=
             if _read_from(stored) and REPORT_PREFIX not in str(identity):
                 corrected = True
                 identities = {i for i in identities if identity or REPORT_PREFIX not in i}
+                typed_ids, source_ids = {t for t in typed_ids if REPORT_PREFIX not in t}, {source_id} - {None}
         superseded = {rid: copy for rid, copy in superseded.items() if rid not in identities}
         if corrected or existing is None:
             document, scope = own, full_url
@@ -1775,7 +1776,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})
     # A result that the user confirmed from a report and that a health record states too, under a code, is one result.
     stated = {(p["date"][:10], p["value"], p["value_text"], same_unit(p["unit"])) for p in points
-              if not p.get("_hidden") and "read_from" not in p}
+              if not p.get("_hidden") and "read_from" not in p and p["_specimen"] != "other"}
     points = [p for p in points if p.get("_hidden") or "read_from" not in p
               or (p["date"][:10], p["value"], p["value_text"], same_unit(p["unit"])) not in stated]
     # An uncoded "Glucose" from urine, or one under a blood code, is not the glucose in blood; alone, it answers and says

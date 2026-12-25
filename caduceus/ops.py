@@ -1964,14 +1964,15 @@ def _lab_report_steps(ctx, args, labreport):
     if not allowed(policy, Category.RECORDS):
         raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
     day, fixes, checked = _report_day(args.get("date")), args.get("fixes") or [], args.get("checked") or []
+    skip = args.get("skip") or []
     if not (isinstance(fixes, list) and all(isinstance(f, dict) and type(f.get("line")) is int for f in fixes)):
         raise ToolError("fixes must be a list such as [{\"line\": 3, \"value\": \"4.1\"}]")
-    if not (isinstance(checked, list) and all(type(n) is int for n in checked)):
-        raise ToolError("checked must be a list of line numbers")
+    if not all(isinstance(numbers, list) and all(type(n) is int for n in numbers) for numbers in (checked, skip)):
+        raise ToolError("checked and skip must be lists of line numbers")
     confirming, need_rows = args.get("confirm") is True, False
     if ref:
         draft = labreport.load(ref)
-    elif confirming or fixes or checked:
+    elif confirming or fixes or checked or skip:
         raise ToolError("the user has to see the lines first: read the report with path alone, then call again with its ref")
     else:
         try:
@@ -1994,7 +1995,7 @@ def _lab_report_steps(ctx, args, labreport):
         draft.update(date=day, saved=[])  # the results on file keep the old day until the user confirms again
     fixes = {f["line"]: f for f in fixes}
     listed = {line["line"] for line in draft["lines"] if labreport.shown(policy, draft, line)}
-    if unknown := (set(fixes) | set(checked)) - listed:  # a hidden line is not there
+    if unknown := (set(fixes) | set(checked) | set(skip)) - listed:  # a hidden line is not there
         raise ToolError(f"no line {min(unknown)} in this report")
     parts = ("name", "value", "unit", "range", "flag")
     with _Store() as store:
@@ -2005,6 +2006,11 @@ def _lab_report_steps(ctx, args, labreport):
                 for key in ("other", "mac_name"):
                     line.pop(key, None)
                 draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
+            if line["line"] in skip:
+                line.update(skipped=True, approved=False)
+                draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
+            elif line["line"] in checked or line["line"] in fixes:
+                line["skipped"] = False
             line["hidden"] = not labreport.shown(policy, draft, line)
             line["known"] = labreport.known(store.vault, draft, line)
         for row in draft["unread"]:
@@ -2021,7 +2027,7 @@ def _lab_report_steps(ctx, args, labreport):
         visible = [line for line in draft["lines"] if not line["hidden"]]
         open_rows = [row["page"] for row in draft["unread"] if not row["hidden"]]
         # Only what an earlier reply listed can be saved. What the user approved before stays, even if it is hidden now.
-        ready = [n["line"] for n in draft["lines"] if not n["known"] and (n.get("approved") or (
+        ready = [n["line"] for n in draft["lines"] if not n["known"] and not n.get("skipped") and (n.get("approved") or (
             not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked)))]
         base = {"ref": f"lab_report:{ref}", "file": "(hidden)" if draft["file_hidden"] else draft["file"], "date": draft["date"],
                 "check_page": _file_url(labreport.folder(ref) / "check.html"),
@@ -2045,7 +2051,7 @@ def _lab_report_steps(ctx, args, labreport):
             line["listed"] = not line["hidden"]
         labreport.store(draft)
     keep = ("line", "page", *parts, "status", "why", "other")
-    lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])}, **({"status": "already in the records"} if n["known"] else {})}
+    lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])}, **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
              for n in visible]
     return {**base, "needs_confirmation": True, "lines": lines,
             "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],
@@ -2056,7 +2062,7 @@ def _lab_report_steps(ctx, args, labreport):
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
                             + " and if the report is about the user. Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "
-                            "or the user's correction in fixes. Never mark a line as checked yourself.")}
+                            "or the user's correction in fixes. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
 
 
 def _report_day(value):

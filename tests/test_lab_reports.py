@@ -190,6 +190,13 @@ def test_every_part_of_a_hidden_text_layer_is_compared(report, wrong):
     assert report()["lines"][0]["status"] == "check"
 
 
+@pytest.mark.parametrize("text, seen", [("Protein C", "Protein S"), ("LDL", "HDL"), ("Free T3", "Free T4"), ("Albumin", "Albumen S")])
+def test_one_letter_can_be_another_test(report, text, seen):
+    rest = ("80", "mg/dL", "70 - 99")
+    report.read["pages"] = [page([(text, *rest), *TABLE], seen=[(seen, *rest), *TABLE])]
+    assert by_name(report())[text]["status"] == "check"
+
+
 def test_words_of_a_hidden_text_layer_are_compared_whole(report):
     report.read["pages"] = [page([*TABLE, ("HIV Ab", "Reactive", "", "Non-reactive")], seen=[*TABLE, ("HIV Ab", "Non-reactive", "", "Non-reactive")])]
     assert by_name(report())["HIV Ab"]["status"] == "check"
@@ -215,10 +222,10 @@ def test_a_flag_in_words_is_kept_and_an_unknown_one_refused(report):
 
 
 def test_a_negative_number_and_a_titer_are_stored_whole(report):
-    report.read["pages"] = [page([("Base Excess", "-2.1", "mmol/L", "-2.5 - 2.5"), ("ANA", "1:40", "titer", "Negative")])]
+    report.read["pages"] = [page([("Base Excess", "-2.1", "mmol/L", "-2.5 - 2.5"), ("ANA", "1:40", "titer", "Negative"), ("Protein", "Negative", "mg/dL", "Negative")])]
     report(ref=report()["ref"], confirm=True)
     rows = stored()
-    assert rows["Base Excess"]["value_num"] == -2.1 and rows["ANA"]["value_text"] == "1:40 titer"
+    assert rows["Protein"]["value_text"] == "Negative" and rows["Base Excess"]["value_num"] == -2.1 and rows["ANA"]["value_text"] == "1:40 titer"
 
 
 def test_of_a_picture_the_agent_reads_first_and_does_not_see_the_macs_reading(report):
@@ -365,6 +372,32 @@ def test_a_failure_while_saving_leaves_the_earlier_results(report, monkeypatch):
     assert len(stored()) == 6 and {row["effective_at"] for row in stored().values()} == {"2025-03-14"}
 
 
+def test_the_user_can_leave_out_a_line(report):
+    ref = report()["ref"]
+    assert report(ref=ref, skip=[1], confirm=True)["not_saved"] == [1] and "Glucose" not in stored()
+    assert report(ref=ref, confirm=True)["results"] == 5  # and it stays out
+    assert report(ref=ref, checked=[1], confirm=True)["results"] == 6
+    assert report(ref=ref, skip=[1], confirm=True)["results"] == 5 and "Glucose" not in stored()
+
+
+def test_a_result_the_hospital_corrected_does_not_block_the_others(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+        fhir.ingest(vault, hospital(status="corrected", valueQuantity={"value": 110, "unit": "mg/dL"}), None)
+    answer = report(ref=ref, confirm=True)
+    assert answer["already_in_the_records"] == [1] and stored()["Glucose"]["value_num"] == 110 and len(stored()) == 6
+
+
+def test_a_urine_result_does_not_take_the_place_of_the_blood_result(report):
+    report(ref=report()["ref"], confirm=True)
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(id="u", specimen={"display": "Urine"}, effectiveDateTime="2025-03-14T08:00:00Z"), None)
+        points = fhir.observation_series(vault, "Glucose")["points"]
+    assert [p["value"] for p in points] == [107] and "read_from" in points[0]
+
+
 def test_undo_can_be_repeated_if_deleting_the_original_fails(report, monkeypatch):
     ref = report()["ref"]
     report(ref=ref, confirm=True)
@@ -444,6 +477,12 @@ def test_a_hidden_subject_is_neither_shown_nor_saved_nor_on_the_page(report):
     assert "BRCA" not in json.dumps(answer) + text and answer["withheld"]
     report(ref=answer["ref"], confirm=True)
     assert "BRCA" not in " ".join(stored())
+
+
+def test_a_hidden_subject_stays_hidden_if_only_the_mac_spells_it_right(report):
+    report.read["pages"] = [page([*TABLE, ("BRCA1 mutation screen", "", "", "")], "picture")]
+    report.ctx.config["hidden_categories"] = ["cancer_risk"]
+    assert "BRCA" not in json.dumps(report(rows=[*ROWS, {"name": "BRCAl mutation screen", "value": "Positive", "range": "Negative"}]))
 
 
 def test_what_was_hidden_when_the_user_looked_is_not_saved(report):
