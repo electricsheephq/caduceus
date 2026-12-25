@@ -2,6 +2,23 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.15.0 — 2026-12-31
+
+**Lab reports as PDF, scan or photo** (#19). Off until you switch it on with the setting `lab_reports`. Give your agent the
+file's path. You get a page with a picture of each line beside what was read, and nothing is saved before you say yes.
+
+- **Two readers.** This Mac reads the report with what macOS has, without a connection. With `lab_reports: both`, your agent's
+  model reads scans and photos too, before it sees the Mac's reading; its provider then sees the picture. With
+  `lab_reports: mac`, only this Mac reads them. A line that the readers see differently, or that doesn't fit its own
+  normal range, is marked, and is saved only once you have checked or corrected it.
+- **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 520 needed no question, 200 were
+  marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
+  of a picture. In 100 invented PDFs with real text, all 1,500 lines were right, and the check against the picture asked about
+  6 of them without need.
+- **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
+  records already have is not saved twice. Lines that could not be read are listed.
+- **One command takes a report out again,** with its results and the kept copy.
+
 ## 0.14.2 — 2026-12-30
 
 **A lab result without a unit is shown, not only counted** (#102). Some hospitals send a result as a bare whole number. Beside

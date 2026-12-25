@@ -1619,6 +1619,17 @@ def observation_visible(policy, row):
     return text_visible(policy, *_observation_texts(row, document))
 
 
+REPORT_PREFIX = "caduceus-report-"  # ids of results that the user confirmed from a PDF or a picture (labreport.py)
+
+
+def _read_from(document):
+    """Which report of the user's a result was read from, unless a health record states it too."""
+    ids = sorted(_resource_ids(document))
+    found = re.search(REPORT_PREFIX + r"([0-9a-f]{16})-", ids[0]) if ids and all(REPORT_PREFIX in i for i in ids) else None
+    note = next((n.get("text") for n in _read_objects(document.get("note"))), None) if found else None
+    return {"read_from": {"ref": f"lab_report:{found[1]}", "note": note}} if found else {}
+
+
 def _stored_quantity(document):
     """The quantity a stored row was read from: its own component's, for a row cut from a panel."""
     return _read_quantity(_stored_part(document).get("valueQuantity"))
@@ -1754,7 +1765,7 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                "reference_range": {"low": r["ref_low"], "high": r["ref_high"]},
                "reference_ranges": _reference_ranges(document),
                "interpretation": r["interpretation"], "source": r["source"], "source_id": r["source_id"],
-               "category": r["category"], "status": document.get("status"),
+               "category": r["category"], "status": document.get("status"), **_read_from(document),
                "_quantity": _stored_quantity(document), "_system": r["code_system"],
                "_specimen": _specimen(document), "_named": bool(_NOT_BLOOD.search(r["name"] or "")),
                "_ranges": [x for x in _read_objects(_stored_part(document).get("referenceRange")) if _read_bounds(x)]})

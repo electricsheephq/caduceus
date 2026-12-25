@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.14.2"
+version: "0.15.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -122,6 +122,12 @@ config_schema:
     default: false
     label: "Retrospective check-in signal"
     description: "Allow op=checkin to flag a change in your recent Oura readings and offer a check-in question. You can turn it off at any time."
+  lab_reports:
+    type: str
+    default: "off"
+    label: "Read lab reports (PDF, photo)"
+    description: "off: reports are not read. mac: only this Mac reads them, with what macOS has. both: your agent's model looks at scans and photos too, so its provider sees the picture; two readers catch more misreads. Nothing is saved before you have checked it."
+    choices: ["off", "mac", "both"]
   privacy_level:
     type: str
     default: "open"

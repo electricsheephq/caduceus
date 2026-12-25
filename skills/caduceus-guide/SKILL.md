@@ -94,6 +94,15 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 | The user mentions an allergy, an intolerance or a past operation of their own | Offer to record it: `caduceus_capture op=allergy` or `op=procedure`, see below |
 | A one-page brief for a doctor | `caduceus_capture op=brief` |
 
+## Lab reports as PDF, scan or photo
+
+- Only `caduceus_capture op=lab_report path=<file>`. Never open the report with `read_file` or a PDF tool: a scan can be sent to an online service.
+- If it says that this is off, tell the user about the setting `lab_reports`: `mac` keeps the report on this Mac, `both` lets your model see scans and photos too. The choice is theirs.
+- On `needs_rows`, look at the pictures yourself first and copy every line exactly as printed: name, value with `<` or `>`, unit, range, flag. Never correct a value that looks unlikely, and leave out what you can't read.
+- Then give the user the `check_page` link, name each line with `status: check` and why, and what is in `unread`. Ask if the date is the day of the blood draw and if the report is about them.
+- Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`.
+- To undo, pass the `ref` with `remove=true`. `read_from` on a result names the report it came from.
+
 ## Allergies and past operations
 
 - Record with `caduceus_capture op=allergy name=<substance>` (add `allergy_type`, `allergen`, `reaction` when given) or `op=procedure name=<operation>` (add `body_site`). Use the user's words, show the preview, and set `confirm=true` only after they agree.

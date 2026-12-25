@@ -35,7 +35,7 @@ _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-
                     "conduit_backfill_days": 365, "eva01_backfill_days": 365,
                     "phone_apps": [], "phone_backfill_days": 365,
                     "sync_sources": ["auto"], "source_preference": [],
-                    "checkin_signal": False, "refresh_after_hours": 0}
+                    "checkin_signal": False, "refresh_after_hours": 0, "lab_reports": "off"}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
@@ -1936,6 +1936,117 @@ def _history(ctx, kind: str, args: dict) -> dict:
             **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
 
 
+def _lab_report(ctx, args: dict) -> dict:
+    """Read a laboratory report, show what was read, and save only what the user confirmed. Off unless switched on."""
+    from .health import labreport
+
+    try:
+        return _lab_report_steps(ctx, args, labreport)
+    except labreport.ReportError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _lab_report_steps(ctx, args, labreport):
+    mode, policy = _cfg(ctx, "lab_reports"), policy_for(ctx)
+    ref = str(args.get("ref") or "").removeprefix("lab_report:")
+    if ref and args.get("remove") is True:  # also when the setting is off again
+        draft = labreport.load(ref)
+        with _Store() as store:
+            if args.get("confirm") is not True:
+                return {"needs_confirmation": True, "action": "remove", "file": draft["file"],
+                        "saved_results": labreport.saved_count(store.vault, ref),
+                        "instruction": "This removes every result saved from this report, and the kept copy. Call again with "
+                                       "confirm=true only after the user agrees."}
+            return {"removed": True, "results": labreport.remove(store.vault, draft)}
+    if mode not in ("mac", "both"):
+        raise ToolError("Reading lab reports is off. The user can switch it on with the plugin setting lab_reports: "
+                        "'mac' (only this Mac reads the report) or 'both' (the agent's model reads it too).")
+    if not allowed(policy, Category.RECORDS):
+        raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
+    need_rows = False
+    if ref:
+        draft = labreport.load(ref)
+    else:
+        try:
+            path = check_user_path(args.get("path"))
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        rows = args.get("rows")
+        if rows is not None and (not isinstance(rows, list) or len(rows) > labreport.MAX_LINES):
+            raise ToolError(f"rows must be a list of at most {labreport.MAX_LINES} lines")
+        draft = labreport.read(path, rows if mode == "both" else None)
+        need_rows = mode == "both" and rows is None and not draft["saved"] and any(how == "picture" for _, how in draft["pages"])
+    ref = draft["ref"]
+    if (day := _report_day(args.get("date"))) and day != draft["date"]:
+        draft.update(date=day, saved=[])  # the results on file keep the old day until the user confirms again
+    fixes = {f.get("line"): f for f in args.get("fixes") or [] if isinstance(f, dict)}
+    if unknown := set(fixes) - {line["line"] for line in draft["lines"]}:
+        raise ToolError(f"no line {sorted(unknown, key=str)[0]} in this report")
+    parts = ("name", "value", "unit", "range", "flag")
+    with _Store() as store:
+        for line in draft["lines"]:
+            if fix := fixes.get(line["line"]):
+                new = labreport.clean_row({**{k: line.get(k) for k in parts}, **fix})
+                line.update({k: new[k] for k in parts}, read="user", status="ok", why=["corrected by the user"])
+                line.pop("other", None)
+                draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
+            line["hidden"] = not labreport.shown(policy, draft, line)
+            line["known"] = labreport.known(store.vault, draft, line)
+        for row in draft["unread"]:
+            row["hidden"] = not text_visible(policy, row["text"])
+        labreport.store(draft)
+        if need_rows:
+            place = labreport.folder(ref)
+            return {"needs_rows": True, "pictures": [{"page": n, "path": str(place / f"page-{n}.png")}
+                                                     for n, how in draft["pages"] if how == "picture"],
+                    "instruction": "These pages are pictures. Look at them yourself first (vision_analyze reads such a path) and copy "
+                                   "every result exactly as printed, then call again with the same report path and rows. Your reading "
+                                   "must not depend on the Mac's, so that is shown afterwards. If you can't see them, send rows=[]."}
+        visible = [line for line in draft["lines"] if not line["hidden"]]
+        unread = [{k: row[k] for k in ("page", "text")} for row in draft["unread"] if not row["hidden"]]
+        checked = {n for n in args.get("checked") or [] if type(n) is int}
+        ready = [n["line"] for n in visible if not n["known"] and (n["status"] == "ok" or n.get("checked") or n["line"] in checked)]
+        base = {"ref": f"lab_report:{ref}", "file": draft["file"], "date": draft["date"],
+                "check_page": _file_url(labreport.folder(ref) / "check.html"),
+                **_withheld(len(draft["lines"]) - len(visible) + len(draft["unread"]) - len(unread))}
+        if args.get("confirm") is True:
+            if not draft["date"]:
+                raise ToolError("the day of the blood draw is missing: ask the user and pass it as date. Never guess it.")
+            if not ready:
+                raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
+            saved = labreport.save(store.vault, draft, ready)
+            with write_txn(store.vault):
+                store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                                    (sources.now_iso(), "agent", "lab_report_saved", json.dumps({"ref": ref, "results": saved})))
+            left = [n["line"] for n in visible if n["line"] not in ready]
+            return {**base, "saved": True, "results": saved, **({"not_saved": left} if left else {}),
+                    "note": "Saved as results read from a report. ref with remove=true takes them all out again."}
+    keep = ("line", "page", *parts, "status", "why", "other")
+    lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])}, **({"status": "already in the records"} if n["known"] else {})}
+             for n in visible]
+    return {**base, "needs_confirmation": True, "lines": lines, "unread": unread,
+            **({"already_saved": draft["saved"]} if draft["saved"] else {}),
+            **({"pages_left_out": draft["pages_left_out"]} if draft["pages_left_out"] else {}),
+            "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
+                            "read. Name every line with status=check and why, and what is in unread. "
+                            + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
+                            + " and if the report is about the user. Then call again with this ref and confirm=true. Lines "
+                            "marked check are saved only if the user compared them with the report: put their numbers in checked, "
+                            "or the user's correction in fixes. Never mark a line as checked yourself.")}
+
+
+def _report_day(value):
+    if value in (None, ""):
+        return None
+    try:
+        day = date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ToolError("date must be a day, such as 2025-03-04") from exc
+    if day > date.today():
+        raise ToolError("that date is in the future")
+    return day.isoformat()
+
+
 def _consent(args: dict) -> dict:
     note = ("Consent memory records your answer and never changes visibility. Only the user changes what is "
             "shown or hidden with /caduceus privacy, hide, show, unlock or lock.")
@@ -2157,7 +2268,7 @@ def _settings(ctx) -> dict:
 
 
 _CAPTURE_OPS = ("import", "sync", "status", "medication", "journal", "watch_run", "settings", "brief", "sources")
-_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay", "allergy", "procedure")
+_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay", "allergy", "procedure", "lab_report")
 
 
 def capture_tool(ctx, args: dict) -> dict:
@@ -2178,6 +2289,8 @@ def capture_tool(ctx, args: dict) -> dict:
         return _journal(ctx, args)
     if op in ("allergy", "procedure"):
         return _history(ctx, op, args)
+    if op == "lab_report":
+        return _lab_report(ctx, args)
     if op == "consent":
         return _consent(args)
     if op == "phenotype":

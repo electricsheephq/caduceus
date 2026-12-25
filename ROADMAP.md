@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 2026-12-30, after 0.14.2.
+Updated 2026-12-31, after 0.15.0.
 
 **Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
@@ -15,9 +15,10 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - [ ] **Matching records (#112):** versions dated against their status, an older withdrawal after a newer version, and speed.
 - [ ] **Acute check-in, silent pilot (candidate):** hourly Apple Watch heart rate and steps through Conduit. It records would-have-fired events and messages no one until a separate approval. It needs an hourly Conduit sync, which gets its own design note first.
 
-## Next (paused): reports from PDFs and photos
+## Next: reports from PDFs and photos
 
-- [ ] **PDF and photo reports (#19):** read medical reports from PDFs, including image-only pages, on the user's machine. It uses macOS PDFKit and Vision OCR, with Python extras as a fallback. The user reviews what was read before anything is saved.
+- [x] **Lab reports as PDF, scan or photo (#19, 0.15.0):** read on the Mac, checked by the user, off by default.
+- [ ] **Other medical reports, and reading without a Mac (#19):** read medical reports from PDFs, including image-only pages, on the user's machine. It uses macOS PDFKit and Vision OCR, with Python extras as a fallback. The user reviews what was read before anything is saved.
 
 ## Later (no release date)
 

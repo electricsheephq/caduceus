@@ -1,0 +1,405 @@
+"""op=lab_report: a report is read, shown for checking, and saved only as far as the user confirmed it. Made-up reports only."""
+import json
+import re
+import subprocess
+import zlib
+from contextlib import closing
+
+import pytest
+
+from caduceus import ops, tools
+from caduceus.core.db import open_vault
+from caduceus.health import fhir, labreport
+
+mac = pytest.mark.skipif(not labreport.mac_available(), reason="needs macOS")
+TABLE = [("Glucose", "107 H", "mg/dL", "70 - 99"), ("Hemoglobin A1c", "5.4", "%", "4.0 - 5.6"),
+         ("Potassium", "3.2 L", "mmol/L", "3.5 - 5.1"), ("TSH", "<0.40 L", "mIU/L", "0.40 - 4.50"),
+         ("eGFR", "88", "mL/min/1.73 m2", ">60"), ("Nitrite", "Negative", "", "Negative")]
+ROWS = [{"name": n, "value": v.split()[0], "flag": (v.split() + [None])[1], "unit": u or None, "range": r} for n, v, u, r in TABLE]
+
+
+def pdf(path, table=TABLE, collected="Collected: 2025-03-14", hidden=None, size=13):
+    """A one-page PDF. With *hidden*, the visible letters are drawn first and an invisible text layer says something else."""
+    lines = [(60, 740, "EXAMPLE LABORATORY (made up)"), (60, 715, collected)]
+    rows = lambda t: [(x, 670 - 30 * i, cell) for i, row in enumerate(t) for x, cell in zip((60, 230, 320, 450), row) if cell]
+    draw = lambda items, mode: "".join(f"BT {mode} Tr /F1 {size} Tf {x} {y} Td ({text}) Tj ET\n" for x, y, text in items)
+    # The visible text of a "scan" is outlined, which still counts as text; so a scan is made from a picture instead (scan()).
+    stream = zlib.compress(draw(lines + rows(table), 0).encode())
+    parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+             b"<</Length %d/Filter/FlateDecode>>stream\n%s\nendstream" % (len(stream), stream),
+             b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    path.write_bytes(assemble(parts))
+    return path
+
+
+def assemble(parts):
+    out, at = b"%PDF-1.4\n", []
+    for number, body in enumerate(parts, 1):
+        at.append(len(out))
+        out += b"%d 0 obj%s\nendobj\n" % (number, body)
+    table = b"".join(b"%010d 00000 n \n" % x for x in at)
+    return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (
+        len(at) + 1, table, len(at) + 1, len(out))
+
+
+def picture(source, target, *how):
+    subprocess.run(["sips", "-s", "format", target.suffix[1:].replace("jpg", "jpeg"), "-Z", "2200", *how, str(source), "--out", str(target)],
+                   check=True, capture_output=True)
+    return target
+
+
+def scan(jpeg, path, layer=None):
+    """A PDF that holds only a picture, or a picture with an invisible text layer, as scanners make them."""
+    data = jpeg.read_bytes()
+    mark = re.search(rb"\xff[\xc0\xc2]\x00.\x08(..)(..)", data, re.S)
+    tall, wide = (int.from_bytes(mark[i], "big") for i in (1, 2))
+    text = "".join(f"BT 3 Tr /F1 13 Tf {x} {y} Td ({t}) Tj ET\n" for x, y, t in layer or [])
+    stream = f"q 612 0 0 792 0 0 cm /I Do Q\n{text}".encode()
+    path.write_bytes(assemble([
+        b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</I 6 0 R>>>>>>",
+        b"<</Length %d>>stream\n%s\nendstream" % (len(stream), stream), b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        b"<</Type/XObject/Subtype/Image/Width %d/Height %d/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length %d>>"
+        b"stream\n%s\nendstream" % (wide, tall, len(data), data)]))
+    return path
+
+
+def page(table, how="text", collected="Collected: 2025-03-14", seen=None):
+    """What the Mac's reader returns for one page."""
+    def pieces(rows):
+        return [[collected, 0.1, 0.1, 0.02, 0]] + [[cell, x, 0.2 + 0.04 * i, 0.02, 0] for i, row in enumerate(rows)
+                                                  for x, cell in zip((0.1, 0.4, 0.55, 0.75), row) if cell]
+    return {"page": 1, "how": how, "lines": pieces(table), **({"seen": pieces(seen or table)} if how == "text" else {})}
+
+
+@pytest.fixture
+def report(fake_ctx, tmp_path, monkeypatch):
+    """Call op=lab_report on a file whose reading on the Mac is given; nothing else may be asked."""
+    fake_ctx.config["lab_reports"] = "both"
+    monkeypatch.setattr(fake_ctx, "dispatch_tool", lambda *a, **k: pytest.fail(f"Caduceus called the tool {a}"))
+    path, read = tmp_path / "my report.pdf", {"pages": [page(TABLE)], "total": 1}
+    path.write_bytes(b"%PDF-1.4 made up")
+    monkeypatch.setattr(labreport, "mac_available", lambda: True)
+    monkeypatch.setattr(labreport, "read_on_mac", lambda *_: json.loads(json.dumps(read)))
+
+    def call(**args):
+        if "ref" not in args:
+            args.setdefault("path", str(path))
+        return json.loads(tools.make_handler("caduceus_capture", fake_ctx)({"op": "lab_report", **args}))
+    call.read, call.ctx, call.path = read, fake_ctx, path
+    return call
+
+
+def stored():
+    with closing(open_vault()) as vault:
+        return {r["name"]: dict(r) for r in vault.execute("SELECT * FROM observation")}
+
+
+def by_name(answer):
+    return {line["name"]: line for line in answer["lines"]}
+
+
+# ---------------------------------------------------------------- one line
+
+@pytest.mark.parametrize("text, expected", [
+    ("Glucose 107 H mg/dL 70 - 99", ("Glucose", "107", "High", "mg/dL", "70 - 99")),
+    ("Glucose 107H 70-99 mg/dL", ("Glucose", "107", "High", "mg/dL", "70-99")),
+    ("eGFR 88 mL/min/1.73 m2 >60", ("eGFR", "88", None, "mL/min/1.73 m2", ">60")),
+    ("LDL Chol Calc (NIH) 01 98 mg/dL 0-99", ("LDL Chol Calc (NIH)", "98", None, "mg/dL", "0-99")),
+    ("Glucose 95 mg/dL 70-99 01", ("Glucose", "95", None, "mg/dL", "70-99")),
+    ("LDL-CHOLESTEROL 98 mg/dL (calc) <100", ("LDL-CHOLESTEROL", "98", None, "mg/dL (calc)", "<100")),
+    ("25 OH Vitamin D 33 ng/mL 30-100", ("25 OH Vitamin D", "33", None, "ng/mL", "30-100")),
+    ("WBC 6.1 x10E3/uL 3.4-10.8", ("WBC", "6.1", None, "x10E3/uL", "3.4-10.8")),
+    ("Nitrite Negative Negative", ("Nitrite", "Negative", None, None, "Negative")),
+    ("pH 7.41 7.35-7.45", ("pH", "7.41", None, None, "7.35-7.45")),
+])
+def test_a_printed_line_is_taken_apart(text, expected):
+    line = labreport.parse_line(text)
+    assert tuple(line[k] for k in ("name", "value", "flag", "unit", "range")) == expected
+    assert [w for w in labreport.doubts(line, False) if w != "no unit"] == []
+
+
+@pytest.mark.parametrize("text", ["Patient age 45 years", "Page 1 of 3", "Date of birth 01/02/1980", "Phone 555 1234 ext/2",
+                                  "Glucose 95 70-99 mg/dL 101 2024-01-01", "Base Excess -2.1 mmol/L", "Reference 70-99 mg/dL"])
+def test_what_is_no_clear_result_is_not_taken_for_one(text):
+    assert labreport.parse_line(text) is None
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("Glucose 95 101 mg/dL 70-99", "earlier result"), ("You should repeat this in 3 months", "unknown unit"),
+    ("Platelets 250,000 /uL 150,000-400,000", "comma"), ("Glucose 1321 mg/dL 70-99", "far outside"),
+    ("Glucose 85 H mg/dL 70-99", "marked high"), ("Glucose 60 mg/dL 70-99", "not marked")])
+def test_a_doubtful_line_says_why(text, reason):
+    assert reason in " ".join(labreport.doubts(labreport.parse_line(text)))
+
+
+def test_the_range_of_an_unseen_value_is_not_the_value():
+    assert labreport.parse_line("LDL Cholesterol mg/dL 0 - 129", loose=True) is None
+
+
+@pytest.mark.parametrize("text, day", [
+    ("Collected: 2025-03-14", "2025-03-14"), ("Date Collected: 03/14/2025 08:10", "2025-03-14"), ("Collected 14 Mar 2025", "2025-03-14"),
+    ("Collected: March 4, 2025", "2025-03-04"), ("Collected: 03/04/2025", None), ("Reported: 2025-03-14", None), ("Collected: 2999-01-01", None)])
+def test_the_day_is_read_only_if_it_can_mean_one_day(text, day):
+    assert labreport.report_date([page(TABLE, collected=text)]) == day
+
+
+def test_two_different_days_leave_the_day_open():
+    assert labreport.report_date([page(TABLE), page(TABLE, collected="Collected: 2024-01-05")]) is None
+
+
+# ---------------------------------------------------------------- the two readers
+
+def test_a_pdf_with_text_needs_no_second_reader(report):
+    answer = report()
+    assert {n: line["status"] for n, line in by_name(answer).items()} == dict.fromkeys([r[0] for r in TABLE], "ok")
+    assert answer["date"] == "2025-03-14" and stored() == {}
+
+
+def test_a_hidden_text_layer_that_says_something_else_is_marked(report):
+    report.read["pages"] = [page(TABLE, seen=[("Glucose", "101 H", "mg/dL", "70 - 99"), *TABLE[1:]])]
+    lines = by_name(report())
+    assert lines["Glucose"]["status"] == "check" and "picture differ" in lines["Glucose"]["why"][0]
+    assert lines["Potassium"]["status"] == "ok"
+
+
+def test_of_a_picture_the_agent_reads_first_and_does_not_see_the_macs_reading(report):
+    report.read["pages"] = [page(TABLE, "picture")]
+    first = report()
+    assert first["needs_rows"] and first["pictures"][0]["path"].endswith("page-1.png")
+    assert "107" not in json.dumps(first) and "check_page" not in first
+    second = report(rows=ROWS)
+    assert {line["status"] for line in second["lines"]} == {"ok"}
+
+
+@pytest.mark.parametrize("part, value", [("value", "101"), ("unit", "mmol/L"), ("range", "60 - 99"), ("flag", None)])
+def test_any_difference_between_the_readers_is_asked(report, part, value):
+    report.read["pages"] = [page(TABLE, "picture")]
+    line = by_name(report(rows=[{**ROWS[0], part: value}, *ROWS[1:]]))["Glucose"]
+    assert line["status"] == "check" and line["why"][0].startswith("the two readers differ: ") and part in line["why"][0]
+    assert line["other"]["value"] == "107" and line.get(part) == value
+
+
+def test_what_only_one_reader_saw_is_asked(report):
+    report.read["pages"] = [page(TABLE[1:], "picture")]
+    lines = by_name(report(rows=[ROWS[0], *ROWS[2:]]))
+    assert lines["Glucose"]["status"] == lines["Hemoglobin A1c"]["status"] == "check"
+    assert lines["Potassium"]["status"] == "ok"
+
+
+def test_a_misread_name_is_one_line_not_two(report):
+    report.read["pages"] = [page([("Remog1obin Ale", *TABLE[1][1:]), *TABLE[2:]], "picture")]
+    answer = report(rows=ROWS[1:])
+    assert [line["name"] for line in answer["lines"]] == [r[0] for r in TABLE[1:]]
+    assert by_name(answer)["Hemoglobin A1c"]["other"]["name"] == "Remog1obin Ale"
+
+
+def test_with_the_mac_alone_every_line_of_a_picture_is_checked(report):
+    report.ctx.config["lab_reports"] = "mac"
+    report.read["pages"] = [page(TABLE, "picture")]
+    answer = report(rows=ROWS)  # rows are not used: the user did not allow the agent's reading
+    assert {line["status"] for line in answer["lines"]} == {"check"}
+    assert "error" in report(ref=answer["ref"], confirm=True)
+
+
+def test_a_tilted_photo_keeps_each_value_beside_its_name():
+    tilted = page(TABLE, "picture")
+    for piece in tilted["lines"]:
+        piece[2], piece[4] = piece[2] + 0.05 * piece[1], 0.05  # more than one row's height across the page
+    lines, _ = labreport.merge([tilted], ROWS)
+    assert [(line["name"], line["value"], line["status"]) for line in lines] == [(r["name"], r["value"], "ok") for r in ROWS]
+
+
+# ---------------------------------------------------------------- saving, correcting, undoing
+
+def test_nothing_is_saved_before_the_yes_and_then_only_what_was_confirmed(report):
+    report.read["pages"] = [page([("Glucose", "1321", "mg/dL", "70 - 99"), *TABLE[1:]])]
+    answer = report()
+    assert by_name(answer)["Glucose"]["status"] == "check" and stored() == {}
+    saved = report(ref=answer["ref"], confirm=True)
+    assert saved["results"] == 5 and saved["not_saved"] == [1] and "Glucose" not in stored()
+    fixed = report(ref=answer["ref"], fixes=[{"line": 1, "value": "132", "flag": "H"}])
+    assert "Glucose" not in stored()
+    assert report(ref=fixed["ref"], confirm=True)["results"] == 6
+    row = stored()["Glucose"]
+    assert (row["value_num"], row["unit"], row["ref_low"], row["ref_high"], row["interpretation"], row["effective_at"]) == (
+        132, "mg/dL", 70, 99, "High", "2025-03-14")
+    assert "Read from a report, page 1, and confirmed by the user" in row["raw_json"]
+    assert row["code"] is None  # no code is made up
+
+
+def test_the_values_are_stored_as_a_hospital_would_have_sent_them(report):
+    answer = report()
+    report(ref=answer["ref"], confirm=True)
+    rows = stored()
+    assert json.loads(rows["TSH"]["raw_json"])["valueQuantity"]["comparator"] == "<"
+    assert rows["Nitrite"]["value_text"] == "Negative" and rows["eGFR"]["ref_low"] == 60
+    with closing(open_vault()) as vault:
+        point = fhir.observation_series(vault, "Glucose")["points"][0]
+    assert point["value"] == 107 and point["read_from"] == {
+        "ref": answer["ref"], "note": "Read from a report, page 1, and confirmed by the user"}
+
+
+def test_checked_lines_stay_when_the_day_is_corrected(report):
+    report.read["pages"] = [page([("Glucose", "1321", "mg/dL", "70 - 99"), *TABLE[1:]])]
+    ref = report()["ref"]
+    assert report(ref=ref, checked=[1], confirm=True)["results"] == 6
+    assert report(ref=ref, date="2025-03-15")["needs_confirmation"]
+    assert stored()["Glucose"]["effective_at"] == "2025-03-14"
+    assert report(ref=ref, confirm=True)["results"] == 6
+    assert {row["effective_at"] for row in stored().values()} == {"2025-03-15"}
+
+
+def test_without_a_day_nothing_is_saved(report):
+    report.read["pages"] = [page(TABLE, collected="Collected: 03/04/2025")]
+    ref = report()["ref"]
+    assert "day of the blood draw is missing" in report(ref=ref, confirm=True)["error"] and stored() == {}
+    assert report(ref=ref, confirm=True, date="2025-04-03")["saved"]
+
+
+def test_undo_takes_out_every_result_and_the_kept_copies(report):
+    from caduceus.core.paths import data_dir
+
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    report.ctx.config["lab_reports"] = "off"  # undoing works all the same
+    assert report(ref=ref, remove=True)["saved_results"] == 6 and len(stored()) == 6
+    assert report(ref=ref, remove=True, confirm=True) == {"removed": True, "results": 6}
+    assert stored() == {} and not [p for p in data_dir().rglob("*") if p.is_file() and b"made up" in p.read_bytes()[:40]]
+    with closing(open_vault()) as vault:
+        assert vault.execute("SELECT count(*) FROM source_artifact").fetchone()[0] == 0
+        assert vault.execute("SELECT count(*) FROM search_doc WHERE kind='observation'").fetchone()[0] == 0
+
+
+def hospital(source_id=None, **more):
+    return {"resourceType": "Observation", "id": "h1", "status": "final", "code": {"text": "Glucose"}, "effectiveDateTime": "2025-03-14",
+            "valueQuantity": {"value": 107, "unit": "mg/dL"}, **more}
+
+
+def test_a_result_already_on_file_is_not_saved_twice(report):
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+    answer = report()
+    assert by_name(answer)["Glucose"]["status"] == "already in the records"
+    assert report(ref=answer["ref"], confirm=True)["results"] == 5
+    with closing(open_vault()) as vault:
+        assert vault.execute("SELECT count(*) FROM observation WHERE name='Glucose'").fetchone()[0] == 1
+
+
+def test_undo_keeps_a_result_that_the_hospital_sent_later(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+        assert "read_from" not in fhir.observation_series(vault, "Glucose")["points"][0]
+    report(ref=ref, remove=True, confirm=True)
+    assert set(stored()) == {"Glucose"}
+
+
+# ---------------------------------------------------------------- privacy, limits
+
+def test_it_is_off_until_the_user_switches_it_on(report):
+    del report.ctx.config["lab_reports"]
+    assert "Reading lab reports is off" in report()["error"]
+
+
+def test_a_hidden_subject_is_neither_shown_nor_saved_nor_on_the_page(report):
+    report.read["pages"] = [page([*TABLE, ("BRCA1 mutation screen", "Positive", "", "Negative")])]
+    report.ctx.config["hidden_categories"] = ["cancer_risk"]
+    answer = report()
+    text = labreport.folder(answer["ref"].split(":")[1]).joinpath("check.html").read_text()
+    assert "BRCA" not in json.dumps(answer) + text and answer["withheld"]
+    report(ref=answer["ref"], confirm=True)
+    assert "BRCA" not in " ".join(stored())
+
+
+def test_hidden_records_close_the_whole_function(report):
+    report.ctx.config["hidden_categories"] = ["records"]
+    assert "hidden by the user's privacy settings" in report()["error"]
+
+
+def test_the_page_shows_text_from_the_report_as_text(report):
+    report.read["pages"] = [page([("Glucose<script>x</script>", "107 H", "mg/dL", "70 - 99")])]
+    assert "<script" not in labreport.folder(report()["ref"].split(":")[1]).joinpath("check.html").read_text()
+
+
+@pytest.mark.parametrize("ref", ["../../x", "lab_report:../x", "0" * 16, "x" * 16])
+def test_a_wrong_ref_is_refused(report, ref):
+    assert report(ref=ref, confirm=True)["error"] == "no report with that ref"
+
+
+def test_other_files_are_refused(report, tmp_path):
+    (tmp_path / "a.pdf").write_text("not a pdf")
+    assert "not a PDF or a picture" in report(path=str(tmp_path / "a.pdf"))["error"]
+
+
+def test_without_a_mac_the_agents_reading_is_checked_line_by_line(report, monkeypatch):
+    monkeypatch.setattr(labreport, "mac_available", lambda: False)
+    monkeypatch.setattr(labreport, "read_on_mac", lambda *_: pytest.fail("no Mac"))
+    assert "needs a Mac" in report()["error"]
+    answer = report(rows=ROWS, date="2025-03-14")
+    assert {line["status"] for line in answer["lines"]} == {"check"}
+
+
+# ---------------------------------------------------------------- the real reader
+
+@pytest.fixture
+def real(fake_ctx, tmp_path):
+    fake_ctx.config["lab_reports"] = "both"
+    return lambda path, **args: json.loads(tools.make_handler("caduceus_capture", fake_ctx)({"op": "lab_report", "path": str(path), **args}))
+
+
+@mac
+def test_a_real_pdf_is_read_without_a_question(real, tmp_path):
+    answer = real(pdf(tmp_path / "r.pdf"))
+    got = {n: (line["value"], line.get("flag"), line.get("unit"), line["status"]) for n, line in by_name(answer).items()}
+    assert got["Glucose"] == ("107", "High", "mg/dL", "ok") and got["TSH"] == ("<0.40", "Low", "mIU/L", "ok")
+    assert len(got) == 6 and {g[3] for g in got.values()} == {"ok"} and answer["date"] == "2025-03-14"
+
+
+@mac
+def test_a_scan_a_photo_and_a_turned_photo_are_read_as_pictures(real, tmp_path):
+    flat = picture(pdf(tmp_path / "r.pdf"), tmp_path / "flat.jpg")
+    for path in (scan(flat, tmp_path / "scan.pdf"), flat, picture(flat, tmp_path / "tilt.png", "-r", "2", "--padColor", "FFFFFF")):
+        assert real(path)["needs_rows"], path.name
+        lines = by_name(real(path, rows=ROWS))
+        assert set(lines) == {r["name"] for r in ROWS}, path.name
+        assert sum(line["status"] == "ok" for line in lines.values()) >= 4, path.name
+
+
+@mac
+def test_a_photo_taken_sideways_is_turned(real, tmp_path):
+    side = picture(picture(pdf(tmp_path / "r.pdf"), tmp_path / "flat.jpg"), tmp_path / "side.jpg", "-r", "270").read_bytes()
+    exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0"  # orientation 6: turn it to the right
+    path = tmp_path / "phone.jpg"
+    path.write_bytes(side[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + side[2:])
+    real(path)
+    assert sum(line["status"] == "ok" for line in real(path, rows=ROWS)["lines"]) >= 4
+
+
+@mac
+def test_a_scan_with_a_wrong_text_layer_is_not_trusted(real, tmp_path):
+    flat = picture(pdf(tmp_path / "r.pdf"), tmp_path / "flat.jpg")
+    layer = [(60, 715, "Collected: 2025-03-14"), *((x, 670 - 30 * i, c) for i, row in enumerate([("Glucose", "101 H", "mg/dL", "70 - 99"), *TABLE[1:]])
+                                                   for x, c in zip((60, 230, 320, 450), row) if c)]
+    lines = by_name(real(scan(flat, tmp_path / "layer.pdf", layer)))
+    assert lines["Glucose"]["status"] == "check" and "picture differ" in lines["Glucose"]["why"][0]
+
+
+@mac
+def test_the_reader_gets_no_secrets_and_opens_no_connection(tmp_path, monkeypatch):
+    seen = {}
+    run = subprocess.run
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "x" * 8)
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: seen.update(kw, command=command) or run(command, **kw))
+    labreport.read_on_mac(pdf(tmp_path / "r.pdf"), tmp_path)
+    assert set(seen["env"]) <= {"HOME", "TMPDIR", "USER", "LANG", "PATH"}
+    script = labreport.Path(seen["command"][3]).read_text()
+    assert not re.search(r"NSURLSession|NSURLConnection|doShellScript|NSTask|https?:", script)
+
+
+@mac
+def test_a_damaged_pdf_gives_a_plain_answer(real, tmp_path):
+    (tmp_path / "bad.pdf").write_bytes(b"%PDF-1.4 nothing here")
+    assert real(tmp_path / "bad.pdf")["error"] == "this Mac could not read the file"
