@@ -521,7 +521,7 @@ def read(path: Path, rows=None) -> dict:
         if suffix == ".pdf":  # the agent's own PDF tools can send it to an online service
             raise ReportError("a PDF can only be read on a Mac. Don't open it yourself: ask the user for a photo or screenshot of the page")
         raise ReportError("this computer is not a Mac, so only your model can read this picture. Look at it yourself (vision_analyze reads "
-                          "the path), copy every result exactly as printed, then call again with the same path and rows")
+                          "the path), copy every result exactly as printed, then call again with the same path and rows. If you can't see it, tell the user; a JPEG or PNG may help")
     place = folder(digest[:16])
     work = Path(tempfile.mkdtemp(prefix="lab-report-", dir=reports_dir()))
     try:

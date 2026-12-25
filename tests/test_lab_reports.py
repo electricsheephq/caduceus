@@ -276,6 +276,32 @@ def test_the_other_half_of_a_name_can_hold_a_digit_or_stand_below(report, rows, 
     assert neighbour(report(), name) == other
 
 
+@pytest.mark.parametrize("again", [False, True])  # True: the agent sends the value along, unchanged
+@pytest.mark.parametrize("mode", ["mac", "both"])
+def test_a_corrected_name_does_not_vouch_for_a_doubtful_value(report, mode, again):
+    """The user only said what the test is called. In both modes something speaks against the number."""
+    report.ctx.config["lab_reports"] = mode
+    report.read["pages"] = [page([("Testosterone", "", "", ""), ("Free", "1321", "ng/dL", "2.0-9.0")], how="picture")]
+    rows = {"rows": [{"page": 1, "name": "Free", "value": "13.21", "unit": "ng/dL", "range": "2.0-9.0"}]} if mode == "both" else {}
+    answer = report(**rows)
+    extra = {"value": answer["lines"][0]["value"]} if again else {}
+    fixed = report(ref=answer["ref"], fixes=[{"line": 1, "name": "Testosterone, Free", **extra}], date="2025-03-14")
+    line = fixed["lines"][0]
+    assert line["name"] == "Testosterone, Free" and line["status"] == "check" and not any("belong to the name" in w for w in line["why"])
+    assert ("other" in line) == (mode == "both")
+    assert "no line is ready" in report(ref=answer["ref"], confirm=True)["error"] and not stored()
+    report(ref=answer["ref"], confirm=True, checked=[1])
+    assert len(stored()) == 1
+
+
+def test_a_corrected_value_needs_no_further_check(report):
+    report.ctx.config["lab_reports"] = "mac"
+    report.read["pages"] = [page([("Free", "1321", "ng/dL", "2.0-9.0")], how="picture")]
+    ref = report()["ref"]
+    assert report(ref=ref, fixes=[{"line": 1, "value": "13.21"}])["lines"][0]["status"] == "ok"
+    assert report(ref=ref, fixes=[{"line": 1, "name": "Testosterone, Free"}])["lines"][0]["status"] == "ok"
+
+
 def test_a_flag_in_words_is_kept_and_an_unknown_one_refused(report):
     ref = report()["ref"]
     line = by_name(report(ref=ref, fixes=[{"line": 1, "flag": "Critical high"}]))["Glucose"]

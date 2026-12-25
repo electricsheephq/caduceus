@@ -2008,9 +2008,15 @@ def _lab_report_steps(ctx, args, labreport):
         for line in draft["lines"]:
             if fix := fixes.get(line["line"]):
                 new = labreport.clean_row({**{k: line.get(k) for k in parts}, **fix})
-                line.update({k: new[k] for k in parts}, read="user", status="ok", why=["corrected by the user"])
-                for key in ("other", "mac_name"):
-                    line.pop(key, None)
+                if fix.get("value") is not None and new["value"] != line.get("value"):
+                    line.update(read="user", status="ok", why=["corrected by the user"])
+                    for key in ("other", "mac_name"):
+                        line.pop(key, None)
+                else:  # a right name or unit says nothing about the value: what was doubtful about that stays
+                    line["why"] = [w for w in line["why"] if not (new["name"] != line["name"] and labreport.BESIDE in w)]
+                    if not [w for w in line["why"] if w not in ("no unit", "corrected by the user")]:
+                        line.update(status="ok", why=["corrected by the user"])
+                line.update({k: new[k] for k in parts})
                 draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
             if line["line"] in skip:
                 line.update(skipped=True, approved=False)
@@ -2072,9 +2078,12 @@ def _lab_report_steps(ctx, args, labreport):
             "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
                             "read, and the lines that were not read. That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
-                            + " and if the report is about the user. Then call again with this ref and confirm=true. Lines "
+                            + " and if the report is about the user. "
+                            + ("" if labreport.mac_available() else "Here the page has no pictures, so the user compares with the report itself. ")
+                            + "Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "
-                            "or the user's correction in fixes. If a row may belong to a line's name, ask for the full name and pass it in fixes. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
+                            "or the user's correction in fixes. If a row may belong to a line's name, ask for the full name and pass it in fixes. "
+                            "A line whose value was not corrected keeps its other doubts, so the user still has to compare it. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
 
 
 def _report_day(value):
