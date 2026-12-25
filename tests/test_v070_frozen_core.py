@@ -25,7 +25,8 @@ F = {
         'connect': 'e80704833248dfe97804b5a85c2724e85e4d0e0782bb43deee5240da58a30702',
         'apply_schema': 'ffb14039cf79f44ec1e3627b2d3b514a627c7c5327752c3a8a849b8308da5187',
         'open_vault': '23653703176e056903b792de09046054d0c87d5abbb75b409bdcbd7203d003b0',
-        '_migrate_vault': '606bedc28d994ee40c711cfdf719173af4cfa5710c1ed47924fea42fb7fb3fd2',
+        # Results stored without their value get it once from their own record (tests/test_records_nothing_lost.py).
+        '_migrate_vault': '3971e66ec83a92a2bca7feac130bb99bc2d72fd14be28642b9c73fcdd2d5dcdd',
         '_reindex_reports': '936a4b56604429e5f781b9ebfc5abfcba9d0b64c7e53fb99772695640fd233a5',
         '_reindex_observation_ranges': '9b39dc54780a48672510d622ee8c69f1acfba23e107ecf45a609602418f68919',
         '_migrate_samples': '7f78a528166393839697fe45d4ca9de58adc93d0c8615524f45a8868633befee',

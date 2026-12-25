@@ -284,6 +284,8 @@ def search_tool(ctx, args: dict) -> dict:
             raise ToolError("give a query, or a ref to fetch")
         for item in found["results"]:
             item.update(_history_source(store.vault, item["kind"], item["ref"]))
+        left_out = [_need("health.fhir", "left_out")(store.vault, policy, resource) for kind, resource in (
+            ("allergy", "AllergyIntolerance"), ("procedure", "Procedure")) if kind in listed]
         unread = ((not listed and not found["results"] or {"allergy", "procedure"} & set(listed))
                   and _need("health.replay", "pending")(store.vault))
     out = {"query": query, "results": found["results"], "match": found.get("match")}
@@ -299,6 +301,8 @@ def search_tool(ctx, args: dict) -> dict:
         out["not_listed"] = found["not_listed"]
     if not found["results"]:
         out["note"] = "Nothing matched. Try fewer or different words, or import more data."
+    if any(left_out):
+        out["note"] = " ".join(filter(None, (out.get("note"), *left_out)))
     if unread:
         out["note"] = " ".join(filter(None, (out.get("note"), _need("health.replay", "UNREAD"),
                                             "Offer caduceus_capture op=replay to read them.")))
@@ -952,6 +956,12 @@ def trend_tool(ctx, args: dict) -> dict:
             else:
                 result["metrics"] = []
                 withheld += 1
+            from .fresh import _hours
+
+            if result["metrics"] and _hours(ctx):
+                result["notes"] = [*result.get("notes", ()), "This list shows what is stored and syncs nothing: newer data can "
+                                   "exist. Before saying how far a metric reaches, ask op=series for it: a live source is synced "
+                                   "first if its last sync is too old."]
             if note:
                 result["rebuilding"] = note
             return {**result, **_withheld(withheld)}
@@ -1158,6 +1168,11 @@ _LAB_PROPERTY = re.compile(r"\[[^]]*(?:/|\b(?:presence|fraction|entitic|time|tit
 _LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|serum|plas|plasma|bld|blood)\b)")
 
 
+# How a laboratory writes a share: "%", "percent", "% of WBC", "/100 WBC", but not "CFU/100 mL".
+_LAB_SHARE = re.compile(r"%|\bpct\b|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*[mud]?l\b)", re.I)
+_LAB_BLOOD = re.compile(r"\b(?:ser|serum|plas|plasma|bld|blood)\b")
+
+
 def _lab_word(word: str) -> str:
     """One word of a laboratory name as it is compared: "Platelets" and "platelet" are one."""
     low = word.casefold()
@@ -1166,8 +1181,20 @@ def _lab_word(word: str) -> str:
 
 
 def _lab_sides(name: str) -> list[set]:
-    """The words on each side of a ratio ("/", ":" or "to"): LDL/HDL is not HDL/LDL."""
-    return [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in re.split(r"/|:|\bto\b", name)]
+    """The words on each side of a ratio ("/", ":" or "to"): LDL/HDL is not HDL/LDL. "Ratio" and "urine" describe the whole,
+    wherever they stand. "Urine" doesn't if blood is named too, or if only it tells the sides apart (osmolality)."""
+    sides = [{_lab_word(word) for word in re.findall(r"\w+", side)} - _LAB_FILLER for side in re.split(r"/|:|\bto\b", name)]
+    for whole in ({"ratio"},) if _LAB_BLOOD.search(name) else ({"ratio", "urine"}, {"ratio"}):
+        bare = [side - whole for side in sides]
+        if len(sides) > 1 and all(bare) and all(side != bare[0] for side in bare[1:]):
+            return bare
+    return sides
+
+
+def _lab_share(unit, name: str) -> bool:
+    """Whether a result is a share of something. Nucleated red cells are counted per 100 white cells."""
+    share = _LAB_SHARE.search(unit or "")
+    return "fraction" in name or bool(share) and not ("100" in share[0] and re.search(r"\bnucleated\b|\bnrbc", name))
 
 
 def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[dict], int]:
@@ -1205,7 +1232,7 @@ def _lab_matches(vault, lab: str, policy, start=None, end=None) -> tuple[list[di
         same = name == asked or (plain <= _A1C_WORDS if a1c else
                                  plain == set(words) and ("%" in bare) == ("%" in asked)
                                  and _lab_sides(bare) == _lab_sides(_LAB_SPECIMENS.sub(" ", asked))
-                                 and not (re.search(r"\bcounts?\b", asked) and (row["unit"] == "%" or "fraction" in name)))
+                                 and not (re.search(r"\bcounts?\b", asked) and _lab_share(row["unit"], name)))
         rank = 0 if same else 1 if a1c or all(any(n.startswith(w) for n in name_words) for w in words) else 2
         query = address(row["code_system"], row["code"], row["name"])
         test = found.setdefault((True, query) if row["code"] else (False, name), {"rank": rank})
@@ -1273,7 +1300,8 @@ def lab_series(vault, lab: str, policy, *, start=None, end=None, include_other_u
                 "No results for this lab: no visible test on file has this name. op=metrics lists the names on file."
                 if vault.execute("SELECT 1 FROM observation LIMIT 1").fetchone() else
                 "No results for this lab. Import records (FHIR JSON or an Apple Health export with Health Records).")
-        out["note"] = " ".join(filter(None, (none, out.get("note"))))
+        withdrawn = None if on_file else _need("health.fhir", "left_out")(vault, policy, "Observation")
+        out["note"] = " ".join(filter(None, (none, withdrawn, out.get("note"))))
     return {**out, **_withheld(withheld)}
 
 

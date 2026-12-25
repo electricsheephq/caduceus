@@ -2,6 +2,7 @@
 import html
 import json
 import re
+import time
 import sqlite3
 import zipfile
 from datetime import date, timedelta
@@ -361,6 +362,53 @@ def test_the_chart_marks_each_course_once_and_its_labels_never_overlap(chart):
         assert not any(y == row and x < at < x + 7 * len(text) for at, row, _ in labels)
 
 
+@pytest.mark.parametrize(("second", "label"), [
+    ("Metformin 500 mg/sitagliptin 50 mg", "Metformin / Sitagliptin start"), ("Metformin 500 mg/Sitagliptin phosphate 50 mg", "Metformin / Sitagliptin start"),
+    ("Metformin 500 mg/penicillamine 250 mg", "Metformin / Penicillamine start"),
+    ("Metformin 850 mg/tablet", None), ("METFORMIN 250MCG/SALMETEROL 50MCG/BLSTR INHL DISK 60", "Metformin / Salmeterol start"), ("Metformin 100 mg/ml oral solution 5 ml", None), ("Metformin 850 mg/dose pack 30 tablets", None)])
+def test_a_combination_written_without_spaces_gets_its_own_mark(chart, second, label):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(150), name="Metformin 500 mg"), order("m2", ago(60), name=second))
+    found = re.findall(r">([^<>]*) start<", chart.page(raw=True).partition("<title>Weight")[2].partition("</svg>")[0])
+    assert ([f"{name} start" for name in found if "/" in name] or [None])[0] == label and "Metformin" in found
+
+
+def marks(chart):
+    """The labels in the weight chart of the brief, without "start"."""
+    return re.findall(r">([^<>]*) start<", chart.page(raw=True).partition("<title>Weight")[2].partition("</svg>")[0])
+
+
+@pytest.mark.parametrize("names", [
+    ("Sacubitril/valsartan 24 mg/26 mg", "Sacubitril/valsartan 49 mg/51 mg", "Sacubitril/valsartan 97 mg/103 mg"),
+    ("Losartan/hydrochlorothiazide 50 mg-12.5 mg", "Losartan/hydrochlorothiazide 100 mg-12.5 mg", "Losartan/hydrochlorothiazide 100 mg-25 mg"),
+    ("Metformin 500 mg / sitagliptin 50 mg", "Metformin 1000 mg/sitagliptin 50 mg", "Metformin 1,000 mg / Sitagliptin 100 mg"),
+    ("Fluticasone 44 mcg/actuat inhaler 120", "Fluticasone 110 mcg/actuat inhaler 120", "Fluticasone 220 mcg/actuation"),
+    ("Fluticasone 44 mcg/aerosol inhaler 120", "Fluticasone 110 mcg/aerosol inhaler 120"),
+    ("Mupirocin 20 mg/gram ointment", "Mupirocin 20 mg/gram ointment 22 g"), ("Colestipol 5 mg/scoop 500 g", "Colestipol 7 mg/scoop 500 g"),
+    ("Albuterol 90 mcg/aerosol inhaler 8.5 g", "Albuterol 108 mcg/aerosol inhaler 8.5 g"),
+    ("Insulin glargine 100 units/milliliter 10 ml", "Insulin glargine 300 units/milliliter 3 ml", "Insulin glargine 100 unit/ml 300 unit pen"),
+    ("Testosterone 1.62 mg/pump 88 g", "Testosterone 20.25 mg/pump 75 g", "Testosterone 1 mg/gram 5 g")])
+def test_another_strength_is_no_new_start(chart, names):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(*(order(f"m{i}", ago(day), name=name) for i, (day, name) in enumerate(zip((200, 130, 60), names))))
+    assert marks(chart) == ["Metformin / Sitagliptin" if "sitagliptin" in names[0] else names[0].split()[0]]
+
+
+def test_a_very_long_name_takes_no_time():
+    from caduceus.brief import _COMBINED
+    began = time.monotonic()
+    _COMBINED.sub("", "Metformin " + "5" * 50_000)
+    assert time.monotonic() - began < 2
+
+
+def test_a_combination_stopped_without_its_strength_and_written_again_starts_twice(chart):
+    weigh(chart, *map(ago, range(1, 230)))
+    chart(order("m1", ago(200), name="Losartan/hydrochlorothiazide 50 mg-12.5 mg"))
+    ops.capture_tool(chart.ctx, {"op": "medication", "drug": "losartan/hydrochlorothiazide", "event": "stop", "date": ago(150), "confirm": True})
+    chart(order("m2", ago(60), name="Losartan/hydrochlorothiazide 50 mg-12.5 mg"))
+    assert len(marks(chart)) == 2
+
+
 def test_the_chart_names_both_medicines_of_a_combination_inside_its_edges(chart):
     weigh(chart, *map(ago, range(1, 230)))
     chart(order("m1", ago(50), name="Hydrochlorothiazide 12.5 mg / lisinopril 10 mg"))
@@ -488,7 +536,8 @@ def test_the_brief_says_how_many_results_it_leaves_out(chart):
           lab(99, "13457-7", "2025-03-02", None, "LDL", "none"), lab(1, "13457-7", "2025-04-02", None, "LDL", "blank", valueQuantity={}))
     page = chart.page()
     assert "2023-01-02 113 mg/dL" in page and "2011-01-02" not in page
-    assert "Results not shown: 2 older; 2 in mmol/L; 1 with no unit; 1 with no readable value." in page
+    assert "2025-03-02 99 (no unit)" in page
+    assert "Results not shown: 3 older; 2 in mmol/L; 1 with no readable value." in page
     reply = chart.ask("LDL")
     assert len(reply["points"]) == 14 and reply["other_units"] == {"mmol/L": 2, "unknown": 2}
 

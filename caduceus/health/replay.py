@@ -39,7 +39,7 @@ def _current(vault):
 
 
 def mark(vault, source_ids):
-    """Caller owns the publication transaction; this is replay's only settings write."""
+    """Caller owns the publication transaction; withdrawals that the replay found are merged apart from this."""
     at = sources.now_iso()
     vault.execute(
         "INSERT INTO settings(key,value_json,updated_at) VALUES ('clinical_replay',?,?) "
@@ -218,6 +218,8 @@ def _join_ids(vault, table, row):
 
 def _publish(vault, scratch, cancel):
     added = {'condition': 0, 'observation': 0, 'report': 0}
+    for row in scratch.execute("SELECT key,value_json FROM settings WHERE key LIKE 'fhir_withdrawn:%'").fetchall():
+        fhir.keep_withdrawal(vault, row['key'], **json.loads(row['value_json']))
     for table, kind, where in (('condition', 'condition', ''),
                               ('observation', 'observation', ' WHERE code_system IS NULL AND code IS NULL'),
                               ('clinical_report', 'report', ''),
