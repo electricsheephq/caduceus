@@ -42,7 +42,9 @@ The same disclosure appears in the README and the manifest.
   - `vault.db`: genome, records, research and the search index;
   - `samples.db`: health samples from Apple Health export, Conduit, EVA01 Connect, Health Auto Export and Oura, plus the Oura documents;
   - `sources/`: one copy of each imported file, by SHA-256, never overwritten;
-  - `reports/`: rebuilt variant reports and health briefs;
+  - `reports/`: rebuilt variant reports and health briefs; with `lab_reports` on, also a copy of each lab report that was read,
+    the pictures of its pages and its check page, with whatever the report shows, such as name and date of birth. They stay,
+    also if nothing was saved, until you have the report taken out or use `/caduceus erase`;
   - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`;
   - `oura/token.json`: the per-profile Oura tokens (mode `0600` in a `0700` folder), written with an atomic replace.
 - Oura refresh tokens are single-use. Caduceus locks `oura/token.lock`, re-reads the token before refreshing and
