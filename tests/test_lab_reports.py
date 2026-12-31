@@ -337,7 +337,8 @@ def test_days_that_can_be_read_in_two_ways_still_count_as_days():
 
 EARLIER = {
     "two dates in the header": [("", "03/14/2025", "01/05/2024", "Range")], "previous above result": [("", "", "Previous", ""), ("Test", "Result", "Result", "Range")],
-    "a row with two values": [("Magnesium", "2.0", "1.9", "1.6-2.6")], "baseline": [("Test", "Result", "Baseline", "Range")], "a second result": [("Test", "Result 1", "Result 2", "Range")]}
+    "test name and previous": [("Test Name", "Current", "Previous", "Range")], "two reports": [("", "Current Report", "Previous Report", "")],
+    "test name above two days": [("Test Name", "Result", "Result", ""), ("", "03/14/2025", "01/05/2024", "")], "a row with two values": [("Magnesium", "2.0", "1.9", "1.6-2.6")], "baseline": [("Test", "Result", "Baseline", "Range")], "a second result": [("Test", "Result 1", "Result 2", "Range")]}
 
 
 @pytest.mark.parametrize("header", EARLIER)
@@ -390,6 +391,19 @@ HALVES = {
     "months as columns": ([("Mar 2025 Jan 2024", .4, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["check"]),
     "a plain header": ([("Test Result Units Reference Range", .1, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["ok"]),
     "a header that looks like a result": ([("Test Result Result 2 Units Range", .1, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["check"]),
+    "the header of a patient portal": ([("Component Your Value Standard Range", .1, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["ok"]),
+    "panels as one laboratory writes them": ([("LIPID PANEL, STANDARD", .1, 0), ("HDL Cholesterol 55 mg/dL >40", .1, 1), ("CBC (INCLUDES DIFF/PLT)", .1, 2),
+                                              ("Hemoglobin 14.1 g/dL 13.2-17.1", .1, 3)], ["ok", "ok"]),
+    "a heading that repeats the test": ([("TSH", .1, 0), ("TSH 1.9 mIU/L 0.40-4.50", .1, 1), ("Hemoglobin A1c", .1, 2), ("Hemoglobin A1c 5.4 % <5.7", .1, 3)], ["ok", "ok"]),
+    "a long header with visits": ([("Test Visit 1 Visit 2 Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 1), ("Ferritin 45 ng/mL 30-400", .1, 2)], ["check", "check"]),
+    "a long header with months": ([("Test Mar 2025 Jan 2024 Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 1)], ["check"]),
+    "a long header with today": ([("Test Today 6 months ago Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 1)], ["check"]),
+    "a group above the column titles": ([("BILIRUBIN FRACTIONS", .1, 0), ("Test Result Flag Units Range", .1, 1), ("Conjugated 0.2 mg/dL 0.0-0.3", .1, 2),
+                                         ("Unconjugated 0.6 mg/dL 0.2-0.8", .1, 3)], ["check", "check"]),
+    "column titles below a group further down": ([("Sodium 140 mmol/L 135-145", .1, 0), ("BILIRUBIN FRACTIONS", .1, 1), ("Test Result Flag Units Range", .1, 2),
+                                                  ("Conjugated 0.2 mg/dL 0.0-0.3", .1, 3)], ["check", "check"]),
+    "a panel above the column titles": ([("LIPID PANEL", .1, 0), ("Test Result Flag Units Range", .1, 1), ("HDL Cholesterol 55 mg/dL >40", .1, 2)], ["ok"]),
+    "a part of a name on its own": ([("Free 9.1 ng/dL 4.6-22.4", .1, 0), ("Total 500 ng/dL 250-1100", .1, 1), ("Total Cholesterol 180 mg/dL <200", .1, 2)], ["check", "check", "ok"]),
     "a footer further down": ([("Sodium 140 mmol/L 135-145", .1, 0), ("Potassium 4.4 mmol/L 3.5-5.1", .1, 1), ("Questions? Call the laboratory", .1, 6)], ["ok", "ok"])}
 
 
@@ -414,6 +428,19 @@ def test_the_reply_never_quotes_a_row_that_can_hold_a_name(report):
                                   ("Jane Example hemolyzed", "", "", ""), ("Protein", "12", "mg/dL", "0-15")])]
     answer = report()
     assert "Jane" not in json.dumps(answer) and "urine" in " ".join(by_name(answer)["Glucose"]["why"])
+
+
+def test_the_check_page_shows_every_page_in_full_unless_something_on_it_is_hidden(report, monkeypatch, tmp_path):
+    monkeypatch.setattr(labreport, "_size", lambda path: (850, 1100))
+    for n in (1, 2, 3):
+        (tmp_path / f"page-{n}.png").write_bytes(b"picture")
+    line = lambda n, on, **more: {"line": n, "page": on, "name": f"Test {n}", "value": "1", "status": "ok", "why": [], "top": 0.2, "bottom": 0.22, **more}
+    draft = {"lines": [line(1, 1), line(2, 1), line(3, 2), line(4, 2, hidden=True), line(5, 3)], "unread": [{"page": 3, "text": "secret", "hidden": True}],
+             "saved": [], "file": "report.pdf", "date": "2025-03-14"}
+    text = labreport.page_html(draft, tmp_path)
+    assert text.count("class='whole'") == 1 and "<img class='whole' src='page-1.png'" in text
+    assert text.count("isn't shown in full") == 2 and "secret" not in text and "Test 4" not in text
+    assert text.index("Page 1 of the report") < text.index("Test 1") < text.index("Test 2") < text.index("Test 3")
 
 
 def test_a_result_that_names_urine_starts_the_question_for_those_below():

@@ -126,8 +126,8 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   a picture: your agent then gets only the lines that were read (a name printed in such a line too) and the file's name, and you check every line that was read from a
   picture. A photo that you send in the chat reaches the provider in any case. With `mac`, write a few words first and then the
   path, because Hermes attaches a picture if the message starts with its path. This is made for a Mac: on another computer
-  `mac` does not work, and with `both` only the model reads, photos but no PDFs, and you check every line against your photo. You see a page with a picture of each line
-  beside what was read; doubtful lines are marked, and nothing is saved before you say yes. To take a report out again, type `/caduceus remove`
+  `mac` does not work, and with `both` only the model reads, photos but no PDFs, and you check every line against your photo. You see a page that shows the report in full
+  and each line beside what was read. Look at the whole page first: "read" doesn't mean right; doubtful lines are marked, and nothing is saved before you say yes. To take a report out again, type `/caduceus remove`
   with the name your agent gives you.
 - Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
   "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can have it corrected. A

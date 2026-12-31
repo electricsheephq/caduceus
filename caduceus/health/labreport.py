@@ -68,19 +68,20 @@ _SPECIMENS = (("Urine", r"urin\w*|u/?a|orina|harn(?:status|befund|probe)?|24[- ]
                               r"ascit\w*|sputum|swab|smear|wound|abscess|drainage"))
 _NOT_BLOOD = re.compile("|".join(rf"\b(?P<s{i}>{words})\b" for i, (_, words) in enumerate(_SPECIMENS)), re.I)
 # Rows about the person and the order hold several days and numbers, too.
-_ABOUT = re.compile(r"\b(?:dob|birth|born|received|reported|printed|collected|collection|drawn|issued|account|acct|age|sex|name|patient|physician|"
+_ABOUT = re.compile(r"\b(?:dob|birth|born|received|reported|printed|collected|collection|drawn|issued|account|acct|age|sex|name(?=\s*:)|(?:last|first|full|middle) name|patient|physician|"
                     r"provider|doctor|page|phone|tel|fax|order|mrn|id|accession|fasting|report)\b", re.I)
 # The only rows of a table that say nothing about the results around them: the names of its columns, and headings of blood panels.
 _COLUMN_WORDS = frozenset("test tests name analyte component result results value values unit units reference ref range ranges interval intervals flag "
-                          "flags lab status normal low high limits your in out of ergebnis einheit referenzbereich".split())
+                          "flags lab status normal low high limits your standard in out of ergebnis einheit referenzbereich".split())
 _PANEL_KINDS = frozenset("panel profile studies function count cbc chemistry hematology haematology electrolytes markers lipids vitamins hormones "
                          "serology immunology coagulation endocrinology differential minerals".split())
 _PANEL_WORDS = _PANEL_KINDS | frozenset("comprehensive comp basic metabolic lipid complete blood general routine thyroid hepatic liver renal kidney iron "
-                                        "vitamin tests test with w auto automated manual diff platelet platelets and plus tumor cardiac special clinical".split())
+                                        "vitamin tests test with w auto automated manual diff includes plt egfr reflex standard platelet platelets and plus tumor cardiac special clinical".split())
 _HEADER = re.compile(r"\b(?:test|analyte|component|result|value|units?|range|reference|flag|current|ergebnis|einheit)\b", re.I)
 _EARLIER_COLUMN = re.compile(r"\b(?:prev(?:ious)?|prior|last|earlier|historical?|history|baseline|old|before|trend|anterior|pr[eé]c[eé]dent|vorwert|vorbefund|result 2)\b", re.I)
 # Half of "Non-Reactive" or "Not Detected" says the opposite of the whole, so such a word alone is always asked about.
 _HALF = re.compile(r"reactive|detected|present|seen", re.I)
+_PART = re.compile(r"(?:\W*\b(?:total|free|direct|indirect|fasting|random|absolute|percent|calculated|calc|serum|plasma)\b\W*)+", re.I)
 _CONCENTRATION = re.compile(r"(?<!\S)(?:(?:[munpfkµμ]?(?:g|mol|eq|iu|u)|cells?|[km]|[x×]?10\S*)/(?:[dmuµμ]?l|mm3|hpf|lpf|hr?|min|kg)(?!\w)|(?:fl|pg|mmhg)$)", re.I)
 _DAMAGED = re.compile(r"HEM|HMZ|LIP|ICT|QC|QNS|CAN|OLD|REP|CON", re.I)
 _REMARK = re.compile(r"(?!CH|CL|ABN|POS|NEG|TNP|QNS|DNR)[A-Z][A-Z0-9]{1,2}")
@@ -273,6 +274,8 @@ def doubts(line, flags_used=True) -> list[str]:
         out.append("this may be an explanation, not a result")
     if unit and (not _KNOWN_UNIT.fullmatch(unit) or _NO_UNIT.search(unit)):
         out.append("unknown unit")
+    if _PART.fullmatch(name):
+        out.append("the name is only a part of a test's name")
     if _CONCENTRATION.search(name):
         out.append("the name holds a unit")
     if re.search(r"\d\s*[-–—]\s*\d|[<>≤≥]", unit):
@@ -381,35 +384,50 @@ def _same_height(row, rows):
     return near if near and row["top"] < _middle(near) < row["bottom"] else None
 
 
-def _harmless(text) -> bool:
-    """Whether a row without a result says nothing about the results around it. Everything that isn't listed here does."""
-    words = re.findall(r"[^\W\d_]+", re.sub(r"\(\d+\)", "", text).casefold())
-    if re.search(r"\d", re.sub(r"\(\d+\)", "", text)) or not words:
-        return False
-    return len(words) > 1 and _COLUMN_WORDS.issuperset(words) or _PANEL_WORDS.issuperset(words) and not _PANEL_KINDS.isdisjoint(words)
+def _kind(text) -> str | None:
+    """"columns" for a row of column titles, "panel" for the heading of a blood panel: the only rows without a result that say
+    nothing about the results around them. None for every other row."""
+    plain = re.sub(r"\(\d+\)", "", text)
+    words = re.findall(r"[^\W\d_]+", plain.casefold())
+    if re.search(r"\d", plain) or not words:
+        return None
+    if len(words) > 1 and _COLUMN_WORDS.issuperset(words):
+        return "columns"
+    return "panel" if _PANEL_WORDS.issuperset(words) and not _PANEL_KINDS.isdisjoint(words) else None
 
 
 def _around(rows, lines, pitch) -> list[list[str]]:
     """The rows inside the table that aren't results and could change what a result means: "Direct" below "Bilirubin", "Free" below
-    a heading "Testosterone", "Specimen hemolyzed". Such a row concerns the line above it and all lines below it up to a harmless one."""
+    a heading "Testosterone", "Specimen hemolyzed". Such a row concerns the line above it and all lines below it up to a blood panel;
+    column titles in between change nothing."""
     why = [[] for _ in rows]
     hits = [i for i, line in enumerate(lines) if line]
     if not hits:
         return why
     near = lambda a, b: abs(_middle(rows[a]) - _middle(rows[b])) < pitch * 1.6
     first, last, open_row = hits[0], hits[-1], None
-    for i in range(max(0, first - 1), min(len(rows), last + 2)):
+    start = first
+    while start and near(start - 1, start):  # the row above the first result, or above the column titles
+        start -= 1
+        if _kind(rows[start]["text"]) != "columns":
+            break
+    for i in range(min(len(rows), last + 2)):
         text = rows[i]["text"]
+        titles = i < first and len(set(re.findall(r"[a-z]+", text.casefold())) & _COLUMN_WORDS) > 1  # with other words in it, at any height
+        if i < start and not titles:
+            continue  # the letterhead
         said = lambda side: f"the row {side}{BESIDE if len(text.split()) <= 4 and not text.endswith('.') else ABOUT_IT}{text}"
         if lines[i]:
             if open_row:
                 why[i].append(open_row[0] if i == open_row[1] + 1 else open_row[0].replace("the row above", "a row further up"))
                 open_row = None if open_row[2] else open_row
-        elif _harmless(text) or len(text.split()) <= 5 and _NOT_BLOOD.search(text):  # below the latter every line asks for its specimen
+        elif _kind(text) == "columns":
+            continue
+        elif _kind(text) or i + 1 < len(rows) and lines[i + 1] and _alike(text) == _alike(lines[i + 1]["name"]) or len(text.split()) <= 5 and _NOT_BLOOD.search(text):  # below the latter every line asks for its specimen
             open_row = None
-        elif i < first and (not near(i, first) or _ABOUT.search(text) or text.endswith(".") or len(text.split()) > 6
-                            or not re.search(r"[A-Za-z]{3}", _DAYLIKE.sub("", text))):
-            continue  # the letterhead
+        elif i < first and not titles and (_ABOUT.search(text) or len(text.split()) > 6 or not re.search(r"[A-Za-z]{3}", _DAYLIKE.sub("", text))
+                                           ) or i < first and text.endswith("."):
+            continue  # about the person or the order, or a sentence
         elif i > last and (not near(i, last) or re.match(r"performed (?:at|by)\b|page\b", text, re.I)):
             continue  # the footer
         else:
@@ -434,12 +452,13 @@ def _lists_earlier(rows, lines) -> bool:
                 values += bool(re.fullmatch(rf"(?!0\d$){_NUM}(?:\s?(?:HH|LL|H|L|A|\*))?", cell))
             if values > (3 if limits_apart else 1) or not line and re.search(rf"\s(?!0\d\s){_NUM}\s+(?!0\d\s){_NUM}\s+[A-Za-zµμ%]\S*/", text):
                 return True
+        elif words <= 8 and _HEADER.search(text) and _EARLIER_COLUMN.search(text) and not text.rstrip().endswith((".", ";")):
+            return True  # before the next question: "Test Name | Current | Previous"
         elif _ABOUT.search(text):
             about = not days  # "Collected Received Reported", with the days in the row below
             continue
         elif words <= 8 and not text.rstrip().endswith((".", ";")) and (
-                days > 1 and not about or _HEADER.search(text) and _EARLIER_COLUMN.search(text)
-                or words <= 3 and _EARLIER_COLUMN.match(text)):
+                days > 1 and not about or words <= 3 and _EARLIER_COLUMN.match(text)):
             return True
         about = False  # only the row right below the labels holds their days
     return False
@@ -908,11 +927,19 @@ def _size(picture: Path):
 
 
 def page_html(draft, place) -> str:
-    """Each line of the report as a picture, and beside it what was read."""
-    e, width, rows, sizes = html.escape, 860, [], {}
-    for line in draft["lines"]:
+    """Each page in full, and below it every line as a picture with what was read: a line alone doesn't show the column titles."""
+    e, width, rows, sizes, shown = html.escape, 860, [], {}, set()
+    private = {x["page"] for k in ("lines", "unread") for x in draft[k] if x.get("hidden")}
+    for line in sorted(draft["lines"], key=lambda x: x["page"]):
         if line.get("hidden"):
             continue
+        if line["page"] not in shown:
+            shown.add(line["page"])
+            whole = f"page-{line['page']}.png"
+            rows.append(f"<h2>Page {line['page']}</h2>" + (
+                "<p>This page also has results you have hidden, so it isn't shown in full. Compare with your own copy.</p>" if line["page"] in private
+                else f"<img class='whole' src='{whole}' alt='Page {line['page']} of the report'>" if (place / whole).is_file()
+                else "<p>There is no picture of this page. Compare with your own copy.</p>"))
         name, strip = f"page-{line['page']}.png", "<em>no picture</em>"
         if "top" in line and (place / name).is_file():
             wide, tall = sizes.setdefault(name, _size(place / name))
@@ -932,8 +959,9 @@ def page_html(draft, place) -> str:
             "<title>Check your lab report</title><style>body{font:16px/1.45 system-ui;margin:2rem auto;max-width:900px;padding:0 1rem;"
             "color:#1c1c1e;background:#fff}section{border:1px solid #ccc;border-radius:8px;padding:.6rem 1rem;margin:.8rem 0}"
             ".check{border-color:#c77700;background:#fff8ec}.strip{overflow-x:auto;overflow-y:hidden;max-width:100%;border:1px solid #ddd}"
+            ".whole{width:100%;border:1px solid #ddd}"
             f".strip img{{width:{width}px;display:block}}.page,.note{{color:#555;font-size:.88rem;margin:.3rem 0}}p{{margin:.4rem 0}}</style>"
-            f"<h1>Check your lab report</h1><p>{'Your report' if draft.get('file_hidden') else e(draft['file'])}, taken on {e(draft['date'] or 'an unknown day')}. Compare each picture with "
-            "the line below it. Tell your agent which lines are wrong. Nothing is saved before you say yes.</p>"
+            f"<h1>Check your lab report</h1><p>{'Your report' if draft.get('file_hidden') else e(draft['file'])}, taken on {e(draft['date'] or 'an unknown day')}. Look at the whole page first: "
+            "is each value the newest one, and does it belong to the test beside it? Then compare each line with its picture. \"Read\" doesn't mean right. Tell your agent which lines are wrong. Nothing is saved before you say yes.</p>"
             + "".join(rows) + (f"<h2>Not read</h2><ul>{unread}</ul>" if unread else "") 
             + (f"<p>Too long to read in full: {' and '.join(left_out)} are missing here.</p>" if left_out else "") + "</html>")

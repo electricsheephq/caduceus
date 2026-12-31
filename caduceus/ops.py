@@ -2097,8 +2097,9 @@ def _lab_report_steps(ctx, args, labreport):
             **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
             **({"read_before": "These are the lines of the first reading, with the corrections since; new rows are not used. To have the "
                                f"report read anew, the user first takes it out with /caduceus remove lab_report:{ref}"} if again else {}),
-            "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
-                            "read, and the lines that were not read. That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
+            "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows each page in full, each line beside what was "
+                            "read, and the lines that were not read. Ask the user to look at the whole page first: is each value the newest one, "
+                            "and does it belong to the test beside it? That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
                             + " and if the report is about the user. With days_found, the file holds results of several days: one date can't be "
                             "right for all of them, so save only the lines of one day and put the others in skip. "

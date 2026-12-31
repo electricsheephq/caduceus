@@ -5,7 +5,8 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 ## 0.15.0 — 2027-01-02
 
 **Lab reports as PDF, scan or photo** (#19). Off until you switch it on with the setting `lab_reports`. Give your agent the
-file's path. You get a page with a picture of each line beside what was read, and nothing is saved before you say yes.
+file's path. You get a page that shows the report in full and, below it, each line beside what was read. Nothing is saved before you say yes.
+"Read" doesn't mean right: look at the whole page first, because a single line doesn't show which column or heading it belongs to.
 
 - **Two readers.** This Mac reads the report with what macOS has, without a connection. With `lab_reports: both`, your agent's
   model reads scans and photos too, before it sees the Mac's reading; its provider then sees the picture. With
@@ -14,7 +15,7 @@ file's path. You get a page with a picture of each line beside what was read, an
   the provider in any case. Write a few words first and then the file's path instead: Hermes attaches a picture if the message
   starts with its path. On a computer that is no Mac, `mac` does not work, and `both` reads photos but no PDFs, and you check every line. A line that the readers see differently, or that doesn't fit its own
   normal range, is marked, and is saved only once you have checked or corrected it.
-- **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 520 needed no question, 200 were
+- **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 510 needed no question, 210 were
   marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
   of a picture. In 100 invented PDFs with real text, all 1,500 lines were right. In the 48 of them with plausible values, 47 of
   720 lines were asked about, nearly all because the Mac misread the picture of the page.
