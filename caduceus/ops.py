@@ -2237,8 +2237,8 @@ _HELP = ("/caduceus [status] | privacy [open|standard] | hide <category> | show 
          "Ask your agent to import a file by its path, or to answer questions from your DNA, Apple Health and records.")
 
 
-# Hermes can run text as a command that the user never typed: a page the agent shows may submit it, and so may a shell. So a
-# deletion needs a random code that only the preview shows. Each code is good for one target in the state that was shown.
+# "confirm" alone would not show that somebody has seen what goes. So a deletion needs a random code that only the preview shows.
+# Each code is good for one target, and for a single entry only in the state that was shown.
 _CODES: dict[tuple[str, str], tuple[str, str, float]] = {}
 _CODES_LOCK = threading.Lock()
 _CODE_SECONDS = 600
@@ -2264,8 +2264,9 @@ def _erase_typed(ctx, code: str | None) -> str:
         try:
             text = _erase(ctx, confirm=False)
         except Exception:  # a vault too damaged to be counted is the one that most needs erasing
-            text = (f"This deletes everything Caduceus stored on this machine in {data_dir()}, and your Oura connection. The vault is "
-                    "damaged, so its content can't be listed. It cannot be undone. To erase it, run: /caduceus erase confirm")
+            text = (f"This deletes everything Caduceus stored on this machine in {data_dir()}, and your Oura connection. Its content "
+                    "can't be listed. Your Caduceus settings and your /blueprint schedules stay. "
+                    "It cannot be undone. To erase it, run: /caduceus erase confirm")
         return (("That code is not valid. Nothing was erased.\n" if code else "") + text
                 + (f" {_new_code('erase')}" if text.endswith("/caduceus erase confirm") else ""))
     return _erase(ctx, confirm=True).replace("/caduceus erase confirm again", "/caduceus erase again")

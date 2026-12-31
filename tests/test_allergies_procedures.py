@@ -341,7 +341,7 @@ def test_only_the_typed_command_removes_and_only_after_confirm(capture, find, fa
 
 
 def test_a_code_is_good_once_for_what_was_shown_and_not_for_long(capture, fake_ctx, vault, monkeypatch):
-    """Hermes can run a line as a command that nobody typed, so "confirm" alone, a guess or an old code must not delete."""
+    """Only someone who has seen the preview can confirm: "confirm" alone, a guess or an old code must not delete."""
     say = lambda line: tools.command(fake_ctx, line)
     code = lambda text: text[-6:]
     ref = capture(op="allergy", name="penicillin", confirm=True)["ref"]

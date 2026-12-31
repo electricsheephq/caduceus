@@ -54,8 +54,8 @@ The same disclosure appears in the README and the manifest.
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
 - **Deleting is up to you.** Caduceus gives the agent no tool that removes an allergy or operation you added, or the vault.
   `/caduceus remove <entry>` and `/caduceus erase` first show what would go, with a random code. Only
-  `… confirm <code>` deletes, once and within 10 minutes. A single entry must also be unchanged since; erasing always takes everything. The code is there because Hermes can run a line
-  as a command that you never typed, for example from a page the agent shows you.
+  `… confirm <code>` deletes, once and within 10 minutes. A single entry must also be unchanged since; erasing always takes everything. The code shows that whoever
+  confirms has seen the preview.
   - **The limit:** an agent that may use a shell, edit files or control the screen can read the code or change `vault.db` directly. Caduceus can't
     prevent that; Hermes's own approval settings can.
   - An imported file can take back an entry that came from an imported file, as the hospital's correction. It never touches
