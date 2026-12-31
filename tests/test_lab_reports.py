@@ -596,15 +596,62 @@ def test_an_answer_that_does_not_fit_a_number_changes_nothing(report):
     assert {n: r["value_num"] for n, r in stored().items()} == {"Potassium": 5.4, "TSH": 0.45, "Platelets": 250000}
 
 
-def test_a_new_value_after_the_answer_is_asked_about_again(report):
-    report.read["pages"] = [page([("Platelets", "250.000", "/uL", "150.000-400.000")])]
+GERMAN = [("Platelets", "250.000", "/uL", "150.000-400.000"), ("Cholinesterase", "7.250", "U/L", "5.320-12.920"), ("Immunoglobulin G", "1.250", "mg/dL", "700-1.600"),
+          ("NT-proBNP", "1.250", "pg/mL", "<1.800"), ("D-Dimer", "980", "ng/mL", "<1.000"), ("Potassium", "4,5", "mmol/L", "3,5-5,1"), ("TSH", "1,250", "mIU/L", "0,450-4,500")]
+
+
+def numbers_of(report, ref, **more):
+    return {x["name"]: (float(x["value"]), labreport.limits(x["range"])) for x in report(ref=ref, **more)["lines"]}
+
+
+def test_one_answer_counts_for_every_line_and_a_second_one_replaces_it(report):
+    report.read["pages"] = [page(GERMAN)]
+    answer = report()
+    assert all(x["status"] == "check" for x in answer["lines"])  # none of them is clear
+    comma = {"Platelets": (250000, {"low": 150000, "high": 400000}), "Cholinesterase": (7250, {"low": 5320, "high": 12920}), "Immunoglobulin G": (1250, {"low": 700, "high": 1600}),
+             "NT-proBNP": (1250, {"high": 1800}), "D-Dimer": (980, {"high": 1000}), "Potassium": (4.5, {"low": 3.5, "high": 5.1}), "TSH": (1.25, {"low": 0.45, "high": 4.5})}
+    assert numbers_of(report, answer["ref"], decimal_sign=",") == comma
+    assert by_name(report(ref=answer["ref"]))["TSH"]["value"] == "1.25"  # "1.250" would look like 1250 again
+    point = by_name(report(ref=answer["ref"], decimal_sign="."))
+    assert point["Platelets"]["value"] == "250.000" and labreport.MISFIT in point["Potassium"]["why"]  # "4,5" can't be thousands
+    assert numbers_of(report, answer["ref"], decimal_sign=",") == comma == numbers_of(report, answer["ref"])  # the first answer leaves no trace
+    report(ref=answer["ref"], confirm=True, checked=[x["line"] for x in answer["lines"]])
+    assert {n: r["value_num"] for n, r in stored().items()} == {n: v for n, (v, _) in comma.items()}
+
+
+def test_a_correction_after_the_answer_never_mixes_two_ways_of_writing(report):
+    report.read["pages"] = [page([("D-Dimer", "1,250", "mg/L", "<1,500"), ("Sodium", "140", "mmol/L", "135-145")])]
     ref = report()["ref"]
-    report(ref=ref, decimal_sign=",")
-    again = by_name(report(ref=ref, fixes=[{"line": 1, "value": "260.000"}]))["Platelets"]
-    assert labreport.POINT in again["why"] or labreport.COMMA in again["why"]
-    assert "decimal_sign" in report(ref=ref, confirm=True, checked=[1])["error"] and stored() == {}
-    assert by_name(report(ref=ref, decimal_sign=","))["Platelets"]["value"] == "260000"
+    assert numbers_of(report, ref, decimal_sign=",")["D-Dimer"] == (1.25, {"high": 1.5})
+    assert numbers_of(report, ref, fixes=[{"line": 1, "range": "0,100-1,500"}], decimal_sign=",")["D-Dimer"] == (1.25, {"low": 0.1, "high": 1.5})
+    assert numbers_of(report, ref, fixes=[{"line": 1, "value": "1,350"}])["D-Dimer"] == (1.35, {"low": 0.1, "high": 1.5})
+    odd = by_name(report(ref=ref, fixes=[{"line": 1, "value": "1.4"}]))["D-Dimer"]
+    assert labreport.MISFIT in odd["why"] and "doesn't fit" in report(ref=ref, confirm=True, checked=[1])["error"] and stored() == {}
     assert "must be" in report(ref=ref, decimal_sign=";")["error"]
+
+
+def test_the_answer_needs_lines_the_user_has_seen(report):
+    report.read["pages"] = [page(GERMAN)]
+    assert "has to see the lines first" in report(decimal_sign=".")["error"]
+
+
+def test_a_saved_number_follows_a_second_answer(report):
+    report.read["pages"] = [page(GERMAN[:1])]
+    ref = report()["ref"]
+    report(ref=ref, decimal_sign=".")
+    report(ref=ref, confirm=True, checked=[1])
+    assert stored()["Platelets"]["value_num"] == 250
+    changed = report(ref=ref, decimal_sign=",")
+    line = by_name(changed)["Platelets"]
+    assert "already_saved" not in changed and (line["value"], line["printed"], changed["decimal_sign"]) == ("250000", "250.000", ",")
+    report(ref=ref, confirm=True, checked=[1])
+    assert {n: r["value_num"] for n, r in stored().items()} == {"Platelets": 250000}
+
+
+@pytest.mark.parametrize("row", ["Specific Gravity 1.015 1.005-1.030", "pH 7.350 7.350-7.450", "INR 1.012 0.9-1.1", "TSH 1.230 mIU/L 0.450-4.500", "Creatinine 1.015 mg/dL 0.76-1.27",
+                                 "Troponin 0.012 ng/mL <0.040", "Potassium 4.4 mmol/L 3.5-5.1", "Free T4 1.250 ng/dL 0.82-1.77"])
+def test_a_line_that_shows_its_decimal_point_itself_is_not_asked_about(row):
+    assert not labreport.asks_decimal({"why": labreport.doubts(labreport.parse_line(row))})
 
 
 def test_another_spelling_of_the_same_word_is_no_correction():

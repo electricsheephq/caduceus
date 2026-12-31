@@ -262,7 +262,18 @@ POINT = "a point can mean thousands here"
 COMMA = "a comma can mean a decimal point or thousands"
 
 
+MISFIT = "this number does not fit the decimal sign the user named"
+
+
 def doubts(line, flags_used=True) -> list[str]:
+    """What speaks against a line. Once the user said which sign stands before the decimals, a number means one thing or doesn't fit."""
+    out = _doubts(line, flags_used)
+    if line.get("decimal"):
+        out = [why for why in out if why not in (POINT, COMMA)] + ([MISFIT] if line.get("misfit") else [])
+    return out
+
+
+def _doubts(line, flags_used) -> list[str]:
     """What the report itself says against this reading: a lost decimal point or an "L" read as 1 rarely fits its range."""
     sign, value, sure = _value(line)
     out, bounds, flag, unit = [], limits(line.get("range")), line.get("flag"), line.get("unit") or ""
@@ -295,17 +306,14 @@ def doubts(line, flags_used=True) -> list[str]:
             out.append("this word may belong to the name")
         return [*out, POINT] if "." in re.sub(r"[^.]", "", printed)[1:] and re.fullmatch(rf"(?:[<>≤≥]=?)?\s?{_NUM}", printed) else (  # "1.234.567"
             out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"])
-    # Without a unit "1.015" is a density or a pH, but "250.000" can be a count of cells.
-    thousands = r"\d{1,3}(?:\.\d{3})+" if _CELLS.fullmatch(unit) else r"\d{2,3}(?:\.\d{3})+" if not unit else None
-    grouped = lambda text, form: any(re.fullmatch(form, n) for n in re.findall(_NUM, str(text or "")))
-    if thousands and grouped(f"{printed} {line.get('range')}", thousands) or (  # "CK 1.250 U/L <190", but not "TSH 1.230 0.450-4.500"
-            unit and grouped(printed, r"[1-9]\d{0,2}(?:\.\d{3})+") and not grouped(line.get("range"), r"\d+\.\d{3}")):
+    # "250.000" and "1.250" can be thousands, unless another number of the line shows a point before decimals ("0.450", "4.5").
+    # Without a unit "1.015" is a density or a pH.
+    numbers, grouped = re.findall(_NUM, f"{printed} {line.get('range') or ''}"), r"[1-9]\d{0,2}(?:\.\d{3})+"
+    if any(re.fullmatch(grouped if unit else r"[1-9]\d{1,2}(?:\.\d{3})+", n) for n in numbers) and all(re.fullmatch(grouped, n) for n in numbers if "." in n):
         out.append(POINT)
     low, high = bounds.get("low"), bounds.get("high")
     if not sure or "," in str(line.get("range") or "") and bounds:
         out.append(COMMA)
-    if line.get("decimal"):  # the user said which sign stands before the decimals
-        out = [why for why in out if why not in (POINT, COMMA)]
     if line.get("range") and not bounds and not _WORD_RANGE.fullmatch(line["range"]) and not _NOT_ESTABLISHED.fullmatch(line["range"]):
         out.append("the normal range could not be read")
     if bounds and not sign:
@@ -331,12 +339,10 @@ def correct(line, new, flags_used) -> None:
     range" must not turn that range into a result."""
     plain = lambda x: _value(x)[:2] if _value(x)[1] is not None else re.sub(r"[\W_]", "", str(x["value"] or "")).casefold()  # words; "Non Reactive" is "Non-Reactive"
     settled = doubts(line) if plain(new) != plain(line) else _SETTLED
-    stays = [why for why in line["why"] if why not in settled and why not in ("corrected by the user", POINT, COMMA)  # these two are asked anew
+    stays = [why for why in line["why"] if why not in settled and why not in ("corrected by the user", *_MEANING)  # these are asked anew
              and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"])) and not (WHICH in why and "specimen" in new)]
     if "specimen" in new:
         line["specimen"] = new["specimen"]
-    if (new["value"], new["range"]) != (line["value"], line["range"]):
-        line.pop("decimal", None)  # what the user types now can be written the other way
     line.update({k: new[k] for k in ("name", "value", "unit", "range", "flag")})
     left = list(dict.fromkeys(stays + doubts(line, flags_used)))
     doubtful = any(why != "no unit" for why in left)  # then an earlier yes to this line doesn't cover it any more
@@ -374,23 +380,38 @@ def asks_specimen(line) -> bool:
     return any(why.startswith(WHICH) for why in line["why"])
 
 
+_MEANING = (POINT, COMMA, MISFIT)
+
+
 def asks_decimal(line) -> bool:
     """Whether the user still has to say what "250.000" or "1,250" means. That it is printed so doesn't answer that."""
-    return any(why in (POINT, COMMA) for why in line["why"])
+    return any(why in _MEANING for why in line["why"])
+
+
+def _plain_number(text, sign) -> str | None:
+    """"250000" for "250.000" if the comma stands before the decimals; None if the number doesn't fit that ("5,4" with a point)."""
+    group = "," if sign == "." else "."
+    if not re.fullmatch(rf"[1-9]\d{{0,2}}(?:{re.escape(group)}\d{{3}})+(?:{re.escape(sign)}\d+)?|\d*(?:{re.escape(sign)}\d+)?", text):
+        return None
+    plain = text.replace(group, "").replace(sign, ".")
+    return plain.rstrip("0").rstrip(".") if plain != text and re.fullmatch(r"\d{1,3}\.\d{3}", plain) else plain  # "1,250" as "1.250" would mislead again
 
 
 def set_decimal(line, sign, flags_used) -> None:
-    """The user said which sign stands before the decimals in this report: write value and range without the other one, so that
-    the line shows what will be stored. If a number doesn't fit ("5,4" where a point does that), nothing is changed."""
-    group = "," if sign == "." else "."
-    fits = re.compile(rf"[1-9]\d{{0,2}}(?:{re.escape(group)}\d{{3}})+(?:{re.escape(sign)}\d+)?|\d*(?:{re.escape(sign)}\d+)?")
-    texts = {k: str(line.get(k) or "") for k in ("value", "range")}
-    if not all(fits.fullmatch(n) for text in texts.values() for n in re.findall(_NUM, text)):
+    """Work out value and range from what is printed (or was typed in as printed), for this *sign* before the decimals; None takes
+    that back. Always from the printed form, so that a second answer or a correction never builds on an earlier conversion."""
+    value, span = line.get("printed") or (line["value"], line.get("range"))
+    numbers = re.findall(_NUM, f"{value} {span or ''}") if sign and re.fullmatch(rf"(?:[<>≤≥]=?)?\s?-?{_NUM}", str(value).strip()) else []
+    misfit = any(_plain_number(n, sign) is None for n in numbers)
+    clear = lambda text: re.sub(_NUM, lambda n: _plain_number(n[0], sign), text) if text and numbers and not misfit else text
+    now = {"value": clear(value), "range": clear(span), "decimal": sign, "misfit": misfit, "printed": [value, span]}
+    if all(line.get(k) == v for k, v in now.items()):
         return
-    before = doubts(line, flags_used)
-    clear = lambda text: re.sub(_NUM, lambda n: n[0].replace(group, "").replace(sign, "."), text)
-    line.update({k: clear(text) for k, text in texts.items() if text}, decimal=sign)
-    left = list(dict.fromkeys([why for why in line["why"] if why not in (*before, POINT, COMMA)] + doubts(line, flags_used)))
+    before, same = doubts(line, flags_used), (line["value"], line.get("range")) == (now["value"], now["range"])
+    line.update(now)
+    if same and doubts(line, flags_used) == before:
+        return  # a line that no sign changes keeps its state
+    left = list(dict.fromkeys([why for why in line["why"] if why not in (*before, *_MEANING)] + doubts(line, flags_used)))
     doubtful = any(why not in ("no unit", "corrected by the user") for why in left)
     line.update(why=left, status="check" if doubtful else "ok", recheck=doubtful)
 
@@ -1014,6 +1035,8 @@ def page_html(draft, place) -> str:
                      f"<img src='{name}' alt='' style='margin-top:-{line['top'] * full:.0f}px'></div>")
         what = " ".join(filter(None, (line["value"], line.get("unit"), f"({line['flag'].lower()})" if line.get("flag") else "")))
         other = line.get("other")
+        if line.get("printed") and line["printed"][0] != line["value"]:
+            what += f" (printed as {line['printed'][0]})"
         note = "; ".join(line["why"]) + (f". The other reader has: {' '.join(filter(None, (other.get('name'), other['value'], other['unit'], other['range'])))}" if other else "")
         state = "saved" if line["line"] in draft["saved"] else "already in your records" if line.get("known") else "left out" if line.get("skipped") else "please check" if line["status"] == "check" else "read"
         rows.append(f"<section class='{line['status']}'><p class='page'>Line {line['line']}, page {line['page']}: {state}</p>{strip}"

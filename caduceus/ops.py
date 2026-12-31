@@ -1996,7 +1996,7 @@ def _lab_report_steps(ctx, args, labreport):
     confirming, need_rows, again = args.get("confirm") is True, False, False
     if ref:
         draft = labreport.load(ref)
-    elif confirming or fixes or checked or skip:
+    elif confirming or fixes or checked or skip or args.get("decimal_sign"):
         raise ToolError("the user has to see the lines first: read the report with path alone, then call again with its ref")
     else:
         try:
@@ -2024,6 +2024,7 @@ def _lab_report_steps(ctx, args, labreport):
     fixes = {f["line"]: f for f in fixes}
     if (sign := args.get("decimal_sign")) not in (None, "", ".", ","):
         raise ToolError("decimal_sign must be . or ,")
+    sign = draft["decimal_sign"] = sign or draft.get("decimal_sign")  # one answer for the whole report; a second one replaces it
     listed = {line["line"] for line in draft["lines"] if labreport.shown(policy, draft, line)}
     if unknown := (set(fixes) | set(checked) | set(skip)) - listed:  # a hidden line is not there
         raise ToolError(f"no line {min(unknown)} in this report")
@@ -2031,12 +2032,17 @@ def _lab_report_steps(ctx, args, labreport):
     flags_used = any(line.get("flag") for line in draft["lines"])
     with _Store() as store:
         for line in draft["lines"]:
+            if line["line"] in fixes:
+                labreport.set_decimal(line, None, flags_used)  # a correction is written as the report prints it
             if fix := fixes.get(line["line"]):
                 new = labreport.clean_row({**{k: line.get(k) for k in parts}, **fix})
                 labreport.correct(line, new, flags_used)
+                line["printed"] = [line["value"], line["range"]]
                 draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
-            if sign and labreport.asks_decimal(line):
+            shown = line["value"], line["range"]
+            if sign:
                 labreport.set_decimal(line, sign, flags_used)
+            if (line["value"], line["range"]) != shown:
                 draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
             if line["line"] in skip:
                 line.update(skipped=True, approved=False)
@@ -2104,7 +2110,10 @@ def _lab_report_steps(ctx, args, labreport):
               **({"why": [labreport.without_words(w) for w in n["why"]]} if n["why"] else {}),
               **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
              for n in visible]
-    return {**base, "needs_confirmation": True, "lines": lines,
+    for shown, n in zip(lines, visible):
+        if n.get("printed") and n["printed"][0] != n["value"]:
+            shown["printed"] = n["printed"][0]
+    return {**base, "needs_confirmation": True, "lines": lines, **({"decimal_sign": sign} if sign else {}),
             "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],
             **({"already_saved": draft["saved"]} if draft["saved"] else {}),
             **({"days_found": draft["days"]} if len(draft.get("days", ())) > 1 else {}),
@@ -2120,7 +2129,8 @@ def _lab_report_steps(ctx, args, labreport):
                             + ("Some lines may not be from blood: ask the user what each is from and pass it in fixes as specimen (blood, urine, "
                                "stool ...). Without it such a line can't be saved. " if any(labreport.asks_specimen(n) for n in visible) else "")
                             + ("In some lines a point or comma can mean decimals or thousands: ask the user which sign stands before the decimals in this "
-                               "report and pass it once as decimal_sign. Without it such a line can't be saved. Then show the user the new numbers. "
+                               "report and pass it once as decimal_sign. Without it such a line can't be saved. Then show the user the new numbers, written with a "
+                               "point before the decimals. If a number doesn't fit the answer, pass it in fixes the way the report prints it. "
                                if any(labreport.asks_decimal(n) for n in visible) else "")
                             + ("" if labreport.mac_available() else "Here the page has no pictures, so the user compares with the report itself. ")
                             + "Then call again with this ref and confirm=true. Lines "
