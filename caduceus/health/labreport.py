@@ -322,7 +322,8 @@ def correct(line, new, flags_used) -> None:
     """Put the user's corrections into a line. What another reader or a neighbouring row said against it stays until the user has
     compared the line. So does every doubt about the value, unless the value itself was corrected: "yes, that is the normal
     range" must not turn that range into a result."""
-    settled = doubts(line) if _value(new)[:2] != _value(line)[:2] else _SETTLED
+    plain = lambda x: _value(x)[:2] if _value(x)[1] is not None else " ".join(str(x["value"] or "").casefold().split())  # "Reactive" is no number
+    settled = doubts(line) if plain(new) != plain(line) else _SETTLED
     stays = [why for why in line["why"] if why not in settled and why != "corrected by the user"
              and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"])) and not (WHICH in why and "specimen" in new)]
     if "specimen" in new:
@@ -516,29 +517,36 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         hits = [i for i, (_, line) in enumerate(found) if line]
         where = [_middle(row) for row in rows_here]
         pitch = statistics.median(b - a for a, b in zip(where, where[1:])) if len(where) > 1 else 0
-        around = _around(rows_here, told, pitch or 1)
+        # A scan's text layer can lack a row that the picture shows, such as a remark or a heading: those rows count as well.
+        beside = [_same_height(row, seen) for row in rows_here] if seen is not None else []
+        only_seen = [row for row in seen or () if not any(b is row for b in beside)]
+        order = [*zip(rows_here, told, range(len(rows_here))), *((row, _line_of(row, "picture"), None) for row in only_seen)]
+        if only_seen:
+            order.sort(key=lambda entry: _middle(entry[0]))
+        around = {i: why for (_, _, i), why in zip(order, _around([row for row, *_ in order], [line for _, line, _ in order], pitch or 1))}
         looked = rows_here if seen is None else [*rows_here, *seen]
         earlier = earlier or _lists_earlier(looked, [*told, *[_line_of(row, "picture") for row in seen or ()]])
         if seen is None:
             against = _columns(rows_here, told)
         else:  # a PDF's text says little about columns; its picture does
-            beside = [_same_height(row, seen) for row in rows_here]
             shown_rows = [row or {"text": here["text"], "boxes": []} for row, here in zip(beside, rows_here)]
             against = _columns(shown_rows, told)
-            for row in seen:  # a result that only the picture has
-                if _line_of(row, "picture") and not any(b is row for b in beside):
+            for row in only_seen:  # a result that only the picture has
+                if _line_of(row, "picture"):
                     unread.append({"page": page["page"], "text": row["text"]})
-        for i, (row, line) in enumerate(found):
-            if line:
+        for row, line, i in order:
+            also = "" if i is None or seen is None or not beside[i] else beside[i]["text"]
+            if line and i is not None:
                 lines.append({**line, "page": page["page"], "top": row["top"], "bottom": row["bottom"],
                               "read": "text" if page["how"] == "text" else "mac",
                               "unlike": seen is not None and _unlike(line, row, seen), "layout": against[i]})
                 if other_specimen:
                     lines[-1]["layout"].append(WHICH + other_specimen.lower())
                 lines[-1]["beside"] = around[i]
-            if not other_specimen and (named := _NOT_BLOOD.search(line["name"] if line else row["text"])):
+            named = _NOT_BLOOD.search(line["name"] if line else row["text"]) or not line and _NOT_BLOOD.search(also)
+            if not other_specimen and named:
                 other_specimen = _SPECIMENS[int(named.lastgroup[1:])][0]  # its row can hold a name or a diagnosis: only the page shows it
-            if not line and (_looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"]))):
+            if not line and i is not None and (_looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"]))):
                 unread.append({"page": page["page"], "text": row["text"]})
         if not hits:
             unread.append({"page": page["page"], "text": "(no result found on this page)"})
@@ -951,17 +959,18 @@ def _size(picture: Path):
 
 def page_html(draft, place) -> str:
     """Each page in full, and below it every line as a picture with what was read: a line alone doesn't show the column titles."""
-    e, width, rows, sizes, shown = html.escape, 860, [], {}, set()
-    for line in sorted(draft["lines"], key=lambda x: x["page"]):
-        if line.get("hidden"):
+    e, width, rows, sizes = html.escape, 860, [], {}
+    visible = [line for line in draft["lines"] if not line.get("hidden")]
+    pages = sorted({n for n, _ in draft["pages"]} | {line["page"] for line in visible})  # also a page on which nothing was read
+    for line in [entry for n in pages for entry in (n, *(line for line in visible if line["page"] == n))]:
+        if isinstance(line, int):
+            whole = f"page-{line}.png"
+            rows.append(f"<h2>Page {line}</h2>" + (
+                "<p>This page can show something you have hidden, so it isn't shown in full. Compare with your own copy.</p>" if line in draft["private_pages"]
+                else f"<img class='whole' src='{whole}' alt='Page {line} of the report'>" if (place / whole).is_file()
+                else "<p>There is no picture of this page. Compare with your own copy.</p>")
+                + ("" if any(x["page"] == line for x in draft["lines"]) else "<p>No result was read on this page.</p>"))
             continue
-        if line["page"] not in shown:
-            shown.add(line["page"])
-            whole = f"page-{line['page']}.png"
-            rows.append(f"<h2>Page {line['page']}</h2>" + (
-                "<p>This page can show something you have hidden, so it isn't shown in full. Compare with your own copy.</p>" if line["page"] in draft["private_pages"]
-                else f"<img class='whole' src='{whole}' alt='Page {line['page']} of the report'>" if (place / whole).is_file()
-                else "<p>There is no picture of this page. Compare with your own copy.</p>"))
         name, strip = f"page-{line['page']}.png", "<em>no picture</em>"
         if "top" in line and (place / name).is_file():
             wide, tall = sizes.setdefault(name, _size(place / name))

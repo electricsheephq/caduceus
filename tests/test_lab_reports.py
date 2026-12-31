@@ -446,9 +446,12 @@ def test_the_check_page_shows_every_page_in_full_unless_something_on_it_is_hidde
         (tmp_path / f"page-{n}.png").write_bytes(b"picture")
     line = lambda n, on, **more: {"line": n, "page": on, "name": f"Test {n}", "value": "1", "status": "ok", "why": [], "top": 0.2, "bottom": 0.22, **more}
     draft = {"lines": [line(1, 1), line(2, 1), line(3, 2), line(4, 2, hidden=True), line(5, 3)], "unread": [{"page": 3, "text": "secret", "hidden": True}],
-             "saved": [], "file": "report.pdf", "date": "2025-03-14", "private_pages": [2, 3]}
+             "saved": [], "file": "report.pdf", "date": "2025-03-14", "private_pages": [2, 3],
+             "pages": [[1, "text"], [2, "text"], [3, "text"], [4, "picture"]]}
+    (tmp_path / "page-4.png").write_bytes(b"picture")
     text = labreport.page_html(draft, tmp_path)
-    assert text.count("class='whole'") == 1 and "<img class='whole' src='page-1.png'" in text
+    assert text.count("class='whole'") == 2 and "<img class='whole' src='page-1.png'" in text and "<img class='whole' src='page-4.png'" in text
+    assert text.count("No result was read on this page.") == 1 and text.index("Page 4 of the report") < text.index("No result was read")
     assert text.count("isn't shown in full") == 2 and "secret" not in text and "Test 4" not in text
     assert text.index("Page 1 of the report") < text.index("Test 1") < text.index("Test 2") < text.index("Test 3")
 
@@ -512,6 +515,34 @@ def test_a_page_with_a_hidden_line_is_private_whatever_hid_it(report):
     assert labreport.private_pages(hiding, draft) == []
     draft["lines"][0]["hidden"] = True
     assert labreport.private_pages(hiding, draft) == [1]
+
+
+ONLY_SEEN = {"a remark": (("Specimen hemolyzed",), None, ["ok", "check", "check"], [False] * 3),
+             "a heading of another specimen": (("URINALYSIS",), None, ["ok", "check", "check"], [False, True, True]),
+             "another heading at the same height": (("URINALYSIS",), ("LIPID PANEL",), ["ok", "check", "check"], [False, True, True]),
+             "a harmless heading": (("LIPID PANEL",), None, ["ok"] * 3, [False] * 3)}
+
+
+@pytest.mark.parametrize("what", ONLY_SEEN)
+def test_a_row_that_only_the_picture_shows_counts_as_well(what):
+    """A scan's invisible text layer can lack a row, or say something else there."""
+    shown, layer, status, asks = ONLY_SEEN[what]
+    results = [("Sodium", "140", "mmol/L", "135-145"), ("Chloride", "101", "mmol/L", "98-107"), ("Calcium", "9.4", "mg/dL", "8.5-10.5")]
+    seen = [results[0], shown, *results[1:]]
+    read = page([results[0], layer or ("",), *results[1:]], seen=seen)
+    lines, _ = labreport.merge([read])
+    assert [labreport.asks_specimen(x) for x in lines] == asks
+    assert [x["status"] for x in lines][1:] == status[1:], [x["why"] for x in lines]
+
+
+def test_a_corrected_word_loses_the_doubt_about_the_old_one(report):
+    report.read["pages"] = [page([("Hepatitis C Antibody", "Reactive", "", "Non-Reactive"), ("Sodium", "140", "mmol/L", "135-145")])]
+    answer = report()
+    about = [w for w in by_name(answer)["Hepatitis C Antibody"]["why"] if "second half" in w]
+    fix = lambda value: by_name(report(ref=answer["ref"], fixes=[{"line": 1, "value": value}]))["Hepatitis C Antibody"]["why"]
+    same = fix("Reactive")
+    assert about and all(w in same for w in about)
+    assert not any(w in fix("Negative") for w in about)
 
 
 def test_a_result_that_names_urine_starts_the_question_for_those_below():
