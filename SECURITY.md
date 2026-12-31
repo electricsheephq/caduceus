@@ -64,13 +64,14 @@ The same disclosure appears in the README and the manifest.
     entries you added.
   - A corrected allergy or operation keeps its earlier versions inside the entry; they go when you remove it. After a changed
     dose, the audit trail keeps the old one.
+  - The agent can leave single lines of a saved lab report out (`skip`) and bring them back (`checked`); the kept report stays.
   - The agent can replace or clear an answer it remembered with `op=consent`, and a second brief of the same day replaces the
     first. Neither changes what is shown or hidden, or a record.
 - `/caduceus erase` lists what would be deleted. `/caduceus erase confirm <code>` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. No tool of Caduceus can erase. Plugin settings stay.
 - Nothing is encrypted at rest. Encrypted levels are not built yet, and no release is scheduled for them. Protect the profile directory as you would the original files.
 
 **Reading files**
-- The plugin reads a file only when `caduceus_capture op=import` names its absolute path.
+- The plugin reads a file only when `caduceus_capture op=import` or `op=lab_report` names its absolute path.
 - The Health Auto Export sync reads only from the MCP server named in the `hae_mcp_server` setting, and only after the operator adds that name to `plugins.entries.caduceus.mcp_allowlist`. It calls the server through Hermes (`ctx.call_mcp`), so Caduceus never handles the server's token.
 - That path goes through Hermes' own read guard (`agent.file_safety`) before it is opened.
 - Importers read only the stored copy.

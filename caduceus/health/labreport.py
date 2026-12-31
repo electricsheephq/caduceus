@@ -662,7 +662,10 @@ def remove(vault, draft) -> int:
         if source is not None:
             vault.execute("UPDATE observation SET source_id=NULL WHERE source_id=?", (source["id"],))
             vault.execute("DELETE FROM source_artifact WHERE id=?", (source["id"],))
-    shutil.rmtree(folder(draft["ref"]))
+    place = folder(draft["ref"])
+    for path in sorted(place.iterdir(), key=lambda p: p.name == "draft.json"):  # last, so that a failed removal can be repeated
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+    place.rmdir()
     return gone
 
 

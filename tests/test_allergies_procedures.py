@@ -397,6 +397,14 @@ def test_earlier_versions_follow_the_row_they_are_read_from(capture, vault):
     assert ops._earlier_versions(vault, STANDARD, "procedure", ref) == {}
 
 
+def test_erasing_nothing_while_a_job_runs_says_so(fake_ctx, monkeypatch):
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(ops.jobs, "erasing", contextmanager(lambda: iter([False])))
+    monkeypatch.setattr(ops, "_erase_targets", lambda root: [])
+    assert "still running" in tools.command(fake_ctx, "erase confirm")
+
+
 @pytest.mark.parametrize("damage", ["{", "[1]", None])
 def test_a_damaged_vault_can_still_be_erased(load, capture, fake_ctx, vault, data_dir, damage):
     capture(op="allergy", name="penicillin", confirm=True)

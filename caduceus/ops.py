@@ -2433,6 +2433,9 @@ def _erase_typed(ctx, code: str | None) -> str:
                 _CLINICAL_REPLAY_FINISHED.clear()
                 oura_auth.cancel_connect()
                 return _NOTHING_TO_ERASE
+        if not free:
+            return ("An import or another Caduceus request is still running, and nothing is stored yet. Wait until it finishes, "
+                    "then type /caduceus erase again.")
     if not fits:
         try:
             text = _erase(ctx, confirm=False)
@@ -2496,7 +2499,8 @@ def _remove_report(ctx, typed: str, ref: str, code: str | None) -> str:
         with write_txn(store.vault):
             store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
                                 (sources.now_iso(), "user", "lab_report_removed", json.dumps({"ref": ref, "results": gone})))
-    return f"Removed. {gone} results from this lab report, the kept copy and the check page are gone."
+    return (f"Removed. This lab report states nothing any more: its {gone} saved results, the kept copy and the check page are gone. "
+            "A result that another record states too is still there under that record.")
 
 
 def _category_list(ctx, key) -> list[str]:

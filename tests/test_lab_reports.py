@@ -507,7 +507,7 @@ def test_undo_takes_out_every_result_and_the_kept_copies(report):
     report(ref=ref, confirm=True)
     report.ctx.config["lab_reports"] = "off"  # undoing works all the same
     assert report(ref=ref, remove=True)["saved_results"] == 6 and len(stored()) == 6
-    assert take_out(report, ref).startswith("Removed. 6 results")
+    assert take_out(report, ref).startswith("Removed.")
     assert stored() == {} and not [p for p in data_dir().rglob("*") if p.is_file() and b"made up" in p.read_bytes()[:40]]
     with closing(open_vault()) as vault:
         assert vault.execute("SELECT count(*) FROM source_artifact").fetchone()[0] == 0
@@ -528,7 +528,7 @@ def test_a_wrong_argument_leaves_an_earlier_report_as_it_was(report):
     for more in ({"fixes": [{"line": 99}]}, {"fixes": [{"line": 1, "value": ""}]}, {"fixes": 5}, {"fixes": [{"line": True}]}, {"checked": 5},
                  {"checked": [99]}):
         assert "internal" not in report(ref=ref, confirm=True, **more)["error"]
-    assert take_out(report, ref).startswith("Removed. 6 results")
+    assert take_out(report, ref).startswith("Removed.")
 
 
 def test_reading_the_file_again_keeps_the_corrections_of_a_saved_report(report):
@@ -605,6 +605,24 @@ def test_a_urine_result_does_not_take_the_place_of_the_blood_result(report):
     assert [p["value"] for p in points] == [107] and "read_from" in points[0]
 
 
+def test_removing_can_be_repeated_if_a_page_picture_cannot_be_deleted(report, monkeypatch):
+    """Whatever stays carries the name and date of birth, so the report must still be there to be removed."""
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    place, real = labreport.folder(ref.split(":")[1]), labreport.Path.unlink
+    (place / "page-1.png").write_bytes(b"picture")
+
+    def busy(self, *args, **kwargs):
+        if self.name == "page-1.png":
+            raise OSError("busy")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(labreport.Path, "unlink", busy)
+    assert "Not everything could be removed" in take_out(report, ref) and (place / "draft.json").is_file()
+    monkeypatch.setattr(labreport.Path, "unlink", real)
+    assert take_out(report, ref).startswith("Removed.") and not place.exists() and stored() == {}
+
+
 def test_undo_can_be_repeated_if_deleting_the_original_fails(report, monkeypatch):
     ref = report()["ref"]
     report(ref=ref, confirm=True)
@@ -612,7 +630,7 @@ def test_undo_can_be_repeated_if_deleting_the_original_fails(report, monkeypatch
     monkeypatch.setattr(labreport.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
     assert "Not everything could be removed" in take_out(report, ref)
     monkeypatch.setattr(labreport.shutil, "rmtree", real)
-    assert take_out(report, ref).startswith("Removed. 6 results") and stored() == {}
+    assert take_out(report, ref).startswith("Removed.") and stored() == {}
 
 
 def test_a_long_report_says_what_is_missing(report):
