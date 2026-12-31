@@ -258,6 +258,10 @@ def _value(line) -> tuple:
     return ({"≤": "<=", "≥": ">="}.get(match[1], match[1]), *number(match[2]))
 
 
+POINT = "a point can mean thousands here"
+COMMA = "a comma can mean a decimal point or thousands"
+
+
 def doubts(line, flags_used=True) -> list[str]:
     """What the report itself says against this reading: a lost decimal point or an "L" read as 1 rarely fits its range."""
     sign, value, sure = _value(line)
@@ -289,16 +293,19 @@ def doubts(line, flags_used=True) -> list[str]:
     if value is None:
         if bounds and printed.casefold() in ("small", "large"):
             out.append("this word may belong to the name")
-        return out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"]
+        return [*out, POINT] if "." in re.sub(r"[^.]", "", printed)[1:] and re.fullmatch(rf"(?:[<>≤≥]=?)?\s?{_NUM}", printed) else (  # "1.234.567"
+            out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"])
     # Without a unit "1.015" is a density or a pH, but "250.000" can be a count of cells.
     thousands = r"\d{1,3}(?:\.\d{3})+" if _CELLS.fullmatch(unit) else r"\d{2,3}(?:\.\d{3})+" if not unit else None
     grouped = lambda text, form: any(re.fullmatch(form, n) for n in re.findall(_NUM, str(text or "")))
     if thousands and grouped(f"{printed} {line.get('range')}", thousands) or (  # "CK 1.250 U/L <190", but not "TSH 1.230 0.450-4.500"
             unit and grouped(printed, r"[1-9]\d{0,2}(?:\.\d{3})+") and not grouped(line.get("range"), r"\d+\.\d{3}")):
-        out.append("a point can mean thousands here")
+        out.append(POINT)
     low, high = bounds.get("low"), bounds.get("high")
-    if not sure:
-        out.append("a comma can mean a decimal point or thousands")
+    if not sure or "," in str(line.get("range") or "") and bounds:
+        out.append(COMMA)
+    if line.get("decimal"):  # the user said which sign stands before the decimals
+        out = [why for why in out if why not in (POINT, COMMA)]
     if line.get("range") and not bounds and not _WORD_RANGE.fullmatch(line["range"]) and not _NOT_ESTABLISHED.fullmatch(line["range"]):
         out.append("the normal range could not be read")
     if bounds and not sign:
@@ -324,10 +331,12 @@ def correct(line, new, flags_used) -> None:
     range" must not turn that range into a result."""
     plain = lambda x: _value(x)[:2] if _value(x)[1] is not None else re.sub(r"[\W_]", "", str(x["value"] or "")).casefold()  # words; "Non Reactive" is "Non-Reactive"
     settled = doubts(line) if plain(new) != plain(line) else _SETTLED
-    stays = [why for why in line["why"] if why not in settled and why != "corrected by the user"
+    stays = [why for why in line["why"] if why not in settled and why not in ("corrected by the user", POINT, COMMA)  # these two are asked anew
              and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"])) and not (WHICH in why and "specimen" in new)]
     if "specimen" in new:
         line["specimen"] = new["specimen"]
+    if (new["value"], new["range"]) != (line["value"], line["range"]):
+        line.pop("decimal", None)  # what the user types now can be written the other way
     line.update({k: new[k] for k in ("name", "value", "unit", "range", "flag")})
     left = list(dict.fromkeys(stays + doubts(line, flags_used)))
     doubtful = any(why != "no unit" for why in left)  # then an earlier yes to this line doesn't cover it any more
@@ -363,6 +372,27 @@ def without_words(why) -> str:
 def asks_specimen(line) -> bool:
     """Whether the user still has to say what a result is from. A mere "checked" doesn't answer that."""
     return any(why.startswith(WHICH) for why in line["why"])
+
+
+def asks_decimal(line) -> bool:
+    """Whether the user still has to say what "250.000" or "1,250" means. That it is printed so doesn't answer that."""
+    return any(why in (POINT, COMMA) for why in line["why"])
+
+
+def set_decimal(line, sign, flags_used) -> None:
+    """The user said which sign stands before the decimals in this report: write value and range without the other one, so that
+    the line shows what will be stored. If a number doesn't fit ("5,4" where a point does that), nothing is changed."""
+    group = "," if sign == "." else "."
+    fits = re.compile(rf"[1-9]\d{{0,2}}(?:{re.escape(group)}\d{{3}})+(?:{re.escape(sign)}\d+)?|\d*(?:{re.escape(sign)}\d+)?")
+    texts = {k: str(line.get(k) or "") for k in ("value", "range")}
+    if not all(fits.fullmatch(n) for text in texts.values() for n in re.findall(_NUM, text)):
+        return
+    before = doubts(line, flags_used)
+    clear = lambda text: re.sub(_NUM, lambda n: n[0].replace(group, "").replace(sign, "."), text)
+    line.update({k: clear(text) for k, text in texts.items() if text}, decimal=sign)
+    left = list(dict.fromkeys([why for why in line["why"] if why not in (*before, POINT, COMMA)] + doubts(line, flags_used)))
+    doubtful = any(why not in ("no unit", "corrected by the user") for why in left)
+    line.update(why=left, status="check" if doubtful else "ok", recheck=doubtful)
 
 
 def specimen_of(text) -> str | None:

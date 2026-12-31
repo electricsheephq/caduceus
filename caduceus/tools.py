@@ -167,6 +167,8 @@ TOOLS = (
                          "required": ["name", "value"]}},
             "checked": {"type": "array", "items": {"type": "integer"}, "description": "op=lab_report: lines the user compared with the report."},
             "skip": {"type": "array", "items": {"type": "integer"}, "description": "op=lab_report: lines the user does not want saved."},
+            "decimal_sign": {"type": "string", "enum": [".", ","], "description": "op=lab_report: the sign before the decimals in this report, as the "
+                             "user says. With a comma, 1.250 is 1250."},
             "fixes": {"type": "array", "description": "op=lab_report: the user's corrections.", "items": {"type": "object", "properties": {
                 "line": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR,
                 "specimen": {"type": "string", "description": "What the user says it is from: blood, urine, stool ..."}}, "required": ["line"]}},

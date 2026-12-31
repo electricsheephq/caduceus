@@ -538,6 +538,7 @@ def test_a_row_that_only_the_picture_shows_counts_as_well(what):
     read = page([results[0], layer or ("",), *results[1:]], seen=seen)
     lines, _ = labreport.merge([read])
     beside = [x for x in lines if x["name"].startswith("Potassium")]
+    assert len(beside) == (shown[0].startswith("Potassium"))
     assert all(labreport.asks_specimen(x) == (asks[1] or asks[2]) and x["status"] == status[1] for x in beside), [x["why"] for x in beside]
     lines = [x for x in lines if x not in beside]
     assert [labreport.asks_specimen(x) for x in lines] == asks
@@ -552,6 +553,58 @@ def test_a_corrected_word_loses_the_doubt_about_the_old_one(report):
     same = fix("Reactive")
     assert about and all(w in same for w in about)
     assert not any(w in fix("Negative") for w in about)
+
+
+MEANINGS = {  # printed value, unit, range, the sign before the decimals, and what has to be stored: value, low, high
+    "a point for thousands": ("250.000", "/uL", "150.000-400.000", ",", 250000, 150000, 400000),
+    "a point for decimals": ("6.500", "/uL", "4.000-10.000", ".", 6.5, 4, 10),
+    "a comma for decimals": ("1,250", "mIU/L", "0,450-4,500", ",", 1.25, 0.45, 4.5),
+    "a comma for thousands": ("5,250", "/uL", "4,000-10,000", ".", 5250, 4000, 10000),
+    "both signs": ("1.234,5", "ng/mL", "30,0-2.000,0", ",", 1234.5, 30, 2000),
+    "both signs the other way": ("1,234.5", "ng/mL", "30.0-2,000.0", ".", 1234.5, 30, 2000),
+    "twice": ("1.234.567", "/uL", "150.000-4.000.000", ",", 1234567, 150000, 4000000),
+    "only the range": ("250", "/uL", "150,000-400,000", ",", 250, 150, 400)}
+
+
+@pytest.mark.parametrize("what", MEANINGS)
+def test_a_number_that_can_mean_two_things_is_saved_only_with_its_meaning(report, what):
+    """"250.000" was compared with the paper and is right, and still 250 was stored instead of 250000."""
+    value, unit, range_, sign, stored_as, low, high = MEANINGS[what]
+    report.read["pages"] = [page([("Sodium", "140", "mmol/L", "135-145"), ("Result X", value, unit, range_)])]
+    answer = report()
+    line = next(x["line"] for x in answer["lines"] if x["name"] == "Result X")
+    assert "decimal_sign" in answer["instruction"] and by_name(answer)["Result X"]["status"] == "check"
+    assert "decimal_sign" in report(ref=answer["ref"], confirm=True, checked=[line])["error"] and stored() == {}
+    now = by_name(report(ref=answer["ref"], decimal_sign=sign))["Result X"]
+    assert float(now["value"]) == stored_as and labreport.limits(now["range"]) == {"low": low, "high": high}  # the user sees what is stored
+    saved = report(ref=answer["ref"], confirm=True, checked=[line])
+    row = stored()["Result X"]
+    assert saved["saved"] and (row["value_num"], row["ref_low"], row["ref_high"]) == (stored_as, low, high)
+
+
+def test_an_answer_that_does_not_fit_a_number_changes_nothing(report):
+    """"5.4" misread as "5,4" in a report with a decimal point is not 54."""
+    report.read["pages"] = [page([("Potassium", "5,4", "mmol/L", "3.5-5.1"), ("TSH", "0,450", "mIU/L", "0.3-4.5"), ("Platelets", "250,000", "/uL", "150,000-400,000")])]
+    answer = report()
+    now = by_name(report(ref=answer["ref"], decimal_sign="."))
+    assert [now[n]["value"] for n in ("Potassium", "TSH", "Platelets")] == ["5,4", "0,450", "250000"]
+    lines = {n: now[n]["line"] for n in now}
+    assert "doesn't fit" in report(ref=answer["ref"], confirm=True, checked=[lines["Potassium"]])["error"]
+    fixed = by_name(report(ref=answer["ref"], fixes=[{"line": lines["Potassium"], "value": "5.4", "flag": "High"}, {"line": lines["TSH"], "value": "0.450"}]))
+    assert not any(why in (labreport.POINT, labreport.COMMA) for x in fixed.values() for why in x.get("why", ()))
+    report(ref=answer["ref"], confirm=True, checked=list(lines.values()))
+    assert {n: r["value_num"] for n, r in stored().items()} == {"Potassium": 5.4, "TSH": 0.45, "Platelets": 250000}
+
+
+def test_a_new_value_after_the_answer_is_asked_about_again(report):
+    report.read["pages"] = [page([("Platelets", "250.000", "/uL", "150.000-400.000")])]
+    ref = report()["ref"]
+    report(ref=ref, decimal_sign=",")
+    again = by_name(report(ref=ref, fixes=[{"line": 1, "value": "260.000"}]))["Platelets"]
+    assert labreport.POINT in again["why"] or labreport.COMMA in again["why"]
+    assert "decimal_sign" in report(ref=ref, confirm=True, checked=[1])["error"] and stored() == {}
+    assert by_name(report(ref=ref, decimal_sign=","))["Platelets"]["value"] == "260000"
+    assert "must be" in report(ref=ref, decimal_sign=";")["error"]
 
 
 def test_another_spelling_of_the_same_word_is_no_correction():

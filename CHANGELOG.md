@@ -27,6 +27,8 @@ file's path. You get a page that shows the report in full and, below it, each li
   results. Any row between the results that isn't a plain column title or a known blood panel marks what stands around it: "Direct"
   below "Bilirubin", "Specimen hemolyzed" below a potassium. A file that also lists earlier results, a value in another column than the others, two tables side by side, several days or
   patients in one file, and "Reactive" or "Detected" alone are always asked about, too.
+- **"250.000" can be 250 or 250,000.** If a report has such numbers, you are asked once which sign it puts before the decimals. Then
+  the lines show the numbers that will be stored. Without your answer they can't be saved.
 - **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
   records already have is not saved twice. Lines that could not be read are listed.
 - **One command takes a report out again,** with its results and the kept copy. You type it, and it needs a code from its preview,
