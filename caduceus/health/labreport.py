@@ -62,10 +62,14 @@ _NO_TEST = re.compile(r"\b(?:age|dob|born|birth|phone|tel|fax|page|patient|id|mr
 _DATE_LABEL = re.compile(r"\b(?:collected|collection(?! volume)(?=\s*(?:date|time|:|on\b))|drawn|draw date|date of service|specimen date|sample date)\b", re.I)
 # Whatever names a specimen other than blood. Where such a section begins and ends can't be read for sure, so from its first
 # mention on the user says for each result what it is from.
-_SPECIMENS = (("Urine", r"urin\w*|u/?a|orina|harn\w*|24[- ]?h(?:ou)?rs?(?: collection)?|void"), ("Cerebrospinal fluid", r"csf|cerebrospinal(?: fluid)?|liquor"),
+_SPECIMENS = (("Urine", r"urin\w*|u/?a|orina|harn\w*|24[- ]?h(?:ou)?rs? collection|(?:random|first|morning) void"), ("Cerebrospinal fluid", r"csf|cerebrospinal(?: fluid)?|liquor"),
               ("Stool", r"stool|fa?ec(?:es|al)|stuhl\w*"), ("Saliva", r"saliva\w*"), ("Semen", r"semen|seminal"), ("Sweat", r"sweat"),
-              ("Body fluid", r"(?:\w+ )?fluid|ascit\w*|sputum|swab|smear|wound|abscess|drainage"))
+              ("Body fluid", r"(?:synovial|pleural|peritoneal|pericardial|amniotic|joint|body|spinal|bal|lavage|cyst|drain\w*|wound|dialysis) fluid|"
+                              r"ascit\w*|sputum|swab|smear|wound|abscess|drainage"))
 _NOT_BLOOD = re.compile("|".join(rf"\b(?P<s{i}>{words})\b" for i, (_, words) in enumerate(_SPECIMENS)), re.I)
+# Rows about the person and the order hold several days and numbers, too.
+_ABOUT = re.compile(r"\b(?:dob|birth|born|received|reported|printed|collected|collection|drawn|issued|account|acct|age|sex|name|patient|physician|"
+                    r"provider|doctor|page|phone|tel|fax|order|mrn|id|accession|fasting|report)\b", re.I)
 _HEADER = re.compile(r"\b(?:test|analyte|component|result|value|units?|range|reference|flag|current|ergebnis|einheit)\b", re.I)
 _EARLIER_COLUMN = re.compile(r"\b(?:prev(?:ious)?|prior|last|earlier|historical?|history|baseline|old|before|trend|anterior|pr[eé]c[eé]dent|vorwert|vorbefund|result 2)\b", re.I)
 # Half of "Non-Reactive" or "Not Detected" says the opposite of the whole, so such a word alone is always asked about.
@@ -366,16 +370,28 @@ def _heading(text) -> bool:
 
 
 def _lists_earlier(rows, lines) -> bool:
-    """Whether a page shows earlier results, too: two days or a word such as "Previous" in a header, or a row with two values."""
-    plain = lambda text: bool(re.fullmatch(rf"{_NUM}(?:\s?(?:HH|LL|H|L|A|\*))?", text.strip()))  # ">60" in its own column is a range
+    """Whether a page shows earlier results, too: two days or a word such as "Previous" in a header, or a result with two values."""
+    limits_apart = any(re.search(r"\blow\b.*\bhigh\b", row["text"], re.I) for row, line in zip(rows, lines) if not line)  # the range in two columns
+    about = False
     for row, line in zip(rows, lines):
-        cells = [text for text, *_ in row["boxes"][1:]]
-        if sum(map(plain, cells)) > 1 or not line and re.search(rf"\s{_NUM}\s+{_NUM}\s+[A-Za-zµμ%]\S*/", row["text"]):
+        text, words = row["text"], len(row["text"].split())
+        days = len(set(_DAYLIKE.findall(text)))
+        if line or days < 2 and _looks_like_a_result(text):
+            values = 0
+            for cell in (cell.strip() for cell, *_ in row["boxes"][1:]):
+                if _RANGE.fullmatch(cell) and not re.fullmatch(_NUM, cell):
+                    break  # an order number can stand behind the range
+                values += bool(re.fullmatch(rf"(?!0\d$){_NUM}(?:\s?(?:HH|LL|H|L|A|\*))?", cell))
+            if values > (3 if limits_apart else 1) or not line and re.search(rf"\s(?!0\d\s){_NUM}\s+(?!0\d\s){_NUM}\s+[A-Za-zµμ%]\S*/", text):
+                return True
+        elif _ABOUT.search(text):
+            about = True
+            continue
+        elif words <= 8 and not text.rstrip().endswith((".", ";")) and (
+                days > 1 and not about or _HEADER.search(text) and _EARLIER_COLUMN.search(text)
+                or words <= 3 and _EARLIER_COLUMN.match(text)):
             return True
-        if not line and (len({day for day in _DAYLIKE.findall(row["text"])}) > 1 and not _DATE_LABEL.search(row["text"])
-                         or _HEADER.search(row["text"]) and _EARLIER_COLUMN.search(row["text"])
-                         or len(row["text"].split()) <= 3 and _EARLIER_COLUMN.match(row["text"])):
-            return True
+        about = False  # only the row right below the labels holds their days
     return False
 
 
@@ -450,7 +466,7 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                     more = side == "below" and re.match(r"[a-z(]", text)
                     if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
                             re.search(r":|\d/\d", text) or _looks_like_a_result(text)
-                            or _heading(text)):
+                            or _heading(text) or _ABOUT.search(text) or len(_HEADER.findall(text)) > 1 or text.endswith(".")):
                         lines[-1].setdefault("beside", []).append(f"the row {side}{BESIDE}{text}")
             elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
                 unread.append({"page": page["page"], "text": row["text"]})
@@ -462,6 +478,8 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         if other is not None:
             left.remove(other)
             parts = ("value", "unit", "range", "flag")
+            if "specimen" in other:
+                line["specimen"] = other["specimen"]
             if line["read"] == "text":  # the PDF's own letters stay
                 if _differences(line, other):
                     line["other"] = {k: other[k] for k in parts}
@@ -491,8 +509,8 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
             mine.pop("rest", None)
     lines.sort(key=lambda x: (x["page"], x.get("top", 2)))
     for line in lines:
-        if "specimen" in line:  # the agent read the heading, too; the user still confirms it
-            line["layout"] = [f"{WHICH}“{line['specimen'] or 'blood'}”"]
+        if "specimen" in line and not any(WHICH in why for why in line.get("layout", ())):  # only the agent saw the heading
+            line.setdefault("layout", []).append(f"{WHICH}“{line['specimen'] or 'blood'}”")
         elif line["read"] == "agent" and other_specimen and not any(WHICH in why for why in line.get("layout", ())):
             line.setdefault("layout", []).append(f"{WHICH}“{other_specimen}”")
         if earlier:
@@ -608,6 +626,15 @@ def report_people(pages) -> int:
 _DAYLIKE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|\b\d{1,2}\.? ?[A-Za-z]{3,9}\.?,? \d{4}\b|\b[A-Za-z]{3,9}\.? \d{1,2},? \d{4}\b")
 
 
+def _readings(text) -> set[str]:
+    """The days that "03/04/2025" or "03/14/25" can mean."""
+    part = re.fullmatch(r"(\d{1,2})[/.](\d{1,2})[/.](\d{2}|\d{4})", text or "")
+    if not part:
+        return set()
+    a, b, year = int(part[1]), int(part[2]), part[3] if len(part[3]) == 4 else f"20{part[3]}"
+    return {f"{year}-{m:02d}-{d:02d}" for m, d in ((a, b), (b, a)) if m <= 12 and d <= 31}
+
+
 def report_days(pages) -> set[str | None]:
     """Every day behind "Collected" and the like. One that can be read in two ways stays as printed; None is a label without a day."""
     days = set()
@@ -616,7 +643,7 @@ def report_days(pages) -> set[str | None]:
             for label in _DATE_LABEL.finditer(row["text"]):
                 own = re.split(r"(?<![A-Za-z])(?!(?:" + "|".join(_MONTHS) + r")|date|time|on\b)[A-Za-z]{3,}", row["text"][label.end():], maxsplit=1, flags=re.I)[0]
                 days |= {_day(day) or day for day in _DAYLIKE.findall(own)} or {_day(own)}  # up to the next label: "Received" has its own day
-    return days
+    return {day for day in days if not (_readings(day) & days - {day})}  # "03/04/2025" beside "March 4, 2025" is that day
 
 
 def report_date(pages) -> str | None:
@@ -690,7 +717,7 @@ def read(path: Path, rows=None) -> dict:
         if suffix == ".pdf":  # the agent's own PDF tools can send it to an online service
             raise ReportError("a PDF can only be read on a Mac. Don't open it yourself: ask the user for a photo or screenshot of the page")
         raise ReportError("this computer is not a Mac, so only your model can read this picture. Look at it yourself (vision_analyze reads "
-                          "the path), copy every result exactly as printed, then call again with the same path and rows. If you can't see it, tell the user; a JPEG or PNG may help")
+                          "the path), copy every result exactly as printed, with specimen if a heading names urine or the like, then call again with the same path and rows. If you can't see it, tell the user; a JPEG or PNG may help")
     place = folder(digest[:16])
     work = Path(tempfile.mkdtemp(prefix="lab-report-", dir=reports_dir()))
     try:

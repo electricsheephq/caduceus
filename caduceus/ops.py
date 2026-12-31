@@ -2048,7 +2048,8 @@ def _lab_report_steps(ctx, args, labreport):
                                            "don't mention what you see of them."} if policy.describe()["hidden_categories"] or policy.level != "open" else {}),
                     "instruction": "These pages are pictures. Look at them yourself first (vision_analyze reads such a path) and copy "
                                    "every result exactly as printed, then call again with the same report path and rows. Your reading "
-                                   "must not depend on the Mac's, so that is shown afterwards. If you can't see them, send rows=[]."}
+                                   "must not depend on the Mac's, so that is shown afterwards. If a heading above a result names urine or "
+                                   "another specimen, add it as specimen. If you can't see them, send rows=[]."}
         visible = [line for line in draft["lines"] if not line["hidden"]]
         open_rows = [row["page"] for row in draft["unread"] if not row["hidden"]]
         # Only what an earlier reply listed can be saved. What the user approved before stays, even if it is hidden now.

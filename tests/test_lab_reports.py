@@ -330,6 +330,8 @@ def test_one_person_written_in_several_ways_is_one(names, people):
 def test_days_that_can_be_read_in_two_ways_still_count_as_days():
     two = [page(TABLE, collected=f"Collected: {day}") for day in ("03/04/2025", "05/06/2025")]
     assert labreport.report_days(two) == {"03/04/2025", "05/06/2025"} and labreport.report_date(two) is None
+    for same in ("03/04/2025", "March 4, 2025"), ("03/14/2025", "03/14/25"):
+        assert labreport.report_date([page(TABLE, collected=f"Collected: {day}") for day in same]) in ("2025-03-04", "2025-03-14")
 
 
 EARLIER = {
@@ -341,6 +343,34 @@ EARLIER = {
 def test_a_page_with_earlier_results_is_asked_about(header):
     lines, _ = labreport.merge([page([*EARLIER[header], *BLOOD]), {**page([("Calcium", "9.4", "mg/dL", "8.5-10.5")]), "page": 2}])
     assert {x["status"] for x in lines} == {"check"} and all("earlier results" in " ".join(x["why"]) for x in lines) and len(lines) == 4
+
+
+ORDINARY = {
+    "birth and receipt in one row": [("DOB: 01/02/1980", "", "Received: 03/15/2025", "")], "receipt and report": [("Received: 03/15/2025", "", "Reported: 03/16/2025", "")],
+    "days below their labels": [("Collected", "Received", "Reported", ""), ("03/14/2025", "03/15/2025", "03/16/2025", "")],
+    "account and age": [("Account Number", "12345678", "Age", "45")], "last name": [("Last Name: EXAMPLE", "", "", "")],
+    "low and high": [("Test", "Result", "Low", "High")], "a sentence": [("This test was not performed before 2020; see history.", "", "", "")],
+    "advice": [("No strenuous exercise 24 hours before the draw", "", "", ""), ("Report is void if altered", "", "", ""), ("Drink fluid before the draw", "", "", "")]}
+
+
+@pytest.mark.parametrize("header", ORDINARY)
+def test_the_header_of_an_ordinary_report_costs_no_question(header):
+    lines, _ = labreport.merge([page([*ORDINARY[header], *BLOOD])])
+    why = {x["name"]: [w for w in x["why"] if labreport.BESIDE not in w] for x in lines}  # a short row right above can still be half a name
+    assert why == {n: [] for n, *_ in BLOOD} and (header == "advice" or {x["status"] for x in lines} == {"ok"})
+
+
+def test_order_numbers_and_laboratory_codes_are_no_second_value():
+    pieces = [[t, x, 0.2 + 0.04 * i, 0.02, 0] for i, (n, v, u, r) in enumerate(BLOOD) for x, t in zip((0.05, 0.3, 0.35, 0.5, 0.7, 0.9), (n, "01", v, u, r, "4711"))]
+    lines = [labreport._line_of(row, "picture") for row in labreport.visual_rows({"how": "picture", "lines": pieces})]
+    assert not labreport._lists_earlier(labreport.visual_rows({"how": "picture", "lines": pieces}), lines)
+
+
+@pytest.mark.parametrize("value", ["120", "121"])
+def test_a_heading_that_only_the_agent_saw_is_asked_about(value):
+    seen = [{"name": "Creatinine", "value": value, "unit": "mg/dL", "range": "20-275", "specimen": "urine"}]
+    [line] = labreport.merge([page([("Creatinine", "120", "mg/dL", "20-275")], how="picture")], seen)[0]
+    assert line["specimen"] == "Urine" and line["status"] == "check" and labreport.asks_specimen(line)
 
 
 @mac
