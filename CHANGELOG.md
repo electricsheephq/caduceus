@@ -20,7 +20,8 @@ file's path. You get a page with a picture of each line beside what was read, an
   720 lines were asked about, nearly all because the Mac misread the picture of the page.
 - **A line counts as read only if the page is understood, too.** As soon as a report mentions urine or another specimen, you are asked
   for every result below what it is from, because the end of such a section can't be read for sure; urine then never joins your blood
-  results. A file that also lists earlier results, a value in another column than the others, two tables side by side, several days or
+  results. Any row between the results that isn't a plain column title or a known blood panel marks what stands around it: "Direct"
+  below "Bilirubin", "Specimen hemolyzed" below a potassium. A file that also lists earlier results, a value in another column than the others, two tables side by side, several days or
   patients in one file, and "Reactive" or "Detected" alone are always asked about, too.
 - **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
   records already have is not saved twice. Lines that could not be read are listed.

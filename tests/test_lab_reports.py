@@ -400,6 +400,15 @@ def test_only_known_harmless_rows_stand_between_results_without_a_question(rows)
     assert [x["status"] for x in lines] == status, [x["why"] for x in lines]
 
 
+def test_a_second_table_that_the_picture_gives_as_one_piece_is_seen():
+    pieces = lambda *cells: [[t, x, y, 0.02, 0, x + 0.012 * len(t)] for t, x, y in cells]
+    page_ = {"page": 1, "how": "picture", "lines": pieces(("Triglycerides", 0.1, 0.1), ("Sodium 140 mmol/L 135-145", 0.32, 0.1),
+                                                          ("HDL", 0.1, 0.14), ("Chloride 101 mmol/L 98-107", 0.32, 0.14))}
+    rows = labreport.visual_rows(page_)
+    against = labreport._columns(rows, [labreport.parse_line(row["text"]) for row in rows])
+    assert all(any("far apart" in why for why in reasons) for reasons in against)
+
+
 def test_the_reply_never_quotes_a_row_that_can_hold_a_name(report):
     report.read["pages"] = [page([("Sodium", "140", "mmol/L", "135-145"), ("Jane Example 01/02/1980 Specimen: Urine", "", "", ""), ("Glucose", "15", "mg/dL", "0-15"),
                                   ("Jane Example hemolyzed", "", "", ""), ("Protein", "12", "mg/dL", "0-15")])]
