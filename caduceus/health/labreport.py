@@ -263,13 +263,14 @@ COMMA = "a comma can mean a decimal point or thousands"
 
 
 MISFIT = "this number does not fit the decimal sign the user named"
+CHANGED = "it looked clear, and the decimal sign the user named changes it"
 
 
 def doubts(line, flags_used=True) -> list[str]:
     """What speaks against a line. Once the user said which sign stands before the decimals, a number means one thing or doesn't fit."""
     out = _doubts(line, flags_used)
     if line.get("decimal"):
-        out = [why for why in out if why not in (POINT, COMMA)] + ([MISFIT] if line.get("misfit") else [])
+        out = [why for why in out if why not in (POINT, COMMA)] + ([MISFIT] if line.get("misfit") else []) + ([CHANGED] if line.get("changed") else [])
     return out
 
 
@@ -307,12 +308,12 @@ def _doubts(line, flags_used) -> list[str]:
         return [*out, POINT] if "." in re.sub(r"[^.]", "", printed)[1:] and re.fullmatch(rf"(?:[<>≤≥]=?)?\s?{_NUM}", printed) else (  # "1.234.567"
             out if re.fullmatch(_WORD, printed, re.I) else [*out, "the value is not a number"])
     # "250.000" and "1.250" can be thousands, unless another number of the line shows a point before decimals ("0.450", "4.5").
-    # Without a unit "1.015" is a density or a pH.
+    # Without a unit "1.015" is a density or a pH, but not beside a whole number of 100 or more.
     numbers, grouped = re.findall(_NUM, f"{printed} {line.get('range') or ''}"), r"[1-9]\d{0,2}(?:\.\d{3})+"
-    if any(re.fullmatch(grouped if unit else r"[1-9]\d{1,2}(?:\.\d{3})+", n) for n in numbers) and all(re.fullmatch(grouped, n) for n in numbers if "." in n):
+    if any(re.fullmatch(grouped if unit or any(re.fullmatch(r"[1-9]\d{2,}", m) for m in numbers) else r"[1-9]\d{1,2}(?:\.\d{3})+", n) for n in numbers) and all(re.fullmatch(grouped, n) for n in numbers if "." in n):
         out.append(POINT)
     low, high = bounds.get("low"), bounds.get("high")
-    if not sure or "," in str(line.get("range") or "") and bounds:
+    if not sure or "," in str(line.get("range") or ""):  # also in a range that can't be read: "700,0-1.600,0"
         out.append(COMMA)
     if line.get("range") and not bounds and not _WORD_RANGE.fullmatch(line["range"]) and not _NOT_ESTABLISHED.fullmatch(line["range"]):
         out.append("the normal range could not be read")
@@ -388,6 +389,12 @@ def asks_decimal(line) -> bool:
     return any(why in _MEANING for why in line["why"])
 
 
+def waits_for_decimal(line, lines) -> bool:
+    """Whether a line has to wait for the answer, although it doesn't ask itself: "6.500" without a unit, beside a line that asks."""
+    return asks_decimal(line) or not line.get("decimal") and any(asks_decimal(x) for x in lines) and any(
+        re.fullmatch(r"[1-9]\d{0,2}(?:[.,]\d{3})+", n) for n in re.findall(_NUM, f"{line['value']} {line.get('range') or ''}"))
+
+
 def _plain_number(text, sign) -> str | None:
     """"250000" for "250.000" if the comma stands before the decimals; None if the number doesn't fit that ("5,4" with a point)."""
     group = "," if sign == "." else "."
@@ -402,9 +409,13 @@ def set_decimal(line, sign, flags_used) -> None:
     that back. Always from the printed form, so that a second answer or a correction never builds on an earlier conversion."""
     value, span = line.get("printed") or (line["value"], line.get("range"))
     numbers = re.findall(_NUM, f"{value} {span or ''}") if sign and re.fullmatch(rf"(?:[<>≤≥]=?)?\s?-?{_NUM}", str(value).strip()) else []
+    if not line.get("unit") and numbers and all(re.fullmatch(r"1\.0[0-6]\d", n) for n in numbers):
+        numbers = []  # a density, "1.015", is printed with a point everywhere
     misfit = any(_plain_number(n, sign) is None for n in numbers)
     clear = lambda text: re.sub(_NUM, lambda n: _plain_number(n[0], sign), text) if text and numbers and not misfit else text
     now = {"value": clear(value), "range": clear(span), "decimal": sign, "misfit": misfit, "printed": [value, span]}
+    asked = {POINT, COMMA} & set(_doubts({**line, "value": value, "range": span}, flags_used))
+    now["changed"] = not asked and (now["value"], now["range"]) != (value, span)
     if all(line.get(k) == v for k, v in now.items()):
         return
     before, same = doubts(line, flags_used), (line["value"], line.get("range")) == (now["value"], now["range"])

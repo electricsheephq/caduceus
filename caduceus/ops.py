@@ -2070,7 +2070,7 @@ def _lab_report_steps(ctx, args, labreport):
         open_rows = [row["page"] for row in draft["unread"] if not row["hidden"]]
         # Only what an earlier reply listed can be saved. What the user approved before stays, even if it is hidden now.
         ready = [n["line"] for n in draft["lines"] if not n["known"] and not n.get("skipped") and (n.get("approved") or (
-            not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked) and not labreport.asks_specimen(n) and not labreport.asks_decimal(n)))]
+            not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked) and not labreport.asks_specimen(n) and not labreport.waits_for_decimal(n, draft["lines"])))]
         base = {"ref": f"lab_report:{ref}", "file": "(hidden)" if draft["file_hidden"] else draft["file"], "date": draft["date"],
                 "check_page": _file_url(labreport.folder(ref) / "check.html"),
                 **_withheld(len(draft["lines"]) - len(visible) + len(draft["unread"]) - len(open_rows))}
@@ -2087,9 +2087,9 @@ def _lab_report_steps(ctx, args, labreport):
             if missing := [n["line"] for n in visible if n["line"] in checked and labreport.asks_specimen(n)]:
                 raise ToolError(f"line {missing[0]}: ask the user whether this result is from blood, urine or something else, and pass it in "
                                 "fixes, such as {\"line\": 3, \"specimen\": \"urine\"}. Nothing was changed.")
-            if missing := [n["line"] for n in visible if n["line"] in checked and labreport.asks_decimal(n)]:
+            if missing := [n["line"] for n in visible if n["line"] in checked and labreport.waits_for_decimal(n, draft["lines"])]:
                 raise ToolError(f"line {missing[0]}: ask the user which sign stands before the decimals in this report and pass it as decimal_sign "
-                                "(\".\" or \",\"): \"1.250\" and \"1,250\" can mean 1250 or 1.25. If a number doesn't fit the answer, pass the right one in fixes. "
+                                "(\".\" or \",\"): \"1.250\" and \"1,250\" can mean 1250 or 1.25. If a number doesn't fit the answer, pass the right one in fixes, with that sign. "
                                 "Nothing was changed.")
             if not ready:
                 raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
@@ -2130,7 +2130,7 @@ def _lab_report_steps(ctx, args, labreport):
                                "stool ...). Without it such a line can't be saved. " if any(labreport.asks_specimen(n) for n in visible) else "")
                             + ("In some lines a point or comma can mean decimals or thousands: ask the user which sign stands before the decimals in this "
                                "report and pass it once as decimal_sign. Without it such a line can't be saved. Then show the user the new numbers, written with a "
-                               "point before the decimals. If a number doesn't fit the answer, pass it in fixes the way the report prints it. "
+                               "point before the decimals. If a number doesn't fit the answer, pass it in fixes with the sign the user named. "
                                if any(labreport.asks_decimal(n) for n in visible) else "")
                             + ("" if labreport.mac_available() else "Here the page has no pictures, so the user compares with the report itself. ")
                             + "Then call again with this ref and confirm=true. Lines "

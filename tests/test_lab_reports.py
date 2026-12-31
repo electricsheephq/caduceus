@@ -563,6 +563,8 @@ MEANINGS = {  # printed value, unit, range, the sign before the decimals, and wh
     "both signs": ("1.234,5", "ng/mL", "30,0-2.000,0", ",", 1234.5, 30, 2000),
     "both signs the other way": ("1,234.5", "ng/mL", "30.0-2,000.0", ".", 1234.5, 30, 2000),
     "twice": ("1.234.567", "/uL", "150.000-4.000.000", ",", 1234567, 150000, 4000000),
+    "a range that can't be read before": ("1.250", "mg/dL", "700,0-1.600,0", ",", 1250, 700, 1600),
+    "no unit, but a whole number of 100 or more": ("1.271", "", "573-2.614", ",", 1271, 573, 2614),
     "only the range": ("250", "/uL", "150,000-400,000", ",", 250, 150, 400)}
 
 
@@ -617,6 +619,28 @@ def test_one_answer_counts_for_every_line_and_a_second_one_replaces_it(report):
     assert numbers_of(report, answer["ref"], decimal_sign=",") == comma == numbers_of(report, answer["ref"])  # the first answer leaves no trace
     report(ref=answer["ref"], confirm=True, checked=[x["line"] for x in answer["lines"]])
     assert {n: r["value_num"] for n, r in stored().items()} == {n: v for n, (v, _) in comma.items()}
+
+
+def test_a_count_without_a_unit_waits_for_the_answer_and_a_density_keeps_its_point(report):
+    report.read["pages"] = [page([*GERMAN[:1], ("Leukocytes", "6.500", "", "4.000-9.000"), ("Specific Gravity", "1.015", "", "1.005-1.030"), ("Sodium", "140", "mmol/L", "135-145")])]
+    answer = report()
+    line = {x["name"]: x["line"] for x in answer["lines"]}
+    assert "decimal_sign" in report(ref=answer["ref"], confirm=True, checked=[line["Leukocytes"]])["error"] and stored() == {}
+    report(ref=answer["ref"], confirm=True)  # without an answer only the clear line is saved
+    assert set(stored()) == {"Sodium"}
+    now = numbers_of(report, answer["ref"], decimal_sign=",")
+    assert now["Leukocytes"] == (6500, {"low": 4000, "high": 9000}) and now["Specific Gravity"] == (1.015, {"low": 1.005, "high": 1.03})
+
+
+def test_a_line_that_looked_clear_and_is_changed_by_the_answer_is_marked(report):
+    report.read["pages"] = [page([*GERMAN[:1], ("INR", "1.100", "", "<1.200"), ("Sodium", "140", "mmol/L", "135-145")])]
+    ref = report()["ref"]
+    now = by_name(report(ref=ref, decimal_sign=","))
+    assert labreport.CHANGED in now["INR"]["why"] and now["INR"]["status"] == "check" and now["Sodium"]["status"] == "ok"
+    report(ref=ref, confirm=True)
+    assert set(stored()) == {"Platelets", "Sodium"}
+    back = by_name(report(ref=ref, decimal_sign="."))["INR"]
+    assert back["value"] == "1.100" and labreport.CHANGED not in back.get("why", ())
 
 
 def test_a_correction_after_the_answer_never_mixes_two_ways_of_writing(report):
