@@ -9,7 +9,7 @@ example after Hermes compacts a long chat), the next health turn adds it again.
 
 The note is a constant and never carries a value from the vault. It is added only when:
 - the ``vault_hint`` setting is on (the default);
-- the vault holds data;
+- the vault holds data, or the user has switched on reading lab reports (the first report meets an empty vault);
 - the message is about health, medications or DNA;
 - the history does not already hold it.
 
@@ -30,7 +30,9 @@ HINT = (
     "[Caduceus] This user keeps a private health vault on this machine (DNA, Apple Health, health records). "
     "Before answering about their genes, medications, labs or health trends, call the caduceus_* tools (the "
     "caduceus:caduceus-guide skill explains them) and cite what they return; do not answer from general "
-    "knowledge alone. Never suggest starting, stopping, switching or changing a medication, its form or its dose; "
+    "knowledge alone. Never open a DNA, health or lab report file yourself, with any tool, not even for a first look: it shows "
+    "their name and more than they agreed to share. Pass its path to caduceus_capture (a lab report as PDF or photo: op=lab_report). "
+    "The only exception is a picture that op=lab_report asks you to look at. Never suggest starting, stopping, switching or changing a medication, its form or its dose; "
     "for any medication decision, say to talk to the prescriber. Add no disclaimer line to replies."
 )
 # How an earlier note is recognised in the history: its opening words, which a user would not type.
@@ -79,7 +81,7 @@ _TECH = re.compile("|".join((
 _CODE_SIDE_EFFECTS = re.compile(r"\b((?:functions?|methods?|hooks?|code|components?|reducers?|getters?|quer(?:y|ies)"
                                 r"|mutations?|procedures?|calls?|pure)\b(?: \w+){0,3} )side effects?\b")
 _PHRASES = ("apple health", "heart rate", "blood pressure", "blood sugar", "blood test", "blood tests", "blood work",
-            "bloodwork", "lab work", "labwork", "lab result", "lab results", "step count", "my steps", "daily steps",
+            "bloodwork", "lab work", "labwork", "lab result", "lab results", "lab report", "lab reports", "laboratory report", "laboratory reports", "step count", "my steps", "daily steps",
             "steps per day", "steps a day")
 # Pack names that are also ordinary English words.
 _COMMON = frozenset({"tabloid"})
@@ -111,11 +113,18 @@ def pre_llm_call(ctx, **kwargs):
         if not text.strip() or _hinted(kwargs.get("conversation_history")):
             return None
         has_data, recorded = _vault_state()
-        if not has_data or not _about_health(text, recorded):
+        if not (has_data or _reads_reports(ctx)) or not _about_health(text, recorded):
             return None
         return {"context": HINT}
     except Exception:
         return None
+
+
+def _reads_reports(ctx) -> bool:
+    try:
+        return ctx.get_config("lab_reports", None) in ("mac", "both")
+    except Exception:
+        return False
 
 
 def _setting(ctx):

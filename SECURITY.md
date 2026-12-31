@@ -22,7 +22,7 @@ We aim to acknowledge reports within 3 business days and to share a decision or 
 
 Disclosure — imports, search and reports run locally, and the vault is never uploaded as a
 whole; tool results (slices of your data) enter the conversation, so the model provider you
-chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
+chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data or reading lab reports is on (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it, on a schedule you create or, if you switch on "sync when I ask", before an answer about recent days) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
@@ -42,7 +42,9 @@ The same disclosure appears in the README and the manifest.
   - `vault.db`: genome, records, research and the search index;
   - `samples.db`: health samples from Apple Health export, Conduit, EVA01 Connect, Health Auto Export and Oura, plus the Oura documents;
   - `sources/`: one copy of each imported file, by SHA-256, never overwritten;
-  - `reports/`: rebuilt variant reports and health briefs;
+  - `reports/`: rebuilt variant reports and health briefs; with `lab_reports` on, also a copy of each lab report that was read,
+    the pictures of its pages and its check page, with whatever the report shows, such as name and date of birth. They stay,
+    also if nothing was saved, until you take the report out with `/caduceus remove` or use `/caduceus erase`;
   - `demo-files/`: the synthetic demo persona's files, if you ran `/caduceus demo`;
   - `oura/token.json`: the per-profile Oura tokens (mode `0600` in a `0700` folder), written with an atomic replace.
 - Oura refresh tokens are single-use. Caduceus locks `oura/token.lock`, re-reads the token before refreshing and
@@ -52,23 +54,28 @@ The same disclosure appears in the README and the manifest.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm <code>` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
-- **Deleting is up to you.** Caduceus gives the agent no tool that removes an allergy or operation you added, or the vault.
+- **Lab reports and your agent's own tools:** an agent that can open files can open a report itself, and its model's provider then sees the page. With `vault_hint` on, a note tells it not to, if your message is recognizably about health ("my lab report", not only a file's name); that is an instruction, not a lock.
+- **Lab reports, with `lab_reports: both`:** the provider of the model that looks at pictures gets the whole picture of every scanned or
+  photographed page: name, date of birth, and also subjects you have hidden in Caduceus. With `mac` it gets only the lines that were
+  read and the file's name. With `off`, the default, nothing is read.
+- **Deleting is up to you.** Caduceus gives the agent no tool that removes an allergy or operation you added, a lab report, or the vault.
   `/caduceus remove <entry>` and `/caduceus erase` first show what would go, with a random code. Only
-  `… confirm <code>` deletes, once and within 10 minutes. A single entry must also be unchanged since; erasing always takes everything. The code shows that whoever
-  confirms has seen the preview.
+  `… confirm <code>` deletes, once and within 10 minutes. A single entry must also be unchanged since; erasing always takes everything. The code comes only
+  from the preview.
   - **The limit:** an agent that may use a shell, edit files or control the screen can read the code or change `vault.db` directly. Caduceus can't
-    prevent that; Hermes's own approval settings can.
+    prevent that; Hermes's own approval settings can help.
   - An imported file can take back an entry that came from an imported file, as the hospital's correction. It never touches
     entries you added.
   - A corrected allergy or operation keeps its earlier versions inside the entry; they go when you remove it. After a changed
     dose, the audit trail keeps the old one.
+  - The agent can leave single lines of a saved lab report out (`skip`) and bring them back (`checked`); the kept report stays.
   - The agent can replace or clear an answer it remembered with `op=consent`, and a second brief of the same day replaces the
     first. Neither changes what is shown or hidden, or a record.
-- `/caduceus erase` lists what would be deleted. `/caduceus erase confirm <code>` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. No tool of Caduceus can erase. Plugin settings stay.
+- `/caduceus erase` lists what would be deleted. `/caduceus erase confirm <code>` deletes those files and folders, and nothing else in the directory. It refuses while an import, the reading of a lab report, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. No tool of Caduceus can erase. Plugin settings stay.
 - Nothing is encrypted at rest. Encrypted levels are not built yet, and no release is scheduled for them. Protect the profile directory as you would the original files.
 
 **Reading files**
-- The plugin reads a file only when `caduceus_capture op=import` names its absolute path.
+- The plugin reads a file only when `caduceus_capture op=import` or `op=lab_report` names its absolute path.
 - The Health Auto Export sync reads only from the MCP server named in the `hae_mcp_server` setting, and only after the operator adds that name to `plugins.entries.caduceus.mcp_allowlist`. It calls the server through Hermes (`ctx.call_mcp`), so Caduceus never handles the server's token.
 - That path goes through Hermes' own read guard (`agent.file_safety`) before it is opened.
 - Importers read only the stored copy.

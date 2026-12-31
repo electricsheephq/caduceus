@@ -2,6 +2,38 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.15.0 — 2027-01-02
+
+**Lab reports as PDF, scan or photo** (#19). Off until you switch it on with the setting `lab_reports`. Give your agent the
+file's path. You get a page that shows the report in full and, below it, each line beside what was read. Nothing is saved before you say yes.
+"Read" doesn't mean right: look at the whole page first, because a single line doesn't show which column or heading it belongs to.
+
+- **Two readers.** This Mac reads the report with what macOS has, without a connection. With `lab_reports: both`, your agent's
+  model reads scans and photos too, before it sees the Mac's reading; its provider then sees the picture. With
+  `lab_reports: mac`, only this Mac reads the picture, and your agent gets the lines it found. We recommend `both`,
+  unless the page, with name and date of birth, must not leave your Mac as a picture. A photo that you send in the chat reaches
+  the provider in any case. Write a few words first and then the file's path instead: Hermes attaches a picture if the message
+  starts with its path. Keep the setting `vault_hint` on: its note tells the agent, before it has loaded our tools, never to open your report
+  itself. In real chats without that, it opened the file first, 4 times out of 4. The note comes if your message is recognizably
+  about health, so say "lab report" and don't send only a file's name. It is an instruction, not a lock: an agent with file tools could still do it.
+  On a computer that is no Mac, `mac` does not work, and `both` reads photos but no PDFs, and you check every line. A line that the readers see differently, or that doesn't fit its own
+  normal range, is marked, and is saved only once you have checked or corrected it.
+- **Tried on 48 invented photos,** tilted, dark and blurred, with 720 results: with both readers, 510 needed no question, 210 were
+  marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
+  of a picture. In 100 invented PDFs with real text, all 1,500 lines were right. In the 48 of them with plausible values, 47 of
+  720 lines were asked about, nearly all because the Mac misread the picture of the page.
+- **A line counts as read only if the page is understood, too.** As soon as a report mentions urine or another specimen, you are asked
+  for every result below what it is from, because the end of such a section can't be read for sure; urine then never joins your blood
+  results. Any row between the results that isn't a plain column title or a known blood panel marks what stands around it: "Direct"
+  below "Bilirubin", "Specimen hemolyzed" below a potassium. A file that also lists earlier results, a value in another column than the others, two tables side by side, several days or
+  patients in one file, and "Reactive" or "Detected" alone are always asked about, too.
+- **"250.000" can be 250 or 250,000.** If a report has such numbers, you are asked once which sign it puts before the decimals. Then
+  the lines show the numbers that will be stored. Without your answer they can't be saved.
+- **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
+  records already have is not saved twice. Lines that could not be read are listed.
+- **One command takes a report out again,** with its results and the kept copy. You type it, and it needs a code from its preview,
+  as for an allergy; your agent can't do it.
+
 ## 0.14.3 — 2027-01-01
 
 **Removing an allergy or operation that you added is up to you alone.** Until now, your agent could do it by passing the

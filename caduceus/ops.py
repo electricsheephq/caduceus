@@ -36,7 +36,7 @@ _CONFIG_DEFAULTS = {**DEFAULTS, **oura_auth.DEFAULTS, "hae_mcp_server": "health-
                     "conduit_backfill_days": 365, "eva01_backfill_days": 365,
                     "phone_apps": [], "phone_backfill_days": 365,
                     "sync_sources": ["auto"], "source_preference": [],
-                    "checkin_signal": False, "refresh_after_hours": 0}
+                    "checkin_signal": False, "refresh_after_hours": 0, "lab_reports": "off"}
 
 IMPORT_WAIT_S = 45.0       # Hermes cuts a tool call off at 420 s; imports keep going in the background
 WATCH_WAIT_S = 300.0
@@ -1952,6 +1952,215 @@ def _history(ctx, kind: str, args: dict) -> dict:
             **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
 
 
+_REPORT_LOCK = threading.Lock()  # two chats at the same report in this process: one replaces its folder while the other writes into it
+
+
+def _lab_report(ctx, args: dict) -> dict:
+    """Read a laboratory report, show what was read, and save only what the user confirmed. Off unless switched on."""
+    from .health import labreport
+
+    try:
+        with _REPORT_LOCK, jobs.preparing():  # /caduceus erase refuses while the Mac reads
+            return _lab_report_steps(ctx, args, labreport)
+    except labreport.ReportError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _lab_report_steps(ctx, args, labreport):
+    mode, policy = _cfg(ctx, "lab_reports"), policy_for(ctx)
+    ref = str(args.get("ref") or "").removeprefix("lab_report:")
+    if ref and args.get("remove") is True:  # also when the setting is off again
+        draft = labreport.load(ref)
+        with _Store() as store:
+            return {"removed": False, "action": "remove", "file": draft["file"] if text_visible(policy, draft["file"]) else "(hidden)",
+                    "saved_results": labreport.saved_count(store.vault, ref), "user_command": f"/caduceus remove lab_report:{ref}",
+                    "instruction": "Nothing was removed, and you can't remove it. Tell the user what would go: every result saved from this "
+                                   "report, the kept copy and the check page. If they want that, they type the user_command in this chat "
+                                   "themselves."}
+    if mode not in ("mac", "both"):
+        raise ToolError("Reading lab reports is off. The user can switch it on with the plugin setting lab_reports: "
+                        "'both' (recommended: the agent's model reads scans and photos too, so its provider sees the "
+                        "page) or 'mac' (only this Mac sees the picture, and the agent gets the lines that were read)."
+                        + ("" if labreport.mac_available() else " This computer is not a Mac: 'mac' does not work here, and "
+                           "with 'both' only the agent's model reads, photos but no PDFs, and the user checks every line."))
+    if not allowed(policy, Category.RECORDS):
+        raise ToolError("Medical records are hidden by the user's privacy settings, so a report can't be shown for checking.")
+    day, fixes, checked = _report_day(args.get("date")), args.get("fixes") or [], args.get("checked") or []
+    skip = args.get("skip") or []
+    if not (isinstance(fixes, list) and all(isinstance(f, dict) and type(f.get("line")) is int for f in fixes)):
+        raise ToolError("fixes must be a list such as [{\"line\": 3, \"value\": \"4.1\"}]")
+    if not all(isinstance(numbers, list) and all(type(n) is int for n in numbers) for numbers in (checked, skip)):
+        raise ToolError("checked and skip must be lists of line numbers")
+    if len({f["line"] for f in fixes}) < len(fixes):
+        raise ToolError("fixes names a line twice: put everything the user corrected in it into one entry")
+    confirming, need_rows, again = args.get("confirm") is True, False, False
+    if ref:
+        draft = labreport.load(ref)
+    elif confirming or fixes or checked or skip or args.get("decimal_sign"):
+        raise ToolError("the user has to see the lines first: read the report with path alone, then call again with its ref")
+    else:
+        try:
+            path = check_user_path(args.get("path"))
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        rows = args.get("rows")
+        if rows is not None and (not isinstance(rows, list) or len(rows) > labreport.MAX_LINES):
+            raise ToolError(f"rows must be a list of at most {labreport.MAX_LINES} lines")
+        ref = labreport.ref_of(path)
+        with _Store() as store:
+            on_file = labreport.saved_count(store.vault, ref)
+        draft = labreport.load(ref) if labreport.has_draft(ref) else None
+        # Once the lines were shown, a new reading by the agent is no longer independent, and corrections would be lost.
+        again = draft is not None and (on_file or any(line.get("listed") for line in draft["lines"]))
+        if not again:
+            if mode == "mac" and not labreport.mac_available():
+                raise ToolError("lab_reports is set to 'mac', which needs a Mac, so this report can't be read here. Never read it "
+                                "yourself: the user chose that no model sees the page.")
+            draft = labreport.read(path, rows if mode == "both" else None)
+            need_rows = mode == "both" and rows is None and any(how == "picture" for _, how in draft["pages"])
+    ref = draft["ref"]
+    if day and day != draft["date"]:
+        draft.update(date=day, saved=[])  # the results on file keep the old day until the user confirms again
+    fixes = {f["line"]: f for f in fixes}
+    if (sign := args.get("decimal_sign")) not in (None, "", ".", ","):
+        raise ToolError("decimal_sign must be . or ,")
+    sign = draft["decimal_sign"] = sign or draft.get("decimal_sign")  # one answer for the whole report; a second one replaces it
+    listed = {line["line"] for line in draft["lines"] if labreport.shown(policy, draft, line)}
+    if unknown := (set(fixes) | set(checked) | set(skip)) - listed:  # a hidden line is not there
+        raise ToolError(f"no line {min(unknown)} in this report")
+    parts = ("name", "value", "unit", "range", "flag")
+    flags_used = any(line.get("flag") for line in draft["lines"])
+    with _Store() as store:
+        for line in draft["lines"]:
+            if line["line"] in fixes:
+                labreport.set_decimal(line, None, flags_used)  # a correction is written as the report prints it
+            if fix := fixes.get(line["line"]):
+                new = labreport.clean_row({**{k: line.get(k) for k in parts}, **fix})
+                labreport.correct(line, new, flags_used)
+                line["printed"] = [line["value"], line["range"]]
+                draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
+            shown = line["value"], line["range"]
+            if sign:
+                labreport.set_decimal(line, sign, flags_used)
+            if (line["value"], line["range"]) != shown:
+                draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
+            if line["line"] in skip:
+                line.update(skipped=True, approved=False)
+                draft["saved"] = [n for n in draft["saved"] if n != line["line"]]
+            elif line["line"] in checked or line["line"] in fixes:
+                line["skipped"] = False
+            line["hidden"] = not labreport.shown(policy, draft, line)
+            line["known"] = labreport.known(store.vault, draft, line)
+        for row in draft["unread"]:
+            row["hidden"] = not text_visible(policy, row["text"])
+        draft["file_hidden"] = not text_visible(policy, draft["file"])
+        draft["private_pages"] = labreport.private_pages(policy, draft)
+        labreport.store(draft)
+        if need_rows:
+            place = labreport.folder(ref)
+            return {"needs_rows": True, "pictures": [{"page": n, "path": str(place / f"page-{n}.png")}
+                                                     for n, how in draft["pages"] if how == "picture"],
+                    **({"hidden_subjects": "The pictures show the whole page, also subjects the user has hidden. Tell the user before you look, and "
+                                           "don't mention what you see of them."} if policy.describe()["hidden_categories"] or policy.level != "open" else {}),
+                    "instruction": "These pages are pictures. Look at them yourself first (vision_analyze reads such a path) and copy "
+                                   "every result exactly as printed, then call again with the same report path and rows. Your reading "
+                                   "must not depend on the Mac's, so that is shown afterwards. If a heading above a result names urine or "
+                                   "another specimen, add it as specimen. If you can't see them, send rows=[]."}
+        visible = [line for line in draft["lines"] if not line["hidden"]]
+        open_rows = [row["page"] for row in draft["unread"] if not row["hidden"]]
+        # Only what an earlier reply listed can be saved. What the user approved before stays, even if it is hidden now.
+        ready = [n["line"] for n in draft["lines"] if not n["known"] and not n.get("skipped") and (n.get("approved") or (
+            not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked) and not labreport.asks_specimen(n) and not labreport.waits_for_decimal(n, draft["lines"])))]
+        base = {"ref": f"lab_report:{ref}", "file": "(hidden)" if draft["file_hidden"] else draft["file"], "date": draft["date"],
+                "check_page": _file_url(labreport.folder(ref) / "check.html"),
+                **_withheld(len(draft["lines"]) - len(visible) + len(draft["unread"]) - len(open_rows))}
+        if confirming:
+            if not draft["date"]:
+                raise ToolError("the day of the blood draw is missing: ask the user and pass it as date. Never guess it.")
+            if not ready and (gone := labreport.drop_outdated(store.vault, draft)):
+                with write_txn(store.vault):
+                    store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                                        (sources.now_iso(), "agent", "lab_report_corrected", json.dumps({"ref": ref, "withdrawn": gone})))
+                left = [n["line"] for n in visible if not n["known"]]
+                return {**base, "saved": True, "results": labreport.saved_count(store.vault, ref), "withdrawn": gone,
+                        "already_in_the_records": [n["line"] for n in visible if n["known"]], **({"not_saved": left} if left else {}),
+                        "note": "Nothing new was saved. The records already have this result from another source, so the earlier one from this report was taken out, with lines the user left out. "
+                                "Nothing else was changed."}
+            if not ready and visible and all(n["known"] for n in visible):
+                raise ToolError("every result of this report is already in the records")
+            if not ready and visible and all(n["known"] or n.get("skipped") for n in visible):
+                raise ToolError("every line is left out, so nothing was changed. To take a saved report out, the user types /caduceus remove lab_report:" + ref)
+            if doubtful := [n["line"] for n in draft["lines"] if n["line"] in ready and n.get("recheck") and n["line"] not in checked]:
+                raise ToolError(f"line {doubtful[0]} was corrected after it had been saved, and something still speaks against it: the user "
+                                "has to compare it first, then pass its number in checked. Nothing was changed.")
+            if missing := [n["line"] for n in visible if n["line"] in checked and labreport.asks_specimen(n)]:
+                raise ToolError(f"line {missing[0]}: ask the user whether this result is from blood, urine or something else, and pass it in "
+                                "fixes, such as {\"line\": 3, \"specimen\": \"urine\"}. Nothing was changed.")
+            if missing := [n["line"] for n in visible if n["line"] in checked and labreport.waits_for_decimal(n, draft["lines"])]:
+                raise ToolError(f"line {missing[0]}: ask the user which sign stands before the decimals in this report and pass it as decimal_sign "
+                                "(\".\" or \",\"): \"1.250\" and \"1,250\" can mean 1250 or 1.25. If a number doesn't fit the answer, pass the right one in fixes, with that sign. "
+                                "Nothing was changed.")
+            if not ready:
+                raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
+            gone = labreport.drop_outdated(store.vault, draft)  # save() would take it out as well; the reply has to say so
+            saved = labreport.save(store.vault, draft, ready)
+            with write_txn(store.vault):
+                store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                                    (sources.now_iso(), "agent", "lab_report_saved", json.dumps({"ref": ref, "results": saved})))
+            left = [n["line"] for n in visible if n["line"] not in ready and not n["known"]]
+            known = [n["line"] for n in visible if n["known"]]
+            return {**base, "saved": True, "results": saved, **({"withdrawn": gone} if gone else {}), **({"not_saved": left} if left else {}), **({"already_in_the_records": known} if known else {}),
+                    "note": f"Saved as results read from a report. The user can take them all out again with /caduceus remove lab_report:{ref}"}
+        for line in draft["lines"]:
+            line["listed"] = not line["hidden"]
+        labreport.store(draft)
+    keep = ("line", "page", *parts, "specimen", "status", "why", "other")
+    # A row beside a result can be the patient's name: its words are only on the check page.
+    lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])},
+              **({"why": [labreport.without_words(w) for w in n["why"]]} if n["why"] else {}),
+              **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
+             for n in visible]
+    for shown, n in zip(lines, visible):
+        if n.get("printed") and n["printed"][0] != n["value"]:
+            shown["printed"] = n["printed"][0]
+    return {**base, "needs_confirmation": True, "lines": lines, **({"decimal_sign": sign} if sign else {}),
+            "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],
+            **({"already_saved": draft["saved"]} if draft["saved"] else {}),
+            **({"days_found": draft["days"]} if len(draft.get("days", ())) > 1 else {}),
+            **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
+            **({"read_before": "These are the lines of the first reading, with the corrections since; new rows are not used. To have the "
+                               f"report read anew, the user first takes it out with /caduceus remove lab_report:{ref}"} if again else {}),
+            "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows each page in full, each line beside what was "
+                            "read, and the lines that were not read. Ask the user to look at the whole page first: is each value the newest one, "
+                            "and does it belong to the test beside it? That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
+                            + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
+                            + " and if the report is about the user. With days_found, the file holds results of several days: one date can't be "
+                            "right for all of them, so save only the lines of one day and put the others in skip. "
+                            + ("Some lines may not be from blood: ask the user what each is from and pass it in fixes as specimen (blood, urine, "
+                               "stool ...). Without it such a line can't be saved. " if any(labreport.asks_specimen(n) for n in visible) else "")
+                            + ("In some lines a point or comma can mean decimals or thousands: ask the user which sign stands before the decimals in this "
+                               "report and pass it once as decimal_sign. Without it such a line can't be saved. Then show the user the new numbers, written with a "
+                               "point before the decimals. If a number doesn't fit the answer, pass it in fixes with the sign the user named. "
+                               if any(labreport.asks_decimal(n) for n in visible) else "")
+                            + ("" if labreport.mac_available() else "Here the page has no pictures, so the user compares with the report itself. ")
+                            + "Then call again with this ref and confirm=true. Lines "
+                            "marked check are saved only if the user compared them with the report: put their numbers in checked, "
+                            "or the user's correction in fixes. If a row may belong to a line's name, ask for the full name and pass it in fixes. "
+                            "A corrected line that is still marked check needs its number in checked too, once the user compared all of it. Lines the user does not want go into skip. Never mark a line as checked yourself.")}
+
+
+def _report_day(value):
+    if value in (None, ""):
+        return None
+    try:
+        day = date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ToolError("date must be a day, such as 2025-03-04") from exc
+    if day > date.today():
+        raise ToolError("that date is in the future")
+    return day.isoformat()
+
+
 def _consent(args: dict) -> dict:
     note = ("Consent memory records your answer and never changes visibility. Only the user changes what is "
             "shown or hidden with /caduceus privacy, hide, show, unlock or lock.")
@@ -2173,7 +2382,7 @@ def _settings(ctx) -> dict:
 
 
 _CAPTURE_OPS = ("import", "sync", "status", "medication", "journal", "watch_run", "settings", "brief", "sources")
-_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay", "allergy", "procedure")
+_CAPTURE_OPS += ("consent", "phenotype", "session_plan", "replay", "allergy", "procedure", "lab_report")
 
 
 def capture_tool(ctx, args: dict) -> dict:
@@ -2194,6 +2403,8 @@ def capture_tool(ctx, args: dict) -> dict:
         return _journal(ctx, args)
     if op in ("allergy", "procedure"):
         return _history(ctx, op, args)
+    if op == "lab_report":
+        return _lab_report(ctx, args)
     if op == "consent":
         return _consent(args)
     if op == "phenotype":
@@ -2269,6 +2480,9 @@ def _erase_typed(ctx, code: str | None) -> str:
                 _CLINICAL_REPLAY_FINISHED.clear()
                 oura_auth.cancel_connect()
                 return _NOTHING_TO_ERASE
+        if not free:
+            return ("An import or another Caduceus request is still running, and nothing is stored yet. Wait until it finishes, "
+                    "then type /caduceus erase again.")
     if not fits:
         try:
             text = _erase(ctx, confirm=False)
@@ -2286,12 +2500,14 @@ def _remove_entry(ctx, ref: str, *, code: str | None) -> str:
     from .health import history
 
     kind, _, key = ref.strip().lower().partition(":")
+    if kind == "lab_report":
+        return _remove_report(ctx, ref, key, code)
     with _Store() as store, write_txn(store.vault):
         vault = store.vault
         row = vault.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (int(key), kind)).fetchone() if (
             kind in ("allergy", "procedure") and re.fullmatch(r"[0-9]{1,15}", key)) else None
         if row is None:
-            return f"There is no entry {ref!r}. Ask your agent for it: it looks like allergy:3 or procedure:5."
+            return f"There is no entry {ref!r}. Ask your agent for it: it looks like allergy:3, procedure:5 or lab_report:0123456789abcdef."
         if not history.shown(policy_for(ctx), row):
             return ("Your privacy settings hide this entry. /caduceus unlock <category> or /caduceus show <category> makes it "
                     "visible again; /caduceus help lists the categories.")
@@ -2306,6 +2522,35 @@ def _remove_entry(ctx, ref: str, *, code: str | None) -> str:
         vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
                       (sources.now_iso(), "user", f"{kind}_removed", json.dumps({"ref": target})))
     return f"Removed. {row['name']} is no longer stored in Caduceus."
+
+
+def _remove_report(ctx, typed: str, ref: str, code: str | None) -> str:
+    """Take a lab report out again: its saved results, the kept copy and the check page."""
+    from .health import labreport
+
+    if not re.fullmatch(r"[0-9a-f]{16}", ref) or not labreport.has_draft(ref):
+        return f"There is no lab report {typed!r}. Ask your agent for it: it looks like lab_report:0123456789abcdef."
+    with _REPORT_LOCK, _Store() as store:
+        if not labreport.has_draft(ref):  # taken out in another chat just now
+            return f"There is no lab report {typed!r} any more."
+        draft, target = labreport.load(ref), f"lab_report:{ref}"
+        name = draft["file"] if text_visible(policy_for(ctx), draft["file"]) else "(hidden)"
+        saved, state = labreport.saved_count(store.vault, ref), json.dumps(draft, sort_keys=True)
+        if not _code_fits(target, code, state):
+            return (("That code is not valid, or the report has changed since. Nothing was removed.\n" if code else "")
+                    + f"Lab report: {name}\nThis removes the {saved} results saved from it, the kept copy and the check page. A result "
+                    "that a hospital's file states too stays. If another lab report has the same results, have that one read again "
+                    "afterwards. It can't be undone; your own file is not touched. "
+                    f"To remove it, type: /caduceus remove {target} confirm {_new_code(target, state)}")
+        try:
+            gone = labreport.remove(store.vault, draft)
+        except (OSError, sqlite3.Error) as exc:
+            return f"Not everything could be removed ({type(exc).__name__}). Type /caduceus remove {target} again."
+        with write_txn(store.vault):
+            store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                                (sources.now_iso(), "user", "lab_report_removed", json.dumps({"ref": ref, "results": gone})))
+    return (f"Removed. This lab report states nothing any more: its {gone} saved results, the kept copy and the check page are gone. "
+            "A result that another record states too is still there under that record.")
 
 
 def _category_list(ctx, key) -> list[str]:

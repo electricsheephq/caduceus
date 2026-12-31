@@ -1,5 +1,5 @@
 name: caduceus
-version: "0.14.3"
+version: "0.15.0"
 description: >-
   Caduceus: Personalized Health & DNA AI. A private, searchable memory of your DNA raw data,
   your Promethease report, Apple Health and health records, kept in SQLite on your own machine,
@@ -7,7 +7,7 @@ description: >-
   about your genes. Information with limits, not medical advice.
   Disclosure — imports, search and reports run locally, and the vault is never uploaded as a
   whole; tool results (slices of your data) enter the conversation, so the model provider you
-  chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
+  chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data or reading lab reports is on (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
   create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
   and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it, on a schedule you create or, if you switch on "sync when I ask", before an answer about recent days) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
   like any message;
@@ -122,6 +122,12 @@ config_schema:
     default: false
     label: "Retrospective check-in signal"
     description: "Allow op=checkin to flag a change in your recent Oura readings and offer a check-in question. You can turn it off at any time."
+  lab_reports:
+    type: str
+    default: "off"
+    label: "Read lab reports (PDF, photo)"
+    description: "off: reports are not read. both (recommended): this Mac and your agent's model read scans and photos separately, so misreads stand out and you check fewer lines; the provider of the model that looks at pictures sees the whole page, with name, date of birth and subjects you have hidden. mac: only this Mac sees the picture, your agent gets the lines that were read (a name printed in such a line too) and the file's name, and you check every line that was read from a picture. Made for a Mac: elsewhere mac does not work, and both reads photos but no PDFs, and you check every line. Nothing is saved before you say yes. A photo you send in the chat reaches the provider in any case. To avoid that, write a few words first and then the file's path: Hermes attaches a picture if the message starts with its path."
+    choices: ["off", "mac", "both"]
   privacy_level:
     type: str
     default: "open"
@@ -147,7 +153,7 @@ config_schema:
     type: bool
     default: true
     label: "Vault hint"
-    description: "Add a short fixed note to the first health, medication or DNA question in each chat, telling the model to answer from your vault and to leave medication decisions to your prescriber. It holds none of your data."
+    description: "Add a short fixed note to the first health, medication or DNA question in each chat, telling the model to answer from your vault, never to open your DNA, health or lab report files itself, and to leave medication decisions to your prescriber. Keep it on if you use lab_reports. It holds none of your data."
   research_topics:
     type: list
     default: []

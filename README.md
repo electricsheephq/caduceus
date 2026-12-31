@@ -119,6 +119,16 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
   are told apart by name.
 - Diagnostic reports, documents and notes are stored and searchable; imaging studies are kept as metadata. Text
   attachments sent inline are read locally; PDFs and images are only listed, and attachment links are never followed.
+- **Lab reports as PDF, scan or photo** (off by default): set `lab_reports` to `both` (recommended) or `mac` and give your agent the file's path.
+  This Mac reads the report without a connection, and your agent gets the lines it found, as with any other answer. With `both`,
+  your agent's model looks at scans and photos too, so you have to check fewer lines yourself, and the provider of the model
+  that looks at pictures sees the whole page, with name, date of birth and subjects you have hidden. Choose `mac` if the page must not leave your Mac as
+  a picture: your agent then gets only the lines that were read (a name printed in such a line too) and the file's name, and you check every line that was read from a
+  picture. A photo that you send in the chat reaches the provider in any case. With `mac`, write a few words first and then the
+  path, because Hermes attaches a picture if the message starts with its path. This is made for a Mac: on another computer
+  `mac` does not work, and with `both` only the model reads, photos but no PDFs, and you check every line against your photo. You see a page that shows the report in full
+  and each line beside what was read. Look at the whole page first: "read" doesn't mean right; doubtful lines are marked, and nothing is saved before you say yes. To take a report out again, type `/caduceus remove`
+  with the name your agent gives you.
 - Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
   "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can have it corrected. A
   correction keeps the earlier version. Removing an entry you added is up to you: your agent names the command, such as
@@ -311,7 +321,7 @@ is hidden. Consent answers are remembered so a guided session asks once, but the
 
 Disclosure — imports, search and reports run locally, and the vault is never uploaded as a
 whole; tool results (slices of your data) enter the conversation, so the model provider you
-chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
+chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data or reading lab reports is on (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it, on a schedule you create or, if you switch on "sync when I ask", before an answer about recent days) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
@@ -322,7 +332,7 @@ Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
 
-To delete one allergy or operation that you added, type `/caduceus remove <entry>`; your agent can tell you the entry's name, such as `allergy:3`. To delete everything Caduceus stored, run `/caduceus erase`: it shows what would go and a code, and `/caduceus erase confirm <code>` deletes it. Your settings stay, and so do schedules you created with `/blueprint`: the
+To delete one allergy or operation that you added, or a lab report, type `/caduceus remove <entry>`; your agent can tell you the entry's name, such as `allergy:3`. To delete everything Caduceus stored, run `/caduceus erase`: it shows what would go and a code, and `/caduceus erase confirm <code>` deletes it. Your settings stay, and so do schedules you created with `/blueprint`: the
 preview names each one and what its next run will do.
 
 Your data lives in your Hermes profile's `plugin-data/caduceus/`. It is not encrypted at rest. Encrypted and local-model privacy levels are not built yet, and no release is scheduled for them. See [SECURITY.md](SECURITY.md) for the boundaries.
@@ -336,6 +346,7 @@ Your data lives in your Hermes profile's `plugin-data/caduceus/`. It is not encr
 | `unlocked_categories` | none | Sensitive categories you chose to see at `standard` |
 | `research_watch` | on | Lets research-watch runs query Europe PMC and NCBI with gene, drug and topic terms. Genotypes are never sent |
 | `research_topics` | none | Topics to watch besides your genes and medications |
+| `lab_reports` | `off` | `both` (recommended) or `mac`: reads lab reports as PDF, scan or photo (see Imports above) |
 | `vault_hint` | on | Adds the short fixed note to the first health question of each chat (see Accuracy and limits) |
 
 Change them in the plugin settings, or for privacy with `/caduceus` commands.
@@ -364,7 +375,7 @@ Change them in the plugin settings, or for privacy with `/caduceus` commands.
 - **Some genes can't be read from chips.** CYP2D6, HLA types and copy-number changes are reported as *not assessed*. An ambiguous APOE pattern stays ambiguous.
 - **Small effects, labelled evidence.** Genetic effects on drug response are usually small. Every result carries its evidence level (a CPIC guideline, or research association), its sources and its limits.
 - **No medical advice.** Caduceus never tells you to start, stop or change a medication. Talk to your prescriber.
-- **A reminder for every model.** The first health, medication or DNA question in each chat carries one short fixed note for the model: answer from your vault's tools, and leave medication decisions to your prescriber. It keeps smaller models from answering from general knowledge. The note holds none of your data; the `vault_hint` setting turns it off.
+- **A reminder for every model.** The first health, medication or DNA question in each chat carries one short fixed note for the model: answer from your vault's tools, never open your DNA, health or lab report files itself, and leave medication decisions to your prescriber. It keeps smaller models from answering from general knowledge. The note holds none of your data; the `vault_hint` setting turns it off.
 
 ## Data sources and licences
 
