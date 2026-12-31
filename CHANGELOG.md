@@ -2,6 +2,20 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.14.3 — 2027-01-01
+
+**Only you can remove an allergy or operation that you added.** Until now, your agent could do it by passing the confirmation
+itself, and the entry was gone for good. A maintainer of the Hermes catalog pointed that out.
+
+- **Your agent now only names the command,** such as `/caduceus remove allergy:3`. You type it, see the entry, and confirm by
+  typing it again with `confirm`. Without that, nothing changes.
+- **A correction keeps the earlier version.** Before, it replaced it. Your agent can show what an entry said before, and
+  put a wrong correction right. If you remove the entry, its earlier versions go too.
+- **A changed dose keeps the old one** in the audit trail of your vault.
+
+**Known limits:** versions from before this release that a correction replaced are gone. Entries from imported files can only
+be changed by a new file, as before.
+
 ## 0.14.2 — 2026-12-31
 
 This release also contains 0.14.1, 0.14.0 and 0.13.0 below, which were not released on their own.

@@ -385,6 +385,11 @@ def user_row(vault, kind, name, occurred, details):
                          (_user_key(kind, name, occurred, details),)).fetchone()
 
 
+def earlier(row):
+    """What the user's entry said before each correction, oldest first."""
+    return json.loads(row["raw_json"] or "{}").get("_caduceus", {}).get("earlier", []) if row["source"] == "user" else []
+
+
 def save_user(vault, entry, row=None):
     """Store what the user confirmed: a new entry, or the new content of *row*. Returns ``(row, outcome)``."""
     nothing = _states_nothing(entry["name"]) and not entry["details"].get("reaction")
@@ -403,10 +408,13 @@ def save_user(vault, entry, row=None):
             raise ValueError("another entry already has this name and date")
         # The entry keeps what the change doesn't mention, so it keeps its topics too.
         topics = sorted(_topics(old, json.loads(row["raw_json"] or "{}")))
+        # The version it replaces stays inside the entry, so a wrong correction loses nothing, and it goes with the entry.
+        kept = {"earlier": [*earlier(row), {k: old[k] for k in ("name", "occurred", "recorded", "details")}],
+                **({"topics": topics} if topics else {})}
         vault.execute("UPDATE health_history SET name=?,occurred=?,recorded=?,details_json=?,category=?,dedupe_key=?,"
                       "raw_json=? WHERE id=?", (entry["name"], entry["occurred"], entry["recorded"],
                                                 json.dumps(details, sort_keys=True), category.value, key,
-                                                json.dumps({"_caduceus": {"topics": topics}}) if topics else None, ref))
+                                                json.dumps({"_caduceus": kept}, sort_keys=True), ref))
         _index(vault, ref, entry, category)
     return vault.execute("SELECT * FROM health_history WHERE id=?", (ref,)).fetchone(), outcome
 

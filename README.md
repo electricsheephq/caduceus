@@ -120,8 +120,9 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
 - Diagnostic reports, documents and notes are stored and searchable; imaging studies are kept as metadata. Text
   attachments sent inline are read locally; PDFs and images are only listed, and attachment links are never followed.
 - Allergies, intolerances and past operations come from your records, or tell your agent ("I'm allergic to penicillin",
-  "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can correct or remove what
-  you added. "No known allergies" in a record is kept as that statement and its date, never as an allergy. The health
+  "I had a hernia repair in 2019"): it shows you the entry first, a rough date is fine, and you can have it corrected. A
+  correction keeps the earlier version. Only you can remove an entry you added: your agent names the command, such as
+  `/caduceus remove allergy:3`, and you type it. "No known allergies" in a record is kept as that statement and its date, never as an allergy. The health
   brief lists both near the top and says plainly when none are recorded.
 - After an update, `caduceus_capture op=settings` says when stored clinical files hold records an earlier version skipped, merged
   or ignored. `caduceus_capture op=replay` re-reads them locally and adds only what is missing, never changing a stored
@@ -321,7 +322,7 @@ Includes a report-a-problem skill: the agent drafts a bug report, asks you to
 check it holds no health data, and files it to this repository with `gh` only after you
 approve the draft.
 
-To delete everything Caduceus stored, run `/caduceus erase`: it shows what would go, and `/caduceus erase confirm` deletes it. Your settings stay, and so do schedules you created with `/blueprint`: the
+To delete one allergy or operation that you added, type `/caduceus remove <entry>`; your agent can tell you the entry's name, such as `allergy:3`. To delete everything Caduceus stored, run `/caduceus erase`: it shows what would go, and `/caduceus erase confirm` deletes it. Your settings stay, and so do schedules you created with `/blueprint`: the
 preview names each one and what its next run will do.
 
 Your data lives in your Hermes profile's `plugin-data/caduceus/`. It is not encrypted at rest. Encrypted and local-model privacy levels are not built yet, and no release is scheduled for them. See [SECURITY.md](SECURITY.md) for the boundaries.

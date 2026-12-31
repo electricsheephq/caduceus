@@ -123,7 +123,7 @@ TOOLS = (
             "the user the details and set confirm=true only after they agree. op=journal stores a note. "
             "op=allergy (an allergy or intolerance) and op=procedure (a past operation or procedure) record what the user "
             "says about themselves, with name, date if known, and the same preview and confirm=true step; use these, not "
-            "op=journal. ref corrects an entry the user added, and ref with remove=true removes it. "
+            "op=journal. ref corrects an entry the user added and keeps the earlier version. You can't remove one: remove=true gives the command the user types. "
             "op=consent records only an answer the user gave in this conversation; never infer one. "
             "It never changes visibility; omit answer to read remembered answers. op=phenotype records the user's "
             "confirmation or correction about a marker or trait, in their own words. "

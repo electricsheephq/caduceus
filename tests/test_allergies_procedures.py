@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 
-from caduceus import ops
+from caduceus import ops, tools
 from caduceus.brief import write_brief
 from caduceus.core import db, search, sources
 from caduceus.core.policy import Policy
@@ -306,7 +306,81 @@ def test_capture_refuses_unclear_input(capture, vault, args, message):
     assert _entries(vault, "procedure") == []
 
 
-def test_correct_and_remove_own_entry(capture, find, vault):
+def _everything(vault):
+    return [[tuple(r) for r in vault.execute(f"SELECT * FROM {table} ORDER BY 1")]
+            for table in ("health_history", "search_doc", "audit_event", "settings")]
+
+
+@pytest.mark.parametrize("more", [{}, {"confirm": True}, {"confirm": True, "name": "x"}, {"confirm": True, "date": "2001", "text": "gone"}])
+def test_the_agent_cannot_remove_an_entry(capture, vault, more):
+    """A tool can't tell whether a confirmation came from the user, so remove only names the command to type."""
+    ref = capture(op="allergy", name="penicillin", reaction="anaphylaxis", confirm=True)["ref"]
+    before = _everything(vault)
+    reply = capture(op="allergy", ref=ref, remove=True, **more)
+    assert reply["removed"] is False and reply["user_command"] == f"/caduceus remove {ref}"
+    assert reply["preview"]["name"] == "penicillin" and "needs_confirmation" not in reply
+    assert _everything(vault) == before
+
+
+def test_only_the_typed_command_removes_and_only_after_confirm(capture, find, fake_ctx, vault):
+    ref = capture(op="allergy", name="penicillin", reaction="hives", date="2019", confirm=True)["ref"]
+    capture(op="allergy", name="latex", confirm=True)
+    before = _everything(vault)
+    asked = tools.command(fake_ctx, f"remove {ref}")
+    assert "penicillin (2019)" in asked and f"/caduceus remove {ref} confirm" in asked
+    for wrong in ("remove", f"remove {ref} yes", f"remove {ref} confirm now", "remove allergy:99 confirm", "remove procedure:1 confirm",
+                  "remove 1 confirm", "remove allergy:1x confirm", "remove allergy: confirm", "remove medication:1 confirm"):
+        assert not tools.command(fake_ctx, wrong).startswith("Removed")
+    assert _everything(vault) == before  # cancelled or mistyped: the original stays as it was
+    assert tools.command(fake_ctx, f"remove {ref} CONFIRM").startswith("Removed.")
+    assert [e["name"] for e in _entries(vault)] == ["latex"] and find(query="penicillin")["results"] == []
+    assert tuple(vault.execute("SELECT actor, action, detail_json FROM audit_event ORDER BY id DESC").fetchone()) == (
+        "user", "allergy_removed", json.dumps({"ref": ref}))
+
+
+def test_the_command_leaves_imported_and_hidden_entries_alone(load, capture, find, fake_ctx, vault):
+    load(_allergy())
+    imported = find(kinds=["allergy"])["results"][0]["ref"]
+    assert "imported file" in tools.command(fake_ctx, f"remove {imported} confirm")
+    hidden = capture(op="procedure", name="vasectomy", confirm=True)["ref"]
+    fake_ctx.config["privacy_level"] = "standard"
+    reply = tools.command(fake_ctx, f"remove {hidden} confirm")
+    assert "privacy settings hide" in reply and "vasectomy" not in reply
+    assert len(_entries(vault)) == 1 and len(_entries(vault, "procedure")) == 1
+
+
+def test_a_correction_keeps_every_earlier_version_until_the_user_removes_it(capture, find, fake_ctx, vault):
+    ref = capture(op="allergy", name="penicillin", reaction="anaphylaxis", date="2019", confirm=True)["ref"]
+    assert "earlier_versions" not in find(ref=ref)
+    first = capture(op="allergy", ref=ref, name="amoxicillin", reaction="rash", confirm=True)
+    assert first["previous"]["name"] == "penicillin" and first["previous"]["reaction"] == "anaphylaxis"
+    capture(op="allergy", ref=ref, date="2020", confirm=True)
+    capture(op="allergy", ref=ref, date="2020", confirm=True)  # nothing new
+    versions = find(ref=ref)["earlier_versions"]
+    assert [(v["name"], v["reaction"], v["date"]) for v in versions] == [("penicillin", "anaphylaxis", "2019"), ("amoxicillin", "rash", "2019")]
+    assert all(v["recorded"] for v in versions)
+    assert [e["name"] for e in _entries(vault)] == ["amoxicillin"]  # one entry, in its newest version
+    assert "penicillin" not in str(find(kinds=["allergy"])["results"])
+    tools.command(fake_ctx, f"remove {ref} confirm")
+    assert "penicillin" not in str(_everything(vault))
+
+
+def test_an_earlier_version_about_a_hidden_subject_hides_the_entry(capture, find, fake_ctx):
+    ref = capture(op="procedure", name="vasectomy", confirm=True)["ref"]
+    capture(op="procedure", ref=ref, name="small operation", confirm=True)
+    assert find(ref=ref)["earlier_versions"][0]["name"] == "vasectomy"
+    fake_ctx.config["privacy_level"] = "standard"
+    assert "vasectomy" not in str(find(ref=ref)) and find(kinds=["procedure"])["results"] == []
+
+
+def test_a_changed_dose_keeps_the_old_one_on_record(capture, vault):
+    capture(op="medication", drug="metformin", date="2024-01-02", dose="500 mg", confirm=True)
+    assert capture(op="medication", drug="metformin", date="2024-01-02", dose="850 mg", confirm=True)["previous_dose"] == "500 mg"
+    kept = json.loads(vault.execute("SELECT detail_json FROM audit_event ORDER BY id DESC").fetchone()[0])
+    assert kept["replaced"]["dose"] == "500 mg" and kept["dose"] == "850 mg"
+
+
+def test_correct_and_remove_own_entry(capture, find, fake_ctx, vault):
     ref = capture(op="procedure", name="hernia repair", date="2018", approximate=True, body_site="left", confirm=True)["ref"]
     asked = capture(op="procedure", ref=ref, date="2019")
     assert asked["action"] == "correct" and asked["stored"]["date"] == "2018" and asked["preview"]["date"] == "2019"
@@ -314,8 +388,7 @@ def test_correct_and_remove_own_entry(capture, find, vault):
     fixed = capture(op="procedure", ref=ref, date="2019", confirm=True)
     assert fixed["updated"] and fixed["ref"] == ref and fixed["body_site"] == "left" and "approximate" not in fixed
     assert find(kinds=["procedure"])["results"][0]["date"] == "2019"
-    assert capture(op="procedure", ref=ref, remove=True)["needs_confirmation"] and _entries(vault, "procedure")
-    assert capture(op="procedure", ref=ref, remove=True, confirm=True) == {"removed": True, "ref": ref}
+    assert tools.command(fake_ctx, f"remove {ref} confirm").startswith("Removed.")
     assert find(query="hernia")["results"] == [] and _entries(vault, "procedure") == []
     assert "hernia" not in str([tuple(r) for r in vault.execute("SELECT * FROM audit_event")])
 

@@ -52,6 +52,9 @@ The same disclosure appears in the README and the manifest.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
+- **Only you can delete.** Caduceus gives the agent no tool that removes an entry or the vault, whatever it is told: `/caduceus remove <entry> confirm` and
+  `/caduceus erase confirm` work only when typed in the chat. A corrected allergy or operation keeps its earlier versions inside the
+  entry; they go when you remove it. After a changed dose, the audit trail keeps the old one.
 - `/caduceus erase` lists what would be deleted. `/caduceus erase confirm` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. Only the user can run it: no tool can erase. Plugin settings stay.
 - Nothing is encrypted at rest. Encrypted levels are not built yet, and no release is scheduled for them. Protect the profile directory as you would the original files.
 
