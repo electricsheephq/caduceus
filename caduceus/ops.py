@@ -2078,7 +2078,7 @@ def _lab_report_steps(ctx, args, labreport):
         for line in draft["lines"]:
             line["listed"] = not line["hidden"]
         labreport.store(draft)
-    keep = ("line", "page", *parts, "status", "why", "other")
+    keep = ("line", "page", *parts, "specimen", "status", "why", "other")
     # A row beside a result can be the patient's name: its words are only on the check page.
     lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])},
               **({"why": [w.split(labreport.BESIDE)[0] + labreport.BESIDE + "the user can see it on the check page" if labreport.BESIDE in w else w
@@ -2088,13 +2088,15 @@ def _lab_report_steps(ctx, args, labreport):
     return {**base, "needs_confirmation": True, "lines": lines,
             "unread": [{"page": n, "lines": open_rows.count(n)} for n in sorted(set(open_rows))],
             **({"already_saved": draft["saved"]} if draft["saved"] else {}),
+            **({"days_found": draft["days"]} if len(draft.get("days", ())) > 1 else {}),
             **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
             **({"read_before": "These are the lines of the first reading, with the corrections since; new rows are not used. To have the "
                                f"report read anew, the user first takes it out with /caduceus remove lab_report:{ref}"} if again else {}),
             "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
                             "read, and the lines that were not read. That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
-                            + " and if the report is about the user. "
+                            + " and if the report is about the user. With days_found, the file holds results of several days: one date can't be "
+                            "right for all of them, so save only the lines of one day and put the others in skip. "
                             + ("" if labreport.mac_available() else "Here the page has no pictures, so the user compares with the report itself. ")
                             + "Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "

@@ -9,7 +9,7 @@ function save(cg, out, n) {
   return png;
 }
 
-// Each line: [text, left, middle (0 = top), height, slope]. The slope lets a tilted photo be put into rows.
+// Each line: [text, left, middle (0 = top), height, slope, right]. The slope lets a tilted photo be put into rows.
 function look(png) {
   const request = $.VNRecognizeTextRequest.alloc.init; request.recognitionLevel = 0; request.usesLanguageCorrection = false;
   request.recognitionLanguages = $(["en-US"]); request.automaticallyDetectsLanguage = false;  // else "145" can become "145ł"
@@ -18,7 +18,7 @@ function look(png) {
   return ObjC.unwrap(request.results).map(o => {
     const a = o.bottomLeft, b = o.bottomRight, t = o.topLeft;
     return [ObjC.unwrap(ObjC.unwrap(o.topCandidates(1))[0].string), round(a.x), round(1 - (a.y + t.y) / 2), round(Math.abs(t.y - a.y)),
-            b.x - a.x > 0.05 ? round((a.y - b.y) / (b.x - a.x)) : null];
+            b.x - a.x > 0.05 ? round((a.y - b.y) / (b.x - a.x)) : null, round(b.x)];
   });
 }
 
@@ -29,7 +29,8 @@ function pdf(url, out, most) {
   const pages = [], total = +doc.pageCount;  // 64-bit numbers arrive as text
   for (let i = 0; i < Math.min(total, most); i++) {
     const page = doc.pageAtIndex(i), box = page.boundsForBox($.kPDFDisplayBoxCropBox), rotation = +page.rotation, turned = rotation % 180 !== 0;
-    const size = turned ? $.NSMakeSize(box.size.height * 2.5, box.size.width * 2.5) : $.NSMakeSize(box.size.width * 2.5, box.size.height * 2.5);
+    const zoom = Math.min(2.5, 5000 / Math.max(box.size.width, box.size.height));  // a page can claim to be metres wide
+    const size = turned ? $.NSMakeSize(box.size.height * zoom, box.size.width * zoom) : $.NSMakeSize(box.size.width * zoom, box.size.height * zoom);
     const png = save(page.thumbnailOfSizeForBox(size, $.kPDFDisplayBoxCropBox).CGImageForProposedRectContextHints(null, $(), $()), out, i + 1);
     const text = ObjC.unwrap(page.string) || "";
     if (text.replace(/\s/g, "").length < 20 || rotation) { pages.push({page: i + 1, how: "picture", lines: look(png)}); continue; }
