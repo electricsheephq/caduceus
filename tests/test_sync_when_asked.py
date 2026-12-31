@@ -142,6 +142,16 @@ def test_only_a_positive_number_turns_it_on(world, value):
     assert world.asked == before
 
 
+def test_the_overview_says_that_it_syncs_nothing(world):
+    world.age(10)
+    world.nights.append(night(TODAY, 8))
+    before = world.asked, world.phone_asked
+    reply = world.call(op="metrics")
+    assert reply["metrics"] and "syncs nothing" in " ".join(reply["notes"]) and (world.asked, world.phone_asked) == before
+    world.ctx.config["refresh_after_hours"] = 0
+    assert "syncs nothing" not in " ".join(world.call(op="metrics").get("notes", []))
+
+
 def test_the_question_itself_brings_the_new_night_and_the_next_one_does_not_sync(world):
     world.age(10)
     world.nights.append(night(TODAY, 8))
