@@ -322,7 +322,7 @@ def correct(line, new, flags_used) -> None:
     """Put the user's corrections into a line. What another reader or a neighbouring row said against it stays until the user has
     compared the line. So does every doubt about the value, unless the value itself was corrected: "yes, that is the normal
     range" must not turn that range into a result."""
-    plain = lambda x: _value(x)[:2] if _value(x)[1] is not None else " ".join(str(x["value"] or "").casefold().split())  # "Reactive" is no number
+    plain = lambda x: _value(x)[:2] if _value(x)[1] is not None else re.sub(r"[\W_]", "", str(x["value"] or "")).casefold()  # words; "Non Reactive" is "Non-Reactive"
     settled = doubts(line) if plain(new) != plain(line) else _SETTLED
     stays = [why for why in line["why"] if why not in settled and why != "corrected by the user"
              and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"])) and not (WHICH in why and "specimen" in new)]
@@ -543,7 +543,9 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                 if other_specimen:
                     lines[-1]["layout"].append(WHICH + other_specimen.lower())
                 lines[-1]["beside"] = around[i]
-            named = _NOT_BLOOD.search(line["name"] if line else row["text"]) or not line and _NOT_BLOOD.search(also)
+            # Also beside a result, not only in its name. But there, "UA" is the unit "U/L", misread.
+            texts = (line["name"], *(re.sub(r"\bu/?a\b", "", text, flags=re.I) for text in (row["text"], also))) if line else (row["text"], also)
+            named = next(filter(None, map(_NOT_BLOOD.search, texts)), None)
             if not other_specimen and named:
                 other_specimen = _SPECIMENS[int(named.lastgroup[1:])][0]  # its row can hold a name or a diagnosis: only the page shows it
             if not line and i is not None and (_looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"]))):

@@ -520,6 +520,11 @@ def test_a_page_with_a_hidden_line_is_private_whatever_hid_it(report):
 ONLY_SEEN = {"a remark": (("Specimen hemolyzed",), None, ["ok", "check", "check"], [False] * 3),
              "a heading of another specimen": (("URINALYSIS",), None, ["ok", "check", "check"], [False, True, True]),
              "another heading at the same height": (("URINALYSIS",), ("LIPID PANEL",), ["ok", "check", "check"], [False, True, True]),
+             "beside a result in the text": (("Potassium", "4.4", "mmol/L", "3.5-5.1 URINALYSIS"),) * 2 + (["ok", "check", "check"], [False, True, True]),
+             "beside a result, only in the picture": (("Potassium", "4.4", "mmol/L", "3.5-5.1 URINALYSIS"), ("Potassium", "4.4", "mmol/L", "3.5-5.1"), ["ok", "check", "check"], [False, True, True]),
+             "beside a result, only in the text": (("Potassium", "4.4", "mmol/L", "3.5-5.1"), ("Potassium", "4.4", "mmol/L", "3.5-5.1 URINALYSIS"), ["ok", "check", "check"], [False, True, True]),
+             "a misread unit": (("Potassium", "4.4", "UA", "3.5-5.1"), ("Potassium", "4.4", "U/L", "3.5-5.1"), ["ok"] * 3, [False] * 3),
+             "UA in the name": (("Potassium UA", "44", "mmol/L", "25-125"),) * 2 + (["ok", "check", "check"], [False, True, True]),
              "a harmless heading": (("LIPID PANEL",), None, ["ok"] * 3, [False] * 3)}
 
 
@@ -531,6 +536,7 @@ def test_a_row_that_only_the_picture_shows_counts_as_well(what):
     seen = [results[0], shown, *results[1:]]
     read = page([results[0], layer or ("",), *results[1:]], seen=seen)
     lines, _ = labreport.merge([read])
+    lines = [x for x in lines if not x["name"].startswith("Potassium")]
     assert [labreport.asks_specimen(x) for x in lines] == asks
     assert [x["status"] for x in lines][1:] == status[1:], [x["why"] for x in lines]
 
@@ -543,6 +549,14 @@ def test_a_corrected_word_loses_the_doubt_about_the_old_one(report):
     same = fix("Reactive")
     assert about and all(w in same for w in about)
     assert not any(w in fix("Negative") for w in about)
+
+
+def test_another_spelling_of_the_same_word_is_no_correction():
+    line = {"name": "Rubella", "value": "Non Reactive", "unit": None, "range": None, "flag": None, "why": ["this may be the normal range, not the result"], "status": "check"}
+    for value, stays in (("Non-Reactive", True), ("non reactive", True), ("Reactive", False)):
+        now = {**line, "why": list(line["why"])}
+        labreport.correct(now, {**{k: line[k] for k in ("name", "unit", "flag")}, "value": value, "range": "Non-Reactive"}, True)
+        assert (line["why"][0] in now["why"]) == stays, value  # "yes, that is the normal range" doesn't make it a result
 
 
 def test_a_result_that_names_urine_starts_the_question_for_those_below():
