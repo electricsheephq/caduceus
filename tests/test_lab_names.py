@@ -232,7 +232,7 @@ def test_urine_to_serum_is_not_serum_to_urine(records, name, same, inverse):
 
 
 @pytest.mark.parametrize(("asked", "name", "value", "unit"), [
-    ("coliform count", "Coliform", 12, "CFU/100 mL"), ("cell count", "Cell", 12, "/100 uL"), ("nucleated RBC count", "Nucleated RBC", 1, "/100 WBC"), ("NRBC count", "NRBC", 1, "/100{WBCs}")])
+    ("coliform count", "Coliform", 12, "CFU/100 mL"), ("cell count", "Cell", 12, "/100 uL"), ("cell count", "Cell", 12, "/100 \u00b5L"), ("cell count", "Cell", 12, "/100 \u03bcL"), ("nucleated RBC count", "Nucleated RBC", 1, "/100 WBC"), ("NRBC count", "NRBC", 1, "/100{WBCs}")])
 def test_a_count_per_100_that_is_no_share_answers(records, asked, name, value, unit):
     records((None, name, value, unit))
     assert [p["value"] for p in records.ask(asked)["points"]] == [value]
