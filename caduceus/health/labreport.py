@@ -977,6 +977,23 @@ def _clear(vault, ref) -> int:
     return len(rows)
 
 
+def drop_outdated(vault, draft) -> int:
+    """Withdraw what this report alone stated before a correction, if another record states the corrected result: the line isn't
+    saved a second time then, and without this the wrong value would stay beside the right one."""
+    known_now = {f"{PREFIX}{draft['ref']}-{line['line']}" for line in draft["lines"] if line.get("known")}
+    gone = 0
+    with write_txn(vault):
+        for row in _rows_of(vault, draft["ref"]):
+            ids = set(fhir._resource_ids(json.loads(row["raw_json"])))
+            if ids and all(any(i == k or i.endswith("/" + k) for k in known_now) for i in ids):
+                for identity in sorted(ids):
+                    current = vault.execute("SELECT * FROM observation WHERE id=?", (row["id"],)).fetchone()
+                    if current is not None:
+                        fhir._withdraw_row(vault, "observation", current, identity)
+                gone += 1
+    return gone
+
+
 def save(vault, draft, numbers) -> int:
     """Save exactly these lines of the report, replacing what an earlier confirmation saved from it."""
     chosen = [line for line in draft["lines"] if line["line"] in set(numbers)]

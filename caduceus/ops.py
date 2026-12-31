@@ -2077,6 +2077,15 @@ def _lab_report_steps(ctx, args, labreport):
         if confirming:
             if not draft["date"]:
                 raise ToolError("the day of the blood draw is missing: ask the user and pass it as date. Never guess it.")
+            if not ready and (gone := labreport.drop_outdated(store.vault, draft)):
+                with write_txn(store.vault):
+                    store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                                        (sources.now_iso(), "agent", "lab_report_corrected", json.dumps({"ref": ref, "withdrawn": gone})))
+                left = [n["line"] for n in visible if not n["known"]]
+                return {**base, "saved": True, "results": labreport.saved_count(store.vault, ref), "withdrawn": gone,
+                        "already_in_the_records": [n["line"] for n in visible if n["known"]], **({"not_saved": left} if left else {}),
+                        "note": "The records already have the corrected result from another source, so the earlier one from this report was taken out. "
+                                "Nothing else was changed."}
             if not ready and visible and all(n["known"] for n in visible):
                 raise ToolError("every result of this report is already in the records")
             if not ready and visible and all(n["known"] or n.get("skipped") for n in visible):

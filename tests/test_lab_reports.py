@@ -1091,6 +1091,54 @@ def test_a_word_is_known_from_the_records_without_its_unit(report):
     assert by_name(report())["Protein"]["status"] == "already in the records"
 
 
+@pytest.mark.parametrize("others", ["none", "left out", "unchecked"])
+@pytest.mark.parametrize("wrong", ["a misread digit", "the decimal sign"])
+def test_a_corrected_result_that_the_hospital_already_sent_leaves_no_old_value(report, wrong, others):
+    """The corrected line isn't saved again, because the records have it; the wrong one of this report has to go all the same."""
+    row, right = ((("Glucose", "170", "mg/dL", "70-200"), 107) if wrong == "a misread digit" else (("Glucose", "250.000", "mg/dL", "150.000-400.000"), 250000))
+    rest = {"none": [], "left out": [("Sodium", "140", "mmol/L", "135-145")], "unchecked": [("Hepatitis C Antibody", "Reactive", "", "Non-Reactive")]}[others]
+    report.read["pages"] = [page([row, *rest])]
+    ref = report()["ref"]
+    first = {"decimal_sign": "."} if wrong == "the decimal sign" else {}
+    report(ref=ref, **first)
+    report(ref=ref, confirm=True, checked=[1], **({"skip": [2]} if others == "left out" else {}))
+    assert [r["value_num"] for r in stored().values()] == [250 if first else 170]
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(valueQuantity={"value": right, "unit": "mg/dL"}), None)
+    change = {"decimal_sign": ","} if first else {"fixes": [{"line": 1, "value": "107"}]}
+    assert by_name(report(ref=ref, **change))["Glucose"]["status"] == "already in the records"
+    answer = report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        rows = vault.execute("SELECT name,value_num FROM observation").fetchall()
+    assert [r["value_num"] for r in rows] == [right] and answer["withdrawn"] == 1 and answer["already_in_the_records"] == [1]
+    assert "error" in report(ref=ref, confirm=True)  # nothing is left to take out
+
+
+def test_an_outdated_value_goes_alone(report):
+    """What the hospital sent, another report states or the user approved from this report stays."""
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+    answer = report()
+    report(ref=answer["ref"], confirm=True)
+    before = stored()
+    assert "error" not in report(ref=answer["ref"], confirm=True) and stored().keys() == before.keys()
+    with closing(open_vault()) as vault:
+        assert labreport.drop_outdated(vault, labreport.load(answer["ref"].split(":")[1])) == 0
+    assert stored().keys() == before.keys()
+
+
+def test_a_result_that_report_and_hospital_state_together_is_never_outdated(report):
+    report.read["pages"] = [page(TABLE[:1])]
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+    assert by_name(report(ref=ref))["Glucose"]["status"] == "already in the records"
+    with closing(open_vault()) as vault:
+        assert labreport.drop_outdated(vault, labreport.load(ref.split(":")[1])) == 0
+    assert "already in the records" in report(ref=ref, confirm=True)["error"] and stored()["Glucose"]["value_num"] == 107
+
+
 def test_leaving_out_every_line_points_to_undo(report):
     ref = report()["ref"]
     report(ref=ref, confirm=True)
