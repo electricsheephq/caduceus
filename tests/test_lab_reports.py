@@ -10,6 +10,7 @@ from contextlib import closing
 import pytest
 
 from caduceus import ops, tools
+from caduceus.core import jobs
 from caduceus.core.db import open_vault
 from caduceus.core.policy import Category, Policy
 from caduceus.health import fhir, labreport
@@ -490,6 +491,19 @@ def test_two_chats_that_read_the_same_report_wait_for_each_other(report, monkeyp
     with ThreadPoolExecutor(4) as pool:
         answers = list(pool.map(lambda _: report(), range(4)))
     assert not any("error" in a for a in answers) and len({a["ref"] for a in answers}) == 1 and max(met) == 1
+
+
+def test_erase_waits_until_a_report_is_read(report, monkeypatch):
+    seen, slow = [], labreport.read_on_mac
+
+    def read(*args):
+        with jobs.erasing() as free:
+            seen.append(free)
+        return slow(*args)
+    monkeypatch.setattr(labreport, "read_on_mac", read)
+    assert "error" not in report() and seen == [False]
+    with jobs.erasing() as free:
+        assert free
 
 
 def test_a_page_with_a_hidden_line_is_private_whatever_hid_it(report):

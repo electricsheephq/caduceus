@@ -153,7 +153,7 @@ config_schema:
     type: bool
     default: true
     label: "Vault hint"
-    description: "Add a short fixed note to the first health, medication or DNA question in each chat, telling the model to answer from your vault and to leave medication decisions to your prescriber. It holds none of your data."
+    description: "Add a short fixed note to the first health, medication or DNA question in each chat, telling the model to answer from your vault, never to open your DNA, health or lab report files itself, and to leave medication decisions to your prescriber. Keep it on if you use lab_reports. It holds none of your data."
   research_topics:
     type: list
     default: []

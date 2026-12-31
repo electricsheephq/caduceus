@@ -51,7 +51,15 @@ def test_the_first_lab_report_meets_an_empty_vault_and_still_gets_the_note(data_
         ctx.config["lab_reports"] = setting
     note = ask("Please read this lab report for me: ~/report.pdf", ctx=ctx)
     assert bool(note) == noted and (not noted or "Never open a DNA, health or lab report file yourself" in note["context"])
+    assert not noted or "The only exception is a picture that op=lab_report asks you to look at." in note["context"]
     assert ask("What is the weather like?", ctx=ctx) is None
+
+
+@pytest.mark.parametrize("text", ["Read this lab report: ~/r.pdf", "Can you save this lab report? ~/a.pdf", "What does this lab report say?", "Two laboratory reports: ~/a.pdf ~/b.pdf"])
+def test_a_lab_report_is_a_health_matter_without_me_or_my(data_dir, text):
+    ctx = FakeCtx()
+    ctx.config["lab_reports"] = "mac"
+    assert ask(text, ctx=ctx)
 
 
 def test_the_rule_stands_where_hermes_shows_it_before_the_tool_is_loaded():

@@ -1952,7 +1952,7 @@ def _history(ctx, kind: str, args: dict) -> dict:
             **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
 
 
-_REPORT_LOCK = threading.Lock()  # two chats at the same report: one replaces its folder while the other writes into it
+_REPORT_LOCK = threading.Lock()  # two chats at the same report in this process: one replaces its folder while the other writes into it
 
 
 def _lab_report(ctx, args: dict) -> dict:
@@ -1960,7 +1960,7 @@ def _lab_report(ctx, args: dict) -> dict:
     from .health import labreport
 
     try:
-        with _REPORT_LOCK:
+        with _REPORT_LOCK, jobs.preparing():  # /caduceus erase refuses while the Mac reads
             return _lab_report_steps(ctx, args, labreport)
     except labreport.ReportError as exc:
         raise ToolError(str(exc)) from exc

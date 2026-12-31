@@ -54,7 +54,7 @@ The same disclosure appears in the README and the manifest.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm <code>` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
-- **Lab reports and your agent's own tools:** an agent that can open files can open a report itself, and its model's provider then sees the page. With `vault_hint` on, a note at the start of a health chat tells it not to; that is an instruction, not a lock.
+- **Lab reports and your agent's own tools:** an agent that can open files can open a report itself, and its model's provider then sees the page. With `vault_hint` on, a note tells it not to, if your message is recognizably about health ("my lab report", not only a file's name); that is an instruction, not a lock.
 - **Lab reports, with `lab_reports: both`:** the provider of the model that looks at pictures gets the whole picture of every scanned or
   photographed page: name, date of birth, and also subjects you have hidden in Caduceus. With `mac` it gets only the lines that were
   read and the file's name. With `off`, the default, nothing is read.
@@ -71,7 +71,7 @@ The same disclosure appears in the README and the manifest.
   - The agent can leave single lines of a saved lab report out (`skip`) and bring them back (`checked`); the kept report stays.
   - The agent can replace or clear an answer it remembered with `op=consent`, and a second brief of the same day replaces the
     first. Neither changes what is shown or hidden, or a record.
-- `/caduceus erase` lists what would be deleted. `/caduceus erase confirm <code>` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. No tool of Caduceus can erase. Plugin settings stay.
+- `/caduceus erase` lists what would be deleted. `/caduceus erase confirm <code>` deletes those files and folders, and nothing else in the directory. It refuses while an import, the reading of a lab report, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. No tool of Caduceus can erase. Plugin settings stay.
 - Nothing is encrypted at rest. Encrypted levels are not built yet, and no release is scheduled for them. Protect the profile directory as you would the original files.
 
 **Reading files**
