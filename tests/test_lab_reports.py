@@ -1114,6 +1114,30 @@ def test_a_corrected_result_that_the_hospital_already_sent_leaves_no_old_value(r
     assert "error" in report(ref=ref, confirm=True)  # nothing is left to take out
 
 
+def test_a_saved_line_that_is_left_out_goes_with_the_outdated_one(report):
+    report.read["pages"] = [page([("Glucose", "170", "mg/dL", "70-200"), ("Sodium", "140", "mmol/L", "135-145")])]
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    assert "every line is left out" in report(ref=ref, confirm=True, skip=[1, 2])["error"] and len(stored()) == 2
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+    answer = report(ref=ref, confirm=True, fixes=[{"line": 1, "value": "107"}], skip=[2])
+    assert answer["withdrawn"] == 2 and {n: r["value_num"] for n, r in stored().items()} == {"Glucose": 107}
+
+
+def test_the_reply_names_an_outdated_value_also_if_another_line_is_saved(report):
+    report.read["pages"] = [page([("Glucose", "170", "mg/dL", "70-200"), ("Sodium", "140", "mmol/L", "135-145")])]
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        fhir.ingest(vault, hospital(), None)
+    report(ref=ref, fixes=[{"line": 1, "value": "107"}])
+    answer = report(ref=ref, confirm=True)
+    assert (answer["withdrawn"], answer["results"], answer["already_in_the_records"]) == (1, 1, [1])
+    assert {n: r["value_num"] for n, r in stored().items()} == {"Glucose": 107, "Sodium": 140}
+    assert "withdrawn" not in report(ref=ref, confirm=True)
+
+
 def test_an_outdated_value_goes_alone(report):
     """What the hospital sent, another report states or the user approved from this report stays."""
     with closing(open_vault()) as vault:

@@ -980,17 +980,20 @@ def _clear(vault, ref) -> int:
 def drop_outdated(vault, draft) -> int:
     """Withdraw what this report alone stated before a correction, if another record states the corrected result: the line isn't
     saved a second time then, and without this the wrong value would stay beside the right one."""
-    known_now = {f"{PREFIX}{draft['ref']}-{line['line']}" for line in draft["lines"] if line.get("known")}
+    names = lambda key: {f"{PREFIX}{draft['ref']}-{line['line']}" for line in draft["lines"] if line.get(key)}
     gone = 0
     with write_txn(vault):
-        for row in _rows_of(vault, draft["ref"]):
-            ids = set(fhir._resource_ids(json.loads(row["raw_json"])))
-            if ids and all(any(i == k or i.endswith("/" + k) for k in known_now) for i in ids):
-                for identity in sorted(ids):
-                    current = vault.execute("SELECT * FROM observation WHERE id=?", (row["id"],)).fetchone()
-                    if current is not None:
-                        fhir._withdraw_row(vault, "observation", current, identity)
-                gone += 1
+        for lines in (names("known"), names("skipped")):  # a line that the user left out goes along, as when others are saved
+            for row in _rows_of(vault, draft["ref"]):
+                ids = set(fhir._resource_ids(json.loads(row["raw_json"])))
+                if ids and all(any(i == k or i.endswith("/" + k) for k in lines) for i in ids):
+                    for identity in sorted(ids):
+                        current = vault.execute("SELECT * FROM observation WHERE id=?", (row["id"],)).fetchone()
+                        if current is not None:
+                            fhir._withdraw_row(vault, "observation", current, identity)
+                    gone += 1
+            if not gone:
+                break  # leaving out every line of a report is no way to take it out
     return gone
 
 

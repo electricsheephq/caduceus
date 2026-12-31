@@ -2084,7 +2084,7 @@ def _lab_report_steps(ctx, args, labreport):
                 left = [n["line"] for n in visible if not n["known"]]
                 return {**base, "saved": True, "results": labreport.saved_count(store.vault, ref), "withdrawn": gone,
                         "already_in_the_records": [n["line"] for n in visible if n["known"]], **({"not_saved": left} if left else {}),
-                        "note": "The records already have the corrected result from another source, so the earlier one from this report was taken out. "
+                        "note": "Nothing new was saved. The records already have this result from another source, so the earlier one from this report was taken out, with lines the user left out. "
                                 "Nothing else was changed."}
             if not ready and visible and all(n["known"] for n in visible):
                 raise ToolError("every result of this report is already in the records")
@@ -2102,13 +2102,14 @@ def _lab_report_steps(ctx, args, labreport):
                                 "Nothing was changed.")
             if not ready:
                 raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
+            gone = labreport.drop_outdated(store.vault, draft)  # save() would take it out as well; the reply has to say so
             saved = labreport.save(store.vault, draft, ready)
             with write_txn(store.vault):
                 store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
                                     (sources.now_iso(), "agent", "lab_report_saved", json.dumps({"ref": ref, "results": saved})))
             left = [n["line"] for n in visible if n["line"] not in ready and not n["known"]]
             known = [n["line"] for n in visible if n["known"]]
-            return {**base, "saved": True, "results": saved, **({"not_saved": left} if left else {}), **({"already_in_the_records": known} if known else {}),
+            return {**base, "saved": True, "results": saved, **({"withdrawn": gone} if gone else {}), **({"not_saved": left} if left else {}), **({"already_in_the_records": known} if known else {}),
                     "note": f"Saved as results read from a report. The user can take them all out again with /caduceus remove lab_report:{ref}"}
         for line in draft["lines"]:
             line["listed"] = not line["hidden"]
