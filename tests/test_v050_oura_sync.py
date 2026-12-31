@@ -14,6 +14,7 @@ from caduceus.core.db import SCHEMA, connect, open_samples, write_txn
 from caduceus.health import conduit, oura, oura_auth, trends
 from caduceus.health.apple import _key
 from caduceus.tools import ToolError, command, make_handler
+from typed_commands import with_code
 
 TODAY = date(2024, 3, 10)
 DAY = TODAY.isoformat()
@@ -358,5 +359,5 @@ def test_disconnect_and_erase_remove_oauth_files(fake_ctx, data_dir):
     assert not list(folder.iterdir())
     store_token()
     assert "removes your Oura connection" in command(fake_ctx, "erase")
-    assert "Erased the Caduceus vault" in command(fake_ctx, "erase confirm")
+    assert "Erased the Caduceus vault" in with_code(lambda line: command(fake_ctx, line), "erase")
     assert not (folder / "token.json").exists() and not folder.exists()

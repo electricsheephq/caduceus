@@ -22,6 +22,7 @@ from caduceus.health.apple import import_apple_health
 from caduceus.registration import register
 from synth.apple import make_export
 from synth.apple_rollups_v022 import _rollup_rows as legacy_rollup_rows
+from typed_commands import with_code
 
 DAY = "2026-11-13"
 TODAY = date.fromisoformat(DAY)
@@ -667,7 +668,7 @@ def test_erase_includes_hae_and_virtual_sources(plugin, data_dir, tmp_path):
     lock_file = data_dir / "samples.db-hae-lock"
     if hae.fcntl is not None:
         assert lock_file.exists()
-    erased = ctx.commands["caduceus"]["handler"]("erase confirm")
+    erased = with_code(lambda line: ctx.commands["caduceus"]["handler"](line), "erase")
     assert erased.startswith("Erased") and "Left in place" not in erased
     assert not lock_file.exists()
     assert not (data_dir / "vault.db").exists() and not (data_dir / "samples.db").exists()

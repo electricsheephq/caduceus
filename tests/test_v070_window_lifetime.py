@@ -17,6 +17,7 @@ from caduceus.core import jobs
 from caduceus.core.db import open_samples
 from caduceus.health import oura_ext as ext, trends
 from test_v070_oura_pass import MARCH, _legacy_sample, _reading, provider
+from typed_commands import with_code
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -178,12 +179,12 @@ def test_a1_erase_refused_until_extension_finishes(data_dir, fake_ctx, provider)
         pass
     release = _hold_pass(provider)
     try:
-        assert "still running" in ops.command(fake_ctx, "erase confirm")
+        assert "still running" in with_code(lambda line: ops.command(fake_ctx, line), "erase")
         assert (data_dir / "samples.db").is_file()
     finally:
         release.set()
         assert jobs.join(ext.JOB, timeout=5)
-    assert "Erased the Caduceus vault" in ops.command(fake_ctx, "erase confirm")
+    assert "Erased the Caduceus vault" in with_code(lambda line: ops.command(fake_ctx, line), "erase")
     assert not (data_dir / "samples.db").exists()
 
 

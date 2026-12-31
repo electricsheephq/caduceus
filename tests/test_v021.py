@@ -14,6 +14,7 @@ from caduceus.core import jobs
 from caduceus.core.db import write_txn
 from caduceus.core.policy import Policy
 from caduceus.health import trends
+from typed_commands import with_code
 
 
 @pytest.fixture
@@ -105,14 +106,15 @@ def test_erase_refuses_until_synchronous_store_closes(data_dir):
     worker.start()
     try:
         assert entered.wait(5)
+        code = tools.command(FakeCtx(), "erase")[-6:]
         before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
-        assert "still running" in tools.command(FakeCtx(), "erase confirm")
+        assert "still running" in tools.command(FakeCtx(), f"erase confirm {code}")
         assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
     finally:
         release.set()
         worker.join(5)
     assert not worker.is_alive()
-    assert tools.command(FakeCtx(), "erase confirm").startswith("Erased")
+    assert with_code(lambda line: tools.command(FakeCtx(), line), "erase").startswith("Erased")
     assert list(data_dir.iterdir()) == []
 
 
@@ -166,7 +168,7 @@ def test_erase_clears_pending_watch_on_early_return(data_dir, monkeypatch, faile
     with ops._WATCH_LOCK:
         ops._WATCH_PENDING.append({"result": {"new_items": ["synthetic old result"]}})
     try:
-        text = tools.command(FakeCtx(), "erase confirm")
+        text = with_code(lambda line: tools.command(FakeCtx(), line), "erase")
         assert ("Could not delete" if failed_delete else "nothing to erase") in text
         with ops._WATCH_LOCK:
             assert ops._WATCH_PENDING == []
@@ -243,7 +245,7 @@ def test_slow_rebuild_reports_progress_and_blocks_erase(call, slow_rebuild, op):
         hidden = call("caduceus_trend", op="compare", metric="weight", drug="Ozempic")
         assert hidden["withheld"] == 1 and "pivot" not in hidden
         assert hidden["rebuilding"] == ops._REBUILDING
-    assert "still running" in call.command("erase confirm")
+    assert "still running" in with_code(lambda line: call.command(line), "erase")
     release.set()
     assert call.ops.jobs.join("rollup-rebuild", 5)
     result = call("caduceus_trend", op="series", metric="lean_mass")
@@ -331,7 +333,7 @@ def test_request_arriving_mid_erase_sees_only_a_new_empty_vault(call, data_dir, 
 
     monkeypatch.setattr(call.ops.shutil, "rmtree", slow_rmtree)
     erased, briefs = [], []
-    eraser = threading.Thread(target=lambda: erased.append(call.command("erase confirm")))
+    eraser = threading.Thread(target=lambda: erased.append(with_code(lambda line: call.command(line), "erase")))
     request = threading.Thread(target=lambda: briefs.append(call("caduceus_capture", op="brief")))
     eraser.start()
     try:
@@ -527,7 +529,7 @@ def test_erase_refuses_while_a_held_watch_result_is_handed_over(call, data_dir, 
     worker.start()
     try:
         assert entered.wait(5)
-        assert "still running" in call.command("erase confirm")  # the result taken from memory is still in flight
+        assert "still running" in with_code(lambda line: call.command(line), "erase")  # the result taken from memory is still in flight
         assert (data_dir / "vault.db").exists()
     finally:
         release.set()
@@ -535,4 +537,4 @@ def test_erase_refuses_while_a_held_watch_result_is_handed_over(call, data_dir, 
         with call.ops._WATCH_LOCK:
             call.ops._WATCH_PENDING.clear()
     assert results and results[0]["new_items"] == [{"title": "synthetic study"}]
-    assert call.command("erase confirm").startswith("Erased")
+    assert with_code(lambda line: call.command(line), "erase").startswith("Erased")

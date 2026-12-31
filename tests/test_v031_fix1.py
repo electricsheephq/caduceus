@@ -10,6 +10,7 @@ from caduceus.core.policy import Policy
 from caduceus.genome.dtc import import_dtc
 from caduceus.health import fhir
 from caduceus.knowledge import pack as knowledge
+from typed_commands import with_code
 
 
 def _dna(vault, tmp_path):
@@ -220,7 +221,8 @@ def test_erase_backfill_matches_sync_validation(data_dir, days, expected):
     ctx = FakeCtx({"hae_backfill_days": days})
     assert ops._hae_backfill_days(ctx) == expected
     preview = ops.command(ctx, "erase")
-    confirmation = ops.command(ctx, "erase confirm")
+    confirmation = with_code(lambda line: ops.command(ctx, line), "erase")
     for text in (preview, confirmation):
         assert f"next Health Auto Export sync imports the last {expected} days again" in text
         assert "last abc days" not in text
+    assert confirmation.startswith("Erased") and not (data_dir / "vault.db").exists()

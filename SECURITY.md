@@ -50,9 +50,21 @@ The same disclosure appears in the README and the manifest.
   through Hermes's profile-scoped secret reader, or from the macOS Keychain item named in the `oura_keychain_service`
   setting. It is sent only to Oura's token endpoint. Keep it out of plugin config and chat.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
-  `/caduceus erase confirm` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
+  `/caduceus erase confirm <code>` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
-- `/caduceus erase` lists what would be deleted. `/caduceus erase confirm` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. Only the user can run it: no tool can erase. Plugin settings stay.
+- **Deleting is up to you.** Caduceus gives the agent no tool that removes an allergy or operation you added, or the vault.
+  `/caduceus remove <entry>` and `/caduceus erase` first show what would go, with a random code. Only
+  `… confirm <code>` deletes, once and within 10 minutes. A single entry must also be unchanged since; erasing always takes everything. The code shows that whoever
+  confirms has seen the preview.
+  - **The limit:** an agent that may use a shell, edit files or control the screen can read the code or change `vault.db` directly. Caduceus can't
+    prevent that; Hermes's own approval settings can.
+  - An imported file can take back an entry that came from an imported file, as the hospital's correction. It never touches
+    entries you added.
+  - A corrected allergy or operation keeps its earlier versions inside the entry; they go when you remove it. After a changed
+    dose, the audit trail keeps the old one.
+  - The agent can replace or clear an answer it remembered with `op=consent`, and a second brief of the same day replaces the
+    first. Neither changes what is shown or hidden, or a record.
+- `/caduceus erase` lists what would be deleted. `/caduceus erase confirm <code>` deletes those files and folders, and nothing else in the directory. It refuses while an import, the demo, a research watch, a summary rebuild or another Caduceus request is running in the same Hermes process. Requests that arrive during an erase wait until it finishes. No tool of Caduceus can erase. Plugin settings stay.
 - Nothing is encrypted at rest. Encrypted levels are not built yet, and no release is scheduled for them. Protect the profile directory as you would the original files.
 
 **Reading files**
