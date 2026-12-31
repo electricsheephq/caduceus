@@ -2087,8 +2087,7 @@ def _lab_report_steps(ctx, args, labreport):
     keep = ("line", "page", *parts, "specimen", "status", "why", "other")
     # A row beside a result can be the patient's name: its words are only on the check page.
     lines = [{**{k: n[k] for k in keep if n.get(k) not in (None, [])},
-              **({"why": [w.split(labreport.BESIDE)[0] + labreport.BESIDE + "the user can see it on the check page" if labreport.BESIDE in w else w
-                          for w in n["why"]]} if n["why"] else {}),
+              **({"why": [labreport.without_words(w) for w in n["why"]]} if n["why"] else {}),
               **({"status": "already in the records"} if n["known"] else {"status": "left out"} if n.get("skipped") else {})}
              for n in visible]
     return {**base, "needs_confirmation": True, "lines": lines,

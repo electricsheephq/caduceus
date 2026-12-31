@@ -250,9 +250,9 @@ LAYOUTS = {
         [HEAD + table_at([(n, v, "", u, r) for n, v, u, r in BLOOD] + [("Vitamin D", "", "22", "ng/mL", "30-100")], 640, FAR)],
         {"Sodium": "ok", "Vitamin D": "check"}, "another column"),
     "half of non-reactive": ([HEAD + table_at([("HIV-1/2 Antibody", "Non-", "", "Non-"), ("Screen", "Reactive", "", "Reactive")], step=13) + table_at(BLOOD, 560)],
-                             {"Screen": "check", "Sodium": "ok"}, "second half"),
+                             {"Screen": "check"}, "second half"),
     "half of not detected": ([HEAD + table_at([("HPV 16/18 DNA,", "Not", "", "Not"), ("Genotyping", "Detected", "", "Detected")], step=13) + table_at(BLOOD, 560)],
-                             {"Genotyping": "check", "Sodium": "ok"}, "second half"),
+                             {"Genotyping": "check"}, "second half"),
     "two days on two pages": ([HEAD + table_at(BLOOD), [(60, 700, "Collected: 2024-01-05")] + table_at([("Magnesium", "2.0", "mg/dL", "1.6-2.6")])],
                               {"Sodium": "check", "Magnesium": "check"}, "more than one day"),
     "two days in one row": ([[(60, 700, "Collected: 2024-01-05 2025-03-14")] + table_at(BLOOD)], {"Sodium": "check"}, "more than one day"),
@@ -291,10 +291,11 @@ def test_below_any_word_about_another_specimen_the_user_says_what_a_result_is_fr
     answer = report()
     lines, ref = by_name(answer), answer["ref"]
     asked = ["Creatinine", "Glucose", "PSA", "Chloride"]
-    assert lines["Sodium"]["status"] == "ok" and [lines[n]["status"] for n in asked] == ["check"] * 4 and "specimen" in answer["instruction"]
+    assert lines["Sodium"]["status"] == ("check" if len(text.split()) > 5 else "ok")  # a long row can also say something about the line above
+    assert [lines[n]["status"] for n in asked] == ["check"] * 4 and "specimen" in answer["instruction"]
     numbers = {n: lines[n]["line"] for n in asked}
     assert "blood, urine or something else" in report(ref=ref, confirm=True, checked=[numbers["Glucose"]])["error"] and stored() == {}
-    assert "specimen must be" in report(ref=ref, fixes=[{"line": numbers["Glucose"], "specimen": "wood"}])["error"]
+    assert "specimen must be one of" in report(ref=ref, fixes=[{"line": numbers["Glucose"], "specimen": "wood"}])["error"]
     told = [{"line": numbers[n], "specimen": "blood" if n in ("PSA", "Chloride") else "random urine"} for n in asked]
     fixed = by_name(report(ref=ref, fixes=told))
     assert fixed["Creatinine"]["specimen"] == "Urine" and "specimen" not in fixed["PSA"]
@@ -356,7 +357,7 @@ ORDINARY = {
 @pytest.mark.parametrize("header", ORDINARY)
 def test_the_header_of_an_ordinary_report_costs_no_question(header):
     lines, _ = labreport.merge([page([*ORDINARY[header], *BLOOD])])
-    why = {x["name"]: [w for w in x["why"] if labreport.BESIDE not in w] for x in lines}  # a short row right above can still be half a name
+    why = {x["name"]: [w for w in x["why"] if labreport.BESIDE not in w and labreport.ABOUT_IT not in w] for x in lines}  # a short row right above can still be half a name
     assert why == {n: [] for n, *_ in BLOOD} and (header == "advice" or {x["status"] for x in lines} == {"ok"})
 
 
@@ -371,6 +372,54 @@ def test_a_heading_that_only_the_agent_saw_is_asked_about(value):
     seen = [{"name": "Creatinine", "value": value, "unit": "mg/dL", "range": "20-275", "specimen": "urine"}]
     [line] = labreport.merge([page([("Creatinine", "120", "mg/dL", "20-275")], how="picture")], seen)[0]
     assert line["specimen"] == "Urine" and line["status"] == "check" and labreport.asks_specimen(line)
+
+
+def rows_at(*rows):
+    """Rows as the PDF's text gives them: (text, left, row number)."""
+    return {"page": 1, "how": "text", "lines": [[t, x, 0.1 + 0.03 * n, 0.02, 0] for t, x, n in rows]}
+
+
+HALVES = {
+    "direct below bilirubin": ([("Sodium 140 mmol/L 135-145", .1, 0), ("Bilirubin 0.2 mg/dL 0.0-0.3", .1, 1), ("Direct", .1, 2)], ["ok", "check"]),
+    "the same with an indent": ([("Sodium 140 mmol/L 135-145", .1, 0), ("Bilirubin 0.2 mg/dL 0.0-0.3", .1, 1), ("Direct", .14, 2)], ["ok", "check"]),
+    "a group above its parts": ([("Sodium 140 mmol/L 135-145", .1, 0), ("Testosterone", .1, 1), ("Total 500 ng/dL 250-1100", .14, 2), ("Free 9.1 ng/dL 4.6-22.4", .14, 3)], ["check"] * 3),
+    "a panel ends it": ([("Testosterone", .1, 0), ("Free 9.1 ng/dL 4.6-22.4", .14, 1), ("LIPID PANEL", .1, 2), ("HDL Cholesterol 55 mg/dL >40", .1, 3)], ["check", "ok"]),
+    "a remark below": ([("Sodium 140 mmol/L 135-145", .1, 0), ("Potassium 6.9 H mmol/L 3.5-5.1", .1, 1), ("Specimen grossly hemolyzed. Result may be falsely elevated.", .1, 2)], ["ok", "check"]),
+    "an unknown heading": ([("Sodium 140 mmol/L 135-145", .1, 0), ("WELLNESS SCREEN PLUS", .1, 1), ("Calcium 9.4 mg/dL 8.5-10.5", .1, 2)], ["check", "check"]),
+    "visits as columns": ([("Visit 1 Visit 2", .4, 0), ("Sodium 140 mmol/L 135-145", .1, 1), ("Calcium 9.4 mg/dL 8.5-10.5", .1, 2)], ["check", "check"]),
+    "months as columns": ([("Mar 2025 Jan 2024", .4, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["check"]),
+    "a plain header": ([("Test Result Units Reference Range", .1, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["ok"]),
+    "a header that looks like a result": ([("Test Result Result 2 Units Range", .1, 0), ("Sodium 140 mmol/L 135-145", .1, 1)], ["check"]),
+    "a footer further down": ([("Sodium 140 mmol/L 135-145", .1, 0), ("Potassium 4.4 mmol/L 3.5-5.1", .1, 1), ("Questions? Call the laboratory", .1, 6)], ["ok", "ok"])}
+
+
+@pytest.mark.parametrize("rows", HALVES)
+def test_only_known_harmless_rows_stand_between_results_without_a_question(rows):
+    given, status = HALVES[rows]
+    lines, _ = labreport.merge([rows_at(*given)])
+    assert [x["status"] for x in lines] == status, [x["why"] for x in lines]
+
+
+def test_the_reply_never_quotes_a_row_that_can_hold_a_name(report):
+    report.read["pages"] = [page([("Sodium", "140", "mmol/L", "135-145"), ("Jane Example 01/02/1980 Specimen: Urine", "", "", ""), ("Glucose", "15", "mg/dL", "0-15"),
+                                  ("Jane Example hemolyzed", "", "", ""), ("Protein", "12", "mg/dL", "0-15")])]
+    answer = report()
+    assert "Jane" not in json.dumps(answer) and "urine" in " ".join(by_name(answer)["Glucose"]["why"])
+
+
+def test_a_result_that_names_urine_starts_the_question_for_those_below():
+    lines, _ = labreport.merge([page([("Sodium", "140", "mmol/L", "135-145"), ("Urine Sodium", "80", "mmol/L", "40-220"), ("Glucose", "15", "mg/dL", "0-15")])])
+    assert [labreport.asks_specimen(x) for x in lines] == [False, False, True]
+
+
+@pytest.mark.parametrize("said, stored_as", [("random urine", "Urine"), ("blood", None), ("capillary", None), ("bone marrow", "Other body fluid or tissue"), ("other", "Other body fluid or tissue"),
+                                             ("not urine, blood", "one of"), ("wood", "one of")])
+def test_the_answer_names_one_specimen(said, stored_as):
+    if stored_as == "one of":
+        with pytest.raises(labreport.ReportError, match="one of"):
+            labreport.specimen_of(said)
+    else:
+        assert labreport.specimen_of(said) == stored_as
 
 
 @mac

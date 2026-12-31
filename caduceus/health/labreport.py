@@ -62,7 +62,7 @@ _NO_TEST = re.compile(r"\b(?:age|dob|born|birth|phone|tel|fax|page|patient|id|mr
 _DATE_LABEL = re.compile(r"\b(?:collected|collection(?! volume)(?=\s*(?:date|time|:|on\b))|drawn|draw date|date of service|specimen date|sample date)\b", re.I)
 # Whatever names a specimen other than blood. Where such a section begins and ends can't be read for sure, so from its first
 # mention on the user says for each result what it is from.
-_SPECIMENS = (("Urine", r"urin\w*|u/?a|orina|harn\w*|24[- ]?h(?:ou)?rs? collection|(?:random|first|morning) void"), ("Cerebrospinal fluid", r"csf|cerebrospinal(?: fluid)?|liquor"),
+_SPECIMENS = (("Urine", r"urin\w*|u/?a|orina|harn(?:status|befund|probe)?|24[- ]?h(?:ou)?rs? collection|(?:random|first|morning) void"), ("Cerebrospinal fluid", r"csf|cerebrospinal(?: fluid)?|liquor"),
               ("Stool", r"stool|fa?ec(?:es|al)|stuhl\w*"), ("Saliva", r"saliva\w*"), ("Semen", r"semen|seminal"), ("Sweat", r"sweat"),
               ("Body fluid", r"(?:synovial|pleural|peritoneal|pericardial|amniotic|joint|body|spinal|bal|lavage|cyst|drain\w*|wound|dialysis) fluid|"
                               r"ascit\w*|sputum|swab|smear|wound|abscess|drainage"))
@@ -70,6 +70,13 @@ _NOT_BLOOD = re.compile("|".join(rf"\b(?P<s{i}>{words})\b" for i, (_, words) in 
 # Rows about the person and the order hold several days and numbers, too.
 _ABOUT = re.compile(r"\b(?:dob|birth|born|received|reported|printed|collected|collection|drawn|issued|account|acct|age|sex|name|patient|physician|"
                     r"provider|doctor|page|phone|tel|fax|order|mrn|id|accession|fasting|report)\b", re.I)
+# The only rows of a table that say nothing about the results around them: the names of its columns, and headings of blood panels.
+_COLUMN_WORDS = frozenset("test tests name analyte component result results value values unit units reference ref range ranges interval intervals flag "
+                          "flags lab status normal low high limits your in out of ergebnis einheit referenzbereich".split())
+_PANEL_KINDS = frozenset("panel profile studies function count cbc chemistry hematology haematology electrolytes markers lipids vitamins hormones "
+                         "serology immunology coagulation endocrinology differential minerals".split())
+_PANEL_WORDS = _PANEL_KINDS | frozenset("comprehensive comp basic metabolic lipid complete blood general routine thyroid hepatic liver renal kidney iron "
+                                        "vitamin tests test with w auto automated manual diff platelet platelets and plus tumor cardiac special clinical".split())
 _HEADER = re.compile(r"\b(?:test|analyte|component|result|value|units?|range|reference|flag|current|ergebnis|einheit)\b", re.I)
 _EARLIER_COLUMN = re.compile(r"\b(?:prev(?:ious)?|prior|last|earlier|historical?|history|baseline|old|before|trend|anterior|pr[eé]c[eé]dent|vorwert|vorbefund|result 2)\b", re.I)
 # Half of "Non-Reactive" or "Not Detected" says the opposite of the whole, so such a word alone is always asked about.
@@ -101,6 +108,7 @@ def _suffix(path: Path) -> str:
 
 
 BESIDE = " may belong to the name: "
+ABOUT_IT = " may say something about this result: "  # both are followed by the row's words, which only the check page shows
 
 
 def mac_available() -> bool:
@@ -340,18 +348,27 @@ def _differences(one, two) -> list[str]:
 WHICH = "it isn't known if this result is from blood or from another specimen. The report names one above: "
 
 
+def without_words(why) -> str:
+    """The reason without the words of another row: they can be the patient's name, so only the check page shows them."""
+    for mark in (BESIDE, ABOUT_IT):
+        if mark in why:
+            return why.split(mark)[0] + mark + "the user can see it on the check page"
+    return why
+
+
 def asks_specimen(line) -> bool:
     """Whether the user still has to say what a result is from. A mere "checked" doesn't answer that."""
     return any(why.startswith(WHICH) for why in line["why"])
 
 
 def specimen_of(text) -> str | None:
-    """"Urine" for "urine, random"; None for blood; an error for anything else."""
-    if found := _NOT_BLOOD.search(str(text)):
-        return _SPECIMENS[int(found.lastgroup[1:])][0]
-    if re.search(r"\b(?:blood|serum|plasma)\b", str(text), re.I):
-        return None
-    raise ReportError("specimen must be blood, urine, stool, saliva, cerebrospinal fluid or another body fluid")
+    """"Urine" for "random urine"; None for blood; an error for two answers in one or for none."""
+    said = {_SPECIMENS[int(m.lastgroup[1:])][0] for m in _NOT_BLOOD.finditer(str(text))}
+    said |= {None} if re.search(r"\b(?:blood|serum|plasma|capillary|venous)\b", str(text), re.I) else set()
+    said |= {"Other body fluid or tissue"} if re.search(r"\b(?:other|bone marrow|tissue|biopsy)\b", str(text), re.I) else set()
+    if len(said) != 1:
+        raise ReportError("specimen must be one of blood, urine, stool, saliva, cerebrospinal fluid, another body fluid, or other")
+    return said.pop()
 
 
 def _middle(row) -> float:
@@ -364,9 +381,42 @@ def _same_height(row, rows):
     return near if near and row["top"] < _middle(near) < row["bottom"] else None
 
 
-def _heading(text) -> bool:
-    """A short row about another specimen: never the other half of a test's name."""
-    return len(text.split()) <= 5 and bool(_NOT_BLOOD.search(text))
+def _harmless(text) -> bool:
+    """Whether a row without a result says nothing about the results around it. Everything that isn't listed here does."""
+    words = re.findall(r"[^\W\d_]+", re.sub(r"\(\d+\)", "", text).casefold())
+    if re.search(r"\d", re.sub(r"\(\d+\)", "", text)) or not words:
+        return False
+    return len(words) > 1 and _COLUMN_WORDS.issuperset(words) or _PANEL_WORDS.issuperset(words) and not _PANEL_KINDS.isdisjoint(words)
+
+
+def _around(rows, lines, pitch) -> list[list[str]]:
+    """The rows inside the table that aren't results and could change what a result means: "Direct" below "Bilirubin", "Free" below
+    a heading "Testosterone", "Specimen hemolyzed". Such a row concerns the line above it and all lines below it up to a harmless one."""
+    why = [[] for _ in rows]
+    hits = [i for i, line in enumerate(lines) if line]
+    if not hits:
+        return why
+    near = lambda a, b: abs(_middle(rows[a]) - _middle(rows[b])) < pitch * 1.6
+    first, last, open_row = hits[0], hits[-1], None
+    for i in range(max(0, first - 1), min(len(rows), last + 2)):
+        text = rows[i]["text"]
+        said = lambda side: f"the row {side}{BESIDE if len(text.split()) <= 4 and not text.endswith('.') else ABOUT_IT}{text}"
+        if lines[i]:
+            if open_row:
+                why[i].append(open_row[0] if i == open_row[1] + 1 else open_row[0].replace("the row above", "a row further up"))
+                open_row = None if open_row[2] else open_row
+        elif _harmless(text) or len(text.split()) <= 5 and _NOT_BLOOD.search(text):  # below the latter every line asks for its specimen
+            open_row = None
+        elif i < first and (not near(i, first) or _ABOUT.search(text) or text.endswith(".") or len(text.split()) > 6
+                            or not re.search(r"[A-Za-z]{3}", _DAYLIKE.sub("", text))):
+            continue  # the letterhead
+        elif i > last and (not near(i, last) or re.match(r"performed (?:at|by)\b|page\b", text, re.I)):
+            continue  # the footer
+        else:
+            if i and lines[i - 1]:
+                why[i - 1].append(said("below"))
+            open_row = (said("above"), i, _looks_like_a_result(text))  # an unread result concerns only its neighbours
+    return why
 
 
 def _lists_earlier(rows, lines) -> bool:
@@ -385,7 +435,7 @@ def _lists_earlier(rows, lines) -> bool:
             if values > (3 if limits_apart else 1) or not line and re.search(rf"\s(?!0\d\s){_NUM}\s+(?!0\d\s){_NUM}\s+[A-Za-zµμ%]\S*/", text):
                 return True
         elif _ABOUT.search(text):
-            about = True
+            about = not days  # "Collected Received Reported", with the days in the row below
             continue
         elif words <= 8 and not text.rstrip().endswith((".", ";")) and (
                 days > 1 and not about or _HEADER.search(text) and _EARLIER_COLUMN.search(text)
@@ -406,6 +456,8 @@ def _columns(rows, lines) -> list[list[str]]:
     left, right = (statistics.median(edge) if len(edge) > 2 else None for edge in ([b[1] for b in known], [b[2] for b in known if b[2] is not None]))
     for i, (row, place) in enumerate(zip(rows, places)):
         if place is None:
+            if lines[i] and any(lines[i]["value"] in text.split() and re.match(r"[A-Za-z]{3}", text) for text, *_ in row["boxes"][1:]):
+                why[i].append("its name is made of parts that stand far apart")  # "Triglycerides | Sodium 140 mmol/L"
             continue
         boxes = row["boxes"]
         _, start, end = boxes[place]
@@ -435,7 +487,12 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         places += [(page["page"], row) for row in rows_here]
         seen = visual_rows({"how": "picture", "lines": page["seen"]}) if "seen" in page else None
         found = [(row, _line_of(row, page["how"])) for row in rows_here]
+        found = [(row, None if line and _COLUMN_WORDS.issuperset(line["name"].casefold().split()) else line) for row, line in found]  # "Result 2"
         told = [line for _, line in found]
+        hits = [i for i, (_, line) in enumerate(found) if line]
+        where = [_middle(row) for row in rows_here]
+        pitch = statistics.median(b - a for a, b in zip(where, where[1:])) if len(where) > 1 else 0
+        around = _around(rows_here, told, pitch or 1)
         looked = rows_here if seen is None else [*rows_here, *seen]
         earlier = earlier or _lists_earlier(looked, [*told, *[_line_of(row, "picture") for row in seen or ()]])
         if seen is None:
@@ -447,28 +504,17 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
             for row in seen:  # a result that only the picture has
                 if _line_of(row, "picture") and not any(b is row for b in beside):
                     unread.append({"page": page["page"], "text": row["text"]})
-        hits = [i for i, (_, line) in enumerate(found) if line]
-        gaps = [b["bottom"] - a["bottom"] for a, b in zip(rows_here, rows_here[1:])]
-        pitch = statistics.median(gaps) if gaps else 0
         for i, (row, line) in enumerate(found):
-            if not line and not other_specimen and _NOT_BLOOD.search(row["text"]):
-                other_specimen = " ".join(row["text"].split())[:60]
             if line:
                 lines.append({**line, "page": page["page"], "top": row["top"], "bottom": row["bottom"],
                               "read": "text" if page["how"] == "text" else "mac",
                               "unlike": seen is not None and _unlike(line, row, seen), "layout": against[i]})
                 if other_specimen:
-                    lines[-1]["layout"].append(f"{WHICH}“{other_specimen}”")
-                for side, n, close in (("above", i - 1, 1.2), ("below", i + 1, 0.9)):  # a name can take two rows of its cell
-                    if not 0 <= n < len(found) or found[n][1]:
-                        continue
-                    text, gap = rows_here[n]["text"], abs(row["bottom"] - rows_here[n]["bottom"])
-                    more = side == "below" and re.match(r"[a-z(]", text)
-                    if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
-                            re.search(r":|\d/\d", text) or _looks_like_a_result(text)
-                            or _heading(text) or _ABOUT.search(text) or len(_HEADER.findall(text)) > 1 or text.endswith(".")):
-                        lines[-1].setdefault("beside", []).append(f"the row {side}{BESIDE}{text}")
-            elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
+                    lines[-1]["layout"].append(WHICH + other_specimen.lower())
+                lines[-1]["beside"] = around[i]
+            if not other_specimen and (named := _NOT_BLOOD.search(line["name"] if line else row["text"])):
+                other_specimen = _SPECIMENS[int(named.lastgroup[1:])][0]  # its row can hold a name or a diagnosis: only the page shows it
+            if not line and (_looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"]))):
                 unread.append({"page": page["page"], "text": row["text"]})
         if not hits:
             unread.append({"page": page["page"], "text": "(no result found on this page)"})
@@ -510,9 +556,9 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
     lines.sort(key=lambda x: (x["page"], x.get("top", 2)))
     for line in lines:
         if "specimen" in line and not any(WHICH in why for why in line.get("layout", ())):  # only the agent saw the heading
-            line.setdefault("layout", []).append(f"{WHICH}“{line['specimen'] or 'blood'}”")
+            line.setdefault("layout", []).append(WHICH + (line["specimen"] or "blood").lower())
         elif line["read"] == "agent" and other_specimen and not any(WHICH in why for why in line.get("layout", ())):
-            line.setdefault("layout", []).append(f"{WHICH}“{other_specimen}”")
+            line.setdefault("layout", []).append(WHICH + other_specimen.lower())
         if earlier:
             line.setdefault("layout", []).append("the file also lists earlier results, and this value may be one of them")
     flags_used = any(line.get("flag") for line in lines)
