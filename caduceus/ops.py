@@ -1921,7 +1921,7 @@ def _history(ctx, kind: str, args: dict) -> dict:
             stored = _history_entry(kind, row["name"], row["occurred"], stored["details"])
             if args.get("undo") is True and not removing:  # exactly as it was, also without what the correction added
                 if not (before := history.earlier(row)):
-                    raise ToolError("this entry has not been corrected, so there is nothing to undo")
+                    raise ToolError("there is nothing to undo: no earlier version of this entry is stored")
                 name, when, details = before[-1]["name"], before[-1]["occurred"], before[-1]["details"]
         if removing:
             return {"removed": False, "action": "remove", "preview": stored, "user_command": f"/caduceus remove {kind}:{row['id']}",
@@ -2245,7 +2245,7 @@ _CODE_SECONDS = 600
 
 
 def _new_code(target: str, state: str = "") -> str:
-    code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ") for _ in range(4))
+    code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ") for _ in range(6))
     with _CODES_LOCK:
         _CODES[str(data_dir()), target] = (code, state, time.monotonic() + _CODE_SECONDS)
     return code
@@ -2261,7 +2261,11 @@ def _code_fits(target: str, given: str | None, state: str = "") -> bool:
 def _erase_typed(ctx, code: str | None) -> str:
     """/caduceus erase: `_erase` runs with the code its preview showed; *code* is None without the word confirm."""
     if code is None or (_erase_targets(data_dir()) and not _code_fits("erase", code)):
-        text = _erase(ctx, confirm=False)
+        try:
+            text = _erase(ctx, confirm=False)
+        except Exception:  # a vault too damaged to be counted is the one that most needs erasing
+            text = (f"This deletes everything Caduceus stored on this machine in {data_dir()}, and your Oura connection. The vault is "
+                    "damaged, so its content can't be listed. It cannot be undone. To erase it, run: /caduceus erase confirm")
         return (("That code is not valid. Nothing was erased.\n" if code else "") + text
                 + (f" {_new_code('erase')}" if text.endswith("/caduceus erase confirm") else ""))
     return _erase(ctx, confirm=True).replace("/caduceus erase confirm again", "/caduceus erase again")

@@ -16,7 +16,7 @@ confirmation itself, and the entry was gone for good. A maintainer of the Hermes
   undo a wrong correction. If you remove the entry, its earlier versions go too.
 - **A changed dose keeps the old one** in the audit trail of your vault.
 
-**Known limits:** an agent that may use a shell can still read the code or change the files directly. Versions from before this
+**Known limits:** an agent that may use a shell, edit files or control the screen can still read the code or change the files directly. Versions from before this
 release that a correction replaced are gone. Entries from imported files can only
 be changed by a new file, as before.
 

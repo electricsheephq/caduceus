@@ -331,7 +331,7 @@ def test_only_the_typed_command_removes_and_only_after_confirm(capture, find, fa
     assert "penicillin" in asked and "hives" in asked and "2019" in asked and f"/caduceus remove {ref} confirm " in asked
     for wrong in ("remove", f"remove {ref} yes", f"remove {ref} confirm now", "remove allergy:99 confirm", "remove procedure:1 confirm",
                   "remove 1 confirm", "remove allergy:1x confirm", "remove allergy: confirm", "remove medication:1 confirm",
-                  f"remove {ref} confirm", f"remove {ref} confirm AAAA", f"remove {ref} confirm {asked[-4:]} x"):
+                  f"remove {ref} confirm", f"remove {ref} confirm AAAAAA", f"remove {ref} confirm {asked[-6:]} x"):
         assert not tools.command(fake_ctx, wrong).startswith("Removed")
     assert _everything(vault) == before  # cancelled or mistyped: the original stays as it was
     assert with_code(lambda line: tools.command(fake_ctx, line), f"remove {ref}").startswith("Removed.")
@@ -343,10 +343,10 @@ def test_only_the_typed_command_removes_and_only_after_confirm(capture, find, fa
 def test_a_code_is_good_once_for_what_was_shown_and_not_for_long(capture, fake_ctx, vault, monkeypatch):
     """Hermes can run a line as a command that nobody typed, so "confirm" alone, a guess or an old code must not delete."""
     say = lambda line: tools.command(fake_ctx, line)
-    code = lambda text: text[-4:]
+    code = lambda text: text[-6:]
     ref = capture(op="allergy", name="penicillin", confirm=True)["ref"]
     first = code(say(f"remove {ref}"))
-    assert "not valid" in say(f"remove {ref} confirm {'AAAA' if first != 'AAAA' else 'BBBB'}")
+    assert "not valid" in say(f"remove {ref} confirm {'AAAAAA' if first != 'AAAAAA' else 'BBBBBB'}")
     assert "not valid" in say(f"remove {ref} confirm {first}")  # a wrong guess ends the open code
     shown = code(say(f"remove {ref}"))
     capture(op="allergy", ref=ref, name="latex", confirm=True)  # the agent corrects it before the user confirms
@@ -365,17 +365,32 @@ def test_a_code_is_good_once_for_what_was_shown_and_not_for_long(capture, fake_c
 def test_one_code_does_not_open_another_door(capture, fake_ctx, data_dir):
     say = lambda line: tools.command(fake_ctx, line)
     one, two = (capture(op="allergy", name=n, confirm=True)["ref"] for n in ("penicillin", "latex"))
-    code = say(f"remove {one}")[-4:]
+    code = say(f"remove {one}")[-6:]
     assert not say(f"remove {two} confirm {code}").startswith("Removed") and not say(f"erase confirm {code}").startswith("Erased")
-    for line in ("erase confirm", "erase confirm AAAA"):
+    for line in ("erase confirm", "erase confirm AAAAAA"):
         assert "cannot be undone" in say(line) and (data_dir / "vault.db").exists()
-    open_code = say("erase")[-4:]
-    say(f"erase confirm {'AAAA' if open_code != 'AAAA' else 'BBBB'}")
+    open_code = say("erase")[-6:]
+    say(f"erase confirm {'AAAAAA' if open_code != 'AAAAAA' else 'BBBBBB'}")
     assert "not valid" in say(f"erase confirm {open_code}")  # a wrong guess ended it
-    last = say("erase")[-4:]
+    last = say("erase")[-6:]
     assert say(f"erase confirm {last}").startswith("Erased")
     capture(op="allergy", name="nickel", confirm=True)
     assert "not valid" in say(f"erase confirm {last}") and (data_dir / "vault.db").exists()  # used once, also for a new vault
+
+
+@pytest.mark.parametrize("damage", ["{", "[1]", None])
+def test_a_damaged_vault_can_still_be_erased(load, capture, fake_ctx, vault, data_dir, damage):
+    capture(op="allergy", name="penicillin", confirm=True)
+    if damage is None:
+        vault.execute("DROP TABLE health_history")
+    else:
+        load({"resourceType": "Observation", "id": "o1", "status": "final", "code": {"text": "Glucose"},
+              "effectiveDateTime": "2024-01-02", "valueQuantity": {"value": 95, "unit": "mg/dL"}})
+        assert vault.execute("UPDATE observation SET raw_json=?", (damage,)).rowcount == 1
+    vault.commit()
+    say = lambda line: tools.command(fake_ctx, line)
+    assert "confirm" in say("erase") and (data_dir / "vault.db").exists()
+    assert with_code(say, "erase").startswith("Erased") and not (data_dir / "vault.db").exists()
 
 
 def test_the_command_leaves_imported_and_hidden_entries_alone(load, capture, find, fake_ctx, vault):

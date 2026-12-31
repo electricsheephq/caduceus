@@ -106,7 +106,7 @@ def test_erase_refuses_until_synchronous_store_closes(data_dir):
     worker.start()
     try:
         assert entered.wait(5)
-        code = tools.command(FakeCtx(), "erase")[-4:]
+        code = tools.command(FakeCtx(), "erase")[-6:]
         before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
         assert "still running" in tools.command(FakeCtx(), f"erase confirm {code}")
         assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
