@@ -2,7 +2,7 @@
 import pytest
 
 from conftest import FakeCtx, load_plugin_package
-from caduceus import hint
+from caduceus import hint, tools
 from caduceus.core import search
 from caduceus.core.db import write_txn
 
@@ -42,6 +42,23 @@ def test_no_vault_or_empty_vault_gives_no_hint(data_dir):
     open_vault(data_dir / "vault.db").close()
     hint._reset()
     assert ask(OZEMPIC) is None
+
+
+@pytest.mark.parametrize("setting, noted", [("mac", True), ("both", True), ("off", False), (None, False)])
+def test_the_first_lab_report_meets_an_empty_vault_and_still_gets_the_note(data_dir, setting, noted):
+    ctx = FakeCtx()
+    if setting:
+        ctx.config["lab_reports"] = setting
+    note = ask("Please read this lab report for me: ~/report.pdf", ctx=ctx)
+    assert bool(note) == noted and (not noted or "Never open a DNA, health or lab report file yourself" in note["context"])
+    assert ask("What is the weather like?", ctx=ctx) is None
+
+
+def test_the_rule_stands_where_hermes_shows_it_before_the_tool_is_loaded():
+    """Hermes lists a tool with the first sentence of its description, 80 characters at most. In a real chat, the agent opened
+    the report itself in 4 of 4 tries while that sentence did not say it."""
+    first = next(s for s in tools.TOOLS if s["name"] == "caduceus_capture")["description"].split(". ")[0] + "."
+    assert len(first) <= 80 and "lab report" in first and "never open such files yourself" in first
 
 
 def hinted_turn(text=OZEMPIC):

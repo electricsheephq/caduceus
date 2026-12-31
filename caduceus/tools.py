@@ -114,7 +114,8 @@ TOOLS = (
     {
         "name": "caduceus_capture",
         "description": (
-            "Add to or manage the user's Caduceus vault. op=import copies a file into the vault and imports it in "
+            "Takes DNA, health and lab report files by path; never open such files yourself. "  # all that Hermes shows before the tool is loaded: one sentence, 80 characters
+            "Adds to and manages the user's Caduceus vault. op=import copies a file into the vault and imports it in "
             "the background: 23andMe or AncestryDNA raw data (.zip or .txt), a Promethease report (.zip), an "
             "Apple Health export.zip (including its clinical records), FHIR JSON, or a Health Auto Export JSON export; pass its absolute path. "
             "op=sync reads new data from Conduit, EVA01 Connect (main conversation only), listed phone apps, Oura "

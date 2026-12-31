@@ -22,7 +22,7 @@ We aim to acknowledge reports within 3 business days and to share a decision or 
 
 Disclosure — imports, search and reports run locally, and the vault is never uploaded as a
 whole; tool results (slices of your data) enter the conversation, so the model provider you
-chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
+chose sees them; a hook adds one fixed note, holding none of your data, to the first health, medication or DNA question of each chat when the vault has data or reading lab reports is on (off with the `vault_hint` setting); the research watch (on by default, runs when you or the agent ask for it or on a schedule you
 create, off with the `research_watch` setting) sends gene and topic terms, the names of medications you recorded,
 and public marker and article IDs, never genotypes, to Europe PMC and NCBI; the Health Auto Export sync (off until you allow that app's MCP server for Caduceus in Hermes config, and run only when you or the agent ask for it, on a schedule you create or, if you switch on "sync when I ask", before an answer about recent days) reads Apple Health data from that server through Hermes's own MCP client and sends none of your data out; scheduled checks run model turns billed
 like any message;
@@ -54,6 +54,7 @@ The same disclosure appears in the README and the manifest.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm <code>` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
+- **Lab reports and your agent's own tools:** an agent that can open files can open a report itself, and its model's provider then sees the page. With `vault_hint` on, a note at the start of a health chat tells it not to; that is an instruction, not a lock.
 - **Lab reports, with `lab_reports: both`:** the provider of the model that looks at pictures gets the whole picture of every scanned or
   photographed page: name, date of birth, and also subjects you have hidden in Caduceus. With `mac` it gets only the lines that were
   read and the file's name. With `off`, the default, nothing is read.

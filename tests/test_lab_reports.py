@@ -2,7 +2,9 @@
 import json
 import re
 import subprocess
+import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
@@ -473,6 +475,21 @@ def test_a_page_with_a_hidden_subject_in_any_row_is_not_shown_in_full(report, mo
     again = report(ref=answer["ref"])
     assert in_full(look(again)) == (where == "nothing")
     assert "depression" not in json.dumps(again) + look(again) and "BRCA1" not in json.dumps(again) + look(again)
+
+
+def test_two_chats_that_read_the_same_report_wait_for_each_other(report, monkeypatch):
+    inside, met, slow = [], [], labreport.read_on_mac
+
+    def read(*args):
+        inside.append(1)
+        met.append(len(inside))
+        time.sleep(0.05)
+        inside.pop()
+        return slow(*args)
+    monkeypatch.setattr(labreport, "read_on_mac", read)
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(lambda _: report(), range(4)))
+    assert not any("error" in a for a in answers) and len({a["ref"] for a in answers}) == 1 and max(met) == 1
 
 
 def test_a_page_with_a_hidden_line_is_private_whatever_hid_it(report):

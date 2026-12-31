@@ -1952,12 +1952,16 @@ def _history(ctx, kind: str, args: dict) -> dict:
             **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
 
 
+_REPORT_LOCK = threading.Lock()  # two chats at the same report: one replaces its folder while the other writes into it
+
+
 def _lab_report(ctx, args: dict) -> dict:
     """Read a laboratory report, show what was read, and save only what the user confirmed. Off unless switched on."""
     from .health import labreport
 
     try:
-        return _lab_report_steps(ctx, args, labreport)
+        with _REPORT_LOCK:
+            return _lab_report_steps(ctx, args, labreport)
     except labreport.ReportError as exc:
         raise ToolError(str(exc)) from exc
 
@@ -2494,7 +2498,9 @@ def _remove_report(ctx, typed: str, ref: str, code: str | None) -> str:
 
     if not re.fullmatch(r"[0-9a-f]{16}", ref) or not labreport.has_draft(ref):
         return f"There is no lab report {typed!r}. Ask your agent for it: it looks like lab_report:0123456789abcdef."
-    with _Store() as store:
+    with _REPORT_LOCK, _Store() as store:
+        if not labreport.has_draft(ref):  # taken out in another chat just now
+            return f"There is no lab report {typed!r} any more."
         draft, target = labreport.load(ref), f"lab_report:{ref}"
         name = draft["file"] if text_visible(policy_for(ctx), draft["file"]) else "(hidden)"
         saved, state = labreport.saved_count(store.vault, ref), json.dumps(draft, sort_keys=True)
