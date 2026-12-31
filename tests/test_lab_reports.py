@@ -1,6 +1,7 @@
 """op=lab_report: a report is read, shown for checking, and saved only as far as the user confirmed it. Made-up reports only."""
 import json
 import re
+import sqlite3
 import subprocess
 import time
 import zlib
@@ -11,7 +12,7 @@ import pytest
 
 from caduceus import ops, tools
 from caduceus.core import jobs
-from caduceus.core.db import open_vault
+from caduceus.core.db import open_vault, write_txn
 from caduceus.core.policy import Category, Policy
 from caduceus.health import fhir, labreport
 from typed_commands import with_code
@@ -536,7 +537,9 @@ def test_a_row_that_only_the_picture_shows_counts_as_well(what):
     seen = [results[0], shown, *results[1:]]
     read = page([results[0], layer or ("",), *results[1:]], seen=seen)
     lines, _ = labreport.merge([read])
-    lines = [x for x in lines if not x["name"].startswith("Potassium")]
+    beside = [x for x in lines if x["name"].startswith("Potassium")]
+    assert all(labreport.asks_specimen(x) == (asks[1] or asks[2]) and x["status"] == status[1] for x in beside), [x["why"] for x in beside]
+    lines = [x for x in lines if x not in beside]
     assert [labreport.asks_specimen(x) for x in lines] == asks
     assert [x["status"] for x in lines][1:] == status[1:], [x["why"] for x in lines]
 
@@ -561,7 +564,7 @@ def test_another_spelling_of_the_same_word_is_no_correction():
 
 def test_a_result_that_names_urine_starts_the_question_for_those_below():
     lines, _ = labreport.merge([page([("Sodium", "140", "mmol/L", "135-145"), ("Urine Sodium", "80", "mmol/L", "40-220"), ("Glucose", "15", "mg/dL", "0-15")])])
-    assert [labreport.asks_specimen(x) for x in lines] == [False, False, True]
+    assert [labreport.asks_specimen(x) for x in lines] == [False, True, True]
 
 
 @pytest.mark.parametrize("said, stored_as", [("random urine", "Urine"), ("blood", None), ("capillary", None), ("bone marrow", "Other body fluid or tissue"), ("other", "Other body fluid or tissue"),
@@ -994,6 +997,34 @@ def test_removing_can_be_repeated_if_a_page_picture_cannot_be_deleted(report, mo
     assert "Not everything could be removed" in take_out(report, ref) and (place / "draft.json").is_file()
     monkeypatch.setattr(labreport.Path, "unlink", real)
     assert take_out(report, ref).startswith("Removed.") and not place.exists() and stored() == {}
+
+
+@pytest.mark.parametrize("shared", ["another kind", "an import"])
+def test_removing_a_report_never_takes_the_file_of_an_import(report, shared):
+    """They can't share a file today, because both look at the content. If that ever changes, nothing may be lost."""
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    with closing(open_vault()) as vault:
+        source = vault.execute("SELECT * FROM source_artifact").fetchone()
+        with write_txn(vault):
+            if shared == "an import":
+                vault.execute("INSERT INTO import_run(source_id,parser,parser_version,status,started_at) VALUES (?,'fhir','1','succeeded','2025-01-01')", (source["id"],))
+            else:
+                vault.execute("UPDATE source_artifact SET kind='fhir'")
+    assert take_out(report, ref).startswith("Removed.") and stored() == {}
+    with closing(open_vault()) as vault:
+        assert vault.execute("SELECT count(*) FROM source_artifact").fetchone()[0] == 1
+    assert (labreport.reports_dir().parent / source["stored_path"]).is_file() and not labreport.folder(ref.split(":")[1]).exists()
+
+
+def test_a_database_error_says_that_removing_can_be_repeated(report, monkeypatch):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    real = labreport._clear
+    monkeypatch.setattr(labreport, "_clear", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk is full")))
+    assert "Not everything could be removed" in take_out(report, ref)
+    monkeypatch.setattr(labreport, "_clear", real)
+    assert take_out(report, ref).startswith("Removed.") and stored() == {}
 
 
 def test_undo_can_be_repeated_if_deleting_the_original_fails(report, monkeypatch):

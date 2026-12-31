@@ -349,7 +349,7 @@ def _differences(one, two) -> list[str]:
     return [part for part, equal in same.items() if not equal]
 
 
-WHICH = "it isn't known if this result is from blood or from another specimen. The report names one above: "
+WHICH = "it isn't known if this result is from blood or from another specimen. The report names one here or above: "
 
 
 def without_words(why) -> str:
@@ -536,6 +536,11 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                     unread.append({"page": page["page"], "text": row["text"]})
         for row, line, i in order:
             also = "" if i is None or seen is None or not beside[i] else beside[i]["text"]
+            # The line that names a specimen asks as well, in its name or beside it. But there, "UA" is the unit "U/L", misread.
+            texts = (line["name"], *(re.sub(r"\bu/?a\b", "", text, flags=re.I) for text in (row["text"], also))) if line else (row["text"], also)
+            named = next(filter(None, map(_NOT_BLOOD.search, texts)), None)
+            if not other_specimen and named:
+                other_specimen = _SPECIMENS[int(named.lastgroup[1:])][0]  # its row can hold a name or a diagnosis: only the page shows it
             if line and i is not None:
                 lines.append({**line, "page": page["page"], "top": row["top"], "bottom": row["bottom"],
                               "read": "text" if page["how"] == "text" else "mac",
@@ -543,11 +548,6 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                 if other_specimen:
                     lines[-1]["layout"].append(WHICH + other_specimen.lower())
                 lines[-1]["beside"] = around[i]
-            # Also beside a result, not only in its name. But there, "UA" is the unit "U/L", misread.
-            texts = (line["name"], *(re.sub(r"\bu/?a\b", "", text, flags=re.I) for text in (row["text"], also))) if line else (row["text"], also)
-            named = next(filter(None, map(_NOT_BLOOD.search, texts)), None)
-            if not other_specimen and named:
-                other_specimen = _SPECIMENS[int(named.lastgroup[1:])][0]  # its row can hold a name or a diagnosis: only the page shows it
             if not line and i is not None and (_looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"]))):
                 unread.append({"page": page["page"], "text": row["text"]})
         if not hits:
@@ -938,12 +938,15 @@ def remove(vault, draft) -> int:
     from ..core.db import db_dir
 
     source = vault.execute("SELECT * FROM source_artifact WHERE sha256=?", (draft["sha256"],)).fetchone()
+    # A report and an import can't share a file today, because both look at the content. If they ever do, the import keeps it.
+    shared = source is not None and (source["kind"] != SourceKind.OTHER.value
+                                     or vault.execute("SELECT 1 FROM import_run WHERE source_id=?", (source["id"],)).fetchone() is not None)
     kept = db_dir(vault) / "sources" / draft["sha256"]
-    if kept.exists():
+    if kept.exists() and not shared:
         shutil.rmtree(kept)  # first, and with an error if it fails: until all is gone, undo can be repeated
     with write_txn(vault):
         gone = _clear(vault, draft["ref"])
-        if source is not None:
+        if source is not None and not shared:
             vault.execute("UPDATE observation SET source_id=NULL WHERE source_id=?", (source["id"],))
             vault.execute("DELETE FROM source_artifact WHERE id=?", (source["id"],))
     place = folder(draft["ref"])

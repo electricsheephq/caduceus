@@ -2512,7 +2512,7 @@ def _remove_report(ctx, typed: str, ref: str, code: str | None) -> str:
                     f"To remove it, type: /caduceus remove {target} confirm {_new_code(target, state)}")
         try:
             gone = labreport.remove(store.vault, draft)
-        except OSError as exc:
+        except (OSError, sqlite3.Error) as exc:
             return f"Not everything could be removed ({type(exc).__name__}). Type /caduceus remove {target} again."
         with write_txn(store.vault):
             store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
