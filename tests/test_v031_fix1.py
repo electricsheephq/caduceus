@@ -225,3 +225,4 @@ def test_erase_backfill_matches_sync_validation(data_dir, days, expected):
     for text in (preview, confirmation):
         assert f"next Health Auto Export sync imports the last {expected} days again" in text
         assert "last abc days" not in text
+    assert confirmation.startswith("Erased") and not (data_dir / "vault.db").exists()
