@@ -10,6 +10,7 @@ import importlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -247,6 +248,17 @@ def _history_source(vault, kind, ref) -> dict:
     return dict(row) if row is not None else {}
 
 
+def _earlier_versions(vault, kind, ref) -> dict:
+    """What the user's own allergy or operation said before it was corrected."""
+    from .health import history
+
+    row = vault.execute("SELECT * FROM health_history WHERE id=?", (ref.partition(":")[2],)).fetchone() if kind in (
+        "allergy", "procedure") else None
+    old = [{**_history_entry(kind, v["name"], v["occurred"], v["details"]), "recorded": v["recorded"]}
+           for v in (history.earlier(row) if row is not None else [])]
+    return {"earlier_versions": old} if old else {}
+
+
 def search_tool(ctx, args: dict) -> dict:
     policy = policy_for(ctx)
     limit = _int(args, "limit", 8, 1, 25)
@@ -271,6 +283,7 @@ def search_tool(ctx, args: dict) -> dict:
             if record.get("kind") == "medication":
                 record["guidance"] = GUIDANCE
             record.update(_history_source(store.vault, record.get("kind"), record["ref"]))
+            record.update(_earlier_versions(store.vault, record.get("kind"), record["ref"]))
             return record
         query = str(args.get("query") or "").strip()
         listed = [k for k in kinds if k in search_index.KINDS]
@@ -1169,7 +1182,7 @@ _LAB_SPECIMENS = re.compile(r"\b(ser|serum|plas|plasma|bld|blood)/(?=(?:ser|seru
 
 
 # How a laboratory writes a share: "%", "percent", "% of WBC", "/100 WBC", but not "CFU/100 mL".
-_LAB_SHARE = re.compile(r"%|\bpct\b|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*[mud]?l\b)", re.I)
+_LAB_SHARE = re.compile(r"%|\bpct\b|\bper ?cent|(?:/|\bper)\s*100\b(?!\s*[mud\u00b5\u03bc]?l\b)", re.I)
 _LAB_BLOOD = re.compile(r"\b(?:ser|serum|plas|plasma|bld|blood)\b")
 
 
@@ -1760,7 +1773,7 @@ def _medication(ctx, args: dict) -> dict:
         vault = store.vault
         row = vault.execute("SELECT id, brand, dose, category FROM medication_event WHERE drug=? AND event=? "
                             "AND occurred_on=? AND source='user'", (generic, event, when.isoformat())).fetchone()
-        outcome, previous_dose, conflict = "recorded", None, False
+        outcome, previous_dose, conflict, replaced = "recorded", None, False, {}
         if row is None:
             cur = vault.execute(
                 "INSERT INTO medication_event(drug, brand, event, dose, occurred_on, source, note, category, created_at) "
@@ -1776,6 +1789,7 @@ def _medication(ctx, args: dict) -> dict:
             changed = {} if conflict else {k: v for k, v in (("dose", dose), ("brand", brand)) if v and v != row[k]}
             if changed:  # the user confirmed new details for the same event: the record follows them
                 previous_dose, outcome = row["dose"], "updated"
+                replaced = {"replaced": {"dose": row["dose"], "brand": row["brand"]}}
                 vault.execute("UPDATE medication_event SET " + ", ".join(f"{k}=?" for k in changed) + " WHERE id=?",
                               (*changed.values(), ref))
             if category.value != row["category"]:
@@ -1790,7 +1804,7 @@ def _medication(ctx, args: dict) -> dict:
         stored_text = search_index.medication_text(vault, stored)
         if outcome != "already_recorded":
             vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
-                          (now, "agent", f"medication_{outcome}", json.dumps(preview)))
+                          (now, "agent", f"medication_{outcome}", json.dumps({**preview, **replaced})))
     if not medication_visible(policy_for(ctx), category):
         return {"saved": True,
                 "note": (f"Recorded. Your privacy settings hide {category.value} items, so this medication and "
@@ -1853,7 +1867,8 @@ def _history_entry(kind, name, occurred, details) -> dict:
 
 
 def _history(ctx, kind: str, args: dict) -> dict:
-    """The user's own allergies and operations: add, correct (ref) or remove (ref, remove=true), once confirmed."""
+    """The user's own allergies and operations: add or correct (ref), once confirmed. Only the user can remove one, with
+    /caduceus remove: a tool can't tell whether a confirmation really came from them."""
     from .health import fhir, history
 
     policy = policy_for(ctx)
@@ -1887,10 +1902,9 @@ def _history(ctx, kind: str, args: dict) -> dict:
             if not history.shown(policy, row):
                 return {"withheld": True, "reason": "hidden by your privacy settings"}
             if row["source"] != "user":
-                raise ToolError("that entry came from imported records; only entries the user added can be corrected "
-                                "or removed here")
-        elif removing:
-            raise ToolError("give the ref of the entry to remove, from caduceus_search")
+                raise ToolError("that entry came from imported records; only entries the user added can be corrected here")
+        elif removing or args.get("undo") is True:
+            raise ToolError("give the ref of the entry, from caduceus_search")
         elif not name:
             raise ToolError("give the name of the " + ("substance" if kind == "allergy" else "operation or procedure"))
         stored = None
@@ -1905,34 +1919,36 @@ def _history(ctx, kind: str, args: dict) -> dict:
             name, when = name or row["name"], when or row["occurred"]
             details = {**stored["details"], **details}
             stored = _history_entry(kind, row["name"], row["occurred"], stored["details"])
+            if args.get("undo") is True and not removing:  # exactly as it was, also without what the correction added
+                if not (before := history.earlier(row)):
+                    raise ToolError("there is nothing to undo: no earlier version of this entry is stored")
+                name, when, details = before[-1]["name"], before[-1]["occurred"], before[-1]["details"]
+        if removing:
+            return {"removed": False, "action": "remove", "preview": stored, "user_command": f"/caduceus remove {kind}:{row['id']}",
+                    "instruction": "Nothing was removed, and you can't remove it. Show the entry to the user. If they want it gone, "
+                                   "they type the user_command in this chat themselves."}
         details = {k: v for k, v in details.items() if v and k != "none_known"}  # read again from the name on saving
         if args.get("confirm") is not True:
-            action = "remove" if removing else "correct" if row is not None else "add"
+            action = "correct" if row is not None else "add"
             return {"needs_confirmation": True, "action": action,
-                    "preview": stored if removing else _history_entry(kind, name, when, details),
+                    "preview": _history_entry(kind, name, when, details),
                     **({"stored": stored} if action == "correct" else {}),
                     "instruction": "Show these details to the user. Call again with confirm=true only after they agree."}
-        if removing:
-            history.remove(vault, row)
-            saved, outcome = row, "removed"
-        else:
-            try:
-                saved, outcome = history.save_user(vault, {"kind": kind, "name": name, "occurred": when,
-                                                           "details": details}, row)
-            except ValueError as exc:
-                raise ToolError(str(exc)) from exc
+        try:
+            saved, outcome = history.save_user(vault, {"kind": kind, "name": name, "occurred": when,
+                                                       "details": details}, row)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
         ref = f"{kind}:{saved['id']}"
         if outcome != "already_recorded":
             vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
                           (sources.now_iso(), "agent", f"{kind}_{outcome}", json.dumps({"ref": ref})))
-        if outcome == "removed":
-            return {"removed": True, "ref": ref}
         if not history.shown(policy, saved):
             return {"saved": True, "note": "Recorded. Your privacy settings hide this entry; only the user can change "
                     "visibility with /caduceus."}
         entry = history.entry_of(saved)
     return {"recorded": outcome == "recorded", "already_recorded": outcome == "already_recorded",
-            "updated": outcome == "updated", "ref": ref,
+            "updated": outcome == "updated", "ref": ref, **({"previous": stored} if outcome == "updated" else {}),
             **_history_entry(kind, entry["name"], entry["occurred"], entry["details"])}
 
 
@@ -1952,12 +1968,11 @@ def _lab_report_steps(ctx, args, labreport):
     if ref and args.get("remove") is True:  # also when the setting is off again
         draft = labreport.load(ref)
         with _Store() as store:
-            if args.get("confirm") is not True:
-                return {"needs_confirmation": True, "action": "remove", "file": draft["file"] if text_visible(policy, draft["file"]) else "(hidden)",
-                        "saved_results": labreport.saved_count(store.vault, ref),
-                        "instruction": "This removes every result saved from this report, and the kept copy. Call again with "
-                                       "confirm=true only after the user agrees."}
-            return {"removed": True, "results": labreport.remove(store.vault, draft)}
+            return {"removed": False, "action": "remove", "file": draft["file"] if text_visible(policy, draft["file"]) else "(hidden)",
+                    "saved_results": labreport.saved_count(store.vault, ref), "user_command": f"/caduceus remove lab_report:{ref}",
+                    "instruction": "Nothing was removed, and you can't remove it. Tell the user what would go: every result saved from this "
+                                   "report, the kept copy and the check page. If they want that, they type the user_command in this chat "
+                                   "themselves."}
     if mode not in ("mac", "both"):
         raise ToolError("Reading lab reports is off. The user can switch it on with the plugin setting lab_reports: "
                         "'both' (recommended: the agent's model reads scans and photos too, so its provider sees the "
@@ -2046,7 +2061,7 @@ def _lab_report_steps(ctx, args, labreport):
             if not ready and visible and all(n["known"] for n in visible):
                 raise ToolError("every result of this report is already in the records")
             if not ready and visible and all(n["known"] or n.get("skipped") for n in visible):
-                raise ToolError("every line is left out, so nothing was changed. To take a saved report out, use remove=true")
+                raise ToolError("every line is left out, so nothing was changed. To take a saved report out, the user types /caduceus remove lab_report:" + ref)
             if doubtful := [n["line"] for n in draft["lines"] if n["line"] in ready and n.get("recheck") and n["line"] not in checked]:
                 raise ToolError(f"line {doubtful[0]} was corrected after it had been saved, and something still speaks against it: the user "
                                 "has to compare it first, then pass its number in checked. Nothing was changed.")
@@ -2059,7 +2074,7 @@ def _lab_report_steps(ctx, args, labreport):
             left = [n["line"] for n in visible if n["line"] not in ready and not n["known"]]
             known = [n["line"] for n in visible if n["known"]]
             return {**base, "saved": True, "results": saved, **({"not_saved": left} if left else {}), **({"already_in_the_records": known} if known else {}),
-                    "note": "Saved as results read from a report. ref with remove=true takes them all out again."}
+                    "note": f"Saved as results read from a report. The user can take them all out again with /caduceus remove lab_report:{ref}"}
         for line in draft["lines"]:
             line["listed"] = not line["hidden"]
         labreport.store(draft)
@@ -2075,7 +2090,7 @@ def _lab_report_steps(ctx, args, labreport):
             **({"already_saved": draft["saved"]} if draft["saved"] else {}),
             **{k: draft[k] for k in ("pages_left_out", "lines_left_out") if draft[k]},
             **({"read_before": "These are the lines of the first reading, with the corrections since; new rows are not used. To have the "
-                               "report read anew, take it out with remove=true, if the user agrees."} if again else {}),
+                               f"report read anew, the user first takes it out with /caduceus remove lab_report:{ref}"} if again else {}),
             "instruction": ("Nothing is saved yet. Give the user the check_page link: it shows a picture of each line beside what was "
                             "read, and the lines that were not read. That page is for the user, never open it yourself. Name every line with status=check and why, and say how many are in unread. "
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
@@ -2380,10 +2395,99 @@ def capture_tool(ctx, args: dict) -> dict:
 # ---------------------------------------------------------------- /caduceus
 
 _HELP = ("/caduceus [status] | privacy [open|standard] | hide <category> | show <category> | unlock <category> | "
-         "lock <category> | imports | demo | erase [confirm] | oura connect|finish <url>|status|disconnect | help.\n"
+         "lock <category> | imports | demo | remove <entry> [confirm <code>] | erase [confirm <code>] | oura connect|finish <url>|status|disconnect | help.\n"
          "Categories: " + ", ".join(c.value for c in Category) + ".\n"
          "Type these in Hermes chat; there is no `hermes caduceus` shell command.\n"
          "Ask your agent to import a file by its path, or to answer questions from your DNA, Apple Health and records.")
+
+
+# "confirm" alone would not show that somebody has seen what goes. So a deletion needs a random code that only the preview shows.
+# Each code is good for one target, and for a single entry only in the state that was shown.
+_CODES: dict[tuple[str, str], tuple[str, str, float]] = {}
+_CODES_LOCK = threading.Lock()
+_CODE_SECONDS = 600
+
+
+def _new_code(target: str, state: str = "") -> str:
+    code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ") for _ in range(6))
+    with _CODES_LOCK:
+        _CODES[str(data_dir()), target] = (code, state, time.monotonic() + _CODE_SECONDS)
+    return code
+
+
+def _code_fits(target: str, given: str | None, state: str = "") -> bool:
+    """Every try uses up the open code, so nothing can be guessed or repeated."""
+    with _CODES_LOCK:
+        code, shown, until = _CODES.pop((str(data_dir()), target), ("", "", 0.0))
+    return bool(given and code) and given.upper() == code and shown == state and time.monotonic() < until
+
+
+def _erase_typed(ctx, code: str | None) -> str:
+    """/caduceus erase: `_erase` runs with the code its preview showed; *code* is None without the word confirm."""
+    if code is None or (_erase_targets(data_dir()) and not _code_fits("erase", code)):
+        try:
+            text = _erase(ctx, confirm=False)
+        except Exception:  # a vault too damaged to be counted is the one that most needs erasing
+            text = (f"This deletes everything Caduceus stored on this machine in {data_dir()}, and your Oura connection. Its content "
+                    "can't be listed. Your Caduceus settings and your /blueprint schedules stay. "
+                    "It cannot be undone. To erase it, run: /caduceus erase confirm")
+        return (("That code is not valid. Nothing was erased.\n" if code else "") + text
+                + (f" {_new_code('erase')}" if text.endswith("/caduceus erase confirm") else ""))
+    return _erase(ctx, confirm=True).replace("/caduceus erase confirm again", "/caduceus erase again")
+
+
+def _remove_entry(ctx, ref: str, *, code: str | None) -> str:
+    """/caduceus remove: the only way in Caduceus to delete an allergy or operation the user added."""
+    from .health import history
+
+    kind, _, key = ref.strip().lower().partition(":")
+    if kind == "lab_report":
+        return _remove_report(ctx, ref, key, code)
+    with _Store() as store, write_txn(store.vault):
+        vault = store.vault
+        row = vault.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (int(key), kind)).fetchone() if (
+            kind in ("allergy", "procedure") and re.fullmatch(r"[0-9]{1,15}", key)) else None
+        if row is None:
+            return f"There is no entry {ref!r}. Ask your agent for it: it looks like allergy:3, procedure:5 or lab_report:0123456789abcdef."
+        if not history.shown(policy_for(ctx), row):
+            return ("Your privacy settings hide this entry. /caduceus unlock <category> or /caduceus show <category> makes it "
+                    "visible again; /caduceus help lists the categories.")
+        if row["source"] != "user":
+            return "This entry came from an imported file, so it can't be removed here. Only entries you added can."
+        target, state = f"{kind}:{row['id']}", json.dumps(list(row))
+        if not _code_fits(target, code, state):
+            return (("That code is not valid, or the entry has changed since. Nothing was removed.\n" if code else "")
+                    + history.body(history.entry_of(row)) + "\nRemoving it can't be undone, and its earlier versions go too. "
+                    f"To remove it, type: /caduceus remove {target} confirm {_new_code(target, state)}")
+        history.remove(vault, row)
+        vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                      (sources.now_iso(), "user", f"{kind}_removed", json.dumps({"ref": target})))
+    return f"Removed. {row['name']} is no longer stored in Caduceus."
+
+
+def _remove_report(ctx, typed: str, ref: str, code: str | None) -> str:
+    """Take a lab report out again: its saved results, the kept copy and the check page."""
+    from .health import labreport
+
+    if not re.fullmatch(r"[0-9a-f]{16}", ref) or not labreport.has_draft(ref):
+        return f"There is no lab report {typed!r}. Ask your agent for it: it looks like lab_report:0123456789abcdef."
+    with _Store() as store:
+        draft, target = labreport.load(ref), f"lab_report:{ref}"
+        name = draft["file"] if text_visible(policy_for(ctx), draft["file"]) else "(hidden)"
+        saved, state = labreport.saved_count(store.vault, ref), json.dumps(draft, sort_keys=True)
+        if not _code_fits(target, code, state):
+            return (("That code is not valid, or the report has changed since. Nothing was removed.\n" if code else "")
+                    + f"Lab report: {name}\nThis removes the {saved} results saved from it, the kept copy and the check page. A result "
+                    "that another record states too stays. It can't be undone; your own file is not touched. "
+                    f"To remove it, type: /caduceus remove {target} confirm {_new_code(target, state)}")
+        try:
+            gone = labreport.remove(store.vault, draft)
+        except OSError as exc:
+            return f"Not everything could be removed ({type(exc).__name__}). Type /caduceus remove {target} again."
+        with write_txn(store.vault):
+            store.vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
+                                (sources.now_iso(), "user", "lab_report_removed", json.dumps({"ref": ref, "results": gone})))
+    return f"Removed. {gone} results from this lab report, the kept copy and the check page are gone."
 
 
 def _category_list(ctx, key) -> list[str]:
@@ -2655,10 +2759,14 @@ def command(ctx, raw: str) -> str:
         if not runs:
             return "No imports yet."
         return "\n".join(f"#{r['import_run_id']} {r['file']} ({r['kind']}): {r['status']}" for r in runs)
+    if sub == "remove":
+        if not 2 <= len(parts) <= 4 or (len(parts) > 2 and parts[2].lower() != "confirm"):
+            return "Usage: /caduceus remove <entry> [confirm <code>], for example /caduceus remove allergy:3. Your agent can name the entry."
+        return _remove_entry(ctx, parts[1], code=parts[3] if len(parts) == 4 else None)
     if sub == "erase":
-        if len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "confirm"):
-            return "Usage: /caduceus erase [confirm]"
-        return _erase(ctx, confirm=len(parts) == 2)
+        if len(parts) > 3 or (len(parts) > 1 and parts[1].lower() != "confirm"):
+            return "Usage: /caduceus erase [confirm <code>]"
+        return _erase_typed(ctx, code=parts[2] if len(parts) == 3 else "" if len(parts) == 2 else None)
     if sub == "help":
         return _HELP
     if sub != "status":

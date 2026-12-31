@@ -2,7 +2,7 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.15.0 — 2026-12-31
+## 0.15.0 — 2027-01-02
 
 **Lab reports as PDF, scan or photo** (#19). Off until you switch it on with the setting `lab_reports`. Give your agent the
 file's path. You get a page with a picture of each line beside what was read, and nothing is saved before you say yes.
@@ -20,15 +20,37 @@ file's path. You get a page with a picture of each line beside what was read, an
   720 lines were asked about, nearly all because the Mac misread the picture of the page.
 - **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
   records already have is not saved twice. Lines that could not be read are listed.
-- **One command takes a report out again,** with its results and the kept copy.
+- **One command takes a report out again,** with its results and the kept copy. You type it, and it needs a code from its preview,
+  as for an allergy; your agent can't do it.
 
-## 0.14.2 — 2026-12-30
+## 0.14.3 — 2027-01-01
+
+**Removing an allergy or operation that you added is up to you alone.** Until now, your agent could do it by passing the
+confirmation itself, and the entry was gone for good. A maintainer of the Hermes catalog pointed that out.
+
+- **Your agent now only names the command,** such as `/caduceus remove allergy:3`. You type it, and it shows the entry and a
+  random code. Only the same command with `confirm` and that code removes it, within 10 minutes and only if the entry hasn't
+  changed since.
+- **`/caduceus erase` needs a code now, too.** `/caduceus erase confirm` alone only shows the preview again, so only someone who
+  has seen what would go can confirm it. A vault whose content can't be counted any more can be erased as well.
+- **A correction keeps the earlier version.** Before, it replaced it. Your agent can show what an entry said before, and
+  undo a wrong correction. If you remove the entry, its earlier versions go too.
+- **A changed dose keeps the old one** in the audit trail of your vault.
+
+**Known limits:** an agent that may use a shell, edit files or control the screen can still read the code or change the files directly. Versions from before this
+release that a correction replaced are gone. Entries from imported files can only
+be changed by a new file, as before.
+
+## 0.14.2 — 2026-12-31
+
+This release also contains 0.14.1, 0.14.0 and 0.13.0 below, which were not released on their own.
 
 **A lab result without a unit is shown, not only counted** (#102). Some hospitals send a result as a bare whole number. Beside
 results in mg/dL, a glucose of 166 was only "1 with no unit". Now the answer and the brief list it with its date and say that
 it was recorded without a unit. It still never joins the other results or the chart, because nobody can tell which unit is meant.
+That also holds if the only results with a unit have a sign, such as "<5 mg/L".
 
-## 0.14.1 — 2026-12-29
+## 0.14.1 — part of 0.14.2
 
 Six small faults in lab names, the overview and the brief's chart (#102). All were found with invented people.
 
@@ -45,7 +67,7 @@ Six small faults in lab names, the overview and the brief's chart (#102). All we
 - **The overview says that it syncs nothing,** if "sync when I ask" is on. Before, an answer could say "data until yesterday"
   although today's steps were ready to be synced.
 
-## 0.14.0 — 2026-12-28
+## 0.14.0 — part of 0.14.2
 
 **A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
 nothing in the answer said so. Found with invented people: 35 of 1,500.
@@ -71,7 +93,8 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
   day takes every such result of that day, unless the file shows that the result is newer.
 - If an older withdrawal with the same time is imported after a newer version of the result, the newer version goes, until an
   export shows by the same kind of date that it is newer.
-- A withdrawal that you imported before this version isn't remembered, until a newer export repeats it.
+- A withdrawal that you imported before this version isn't remembered, until a newer export repeats it with the value. If it
+  doesn't name the value, an older file can still bring the result back.
 - Before 0.13.0, two records with a whole number, a titer, a range or yes and no shared one row without a value. If the one
   whose record was not kept is withdrawn and the withdrawal doesn't name its value, an older file can bring that result back.
 - If the hospital sends exactly the same result again as valid, it stays away unless the file shows that it is newer: both
@@ -86,7 +109,7 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
 - A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
   zone or unit differently. If the withdrawal of a blood pressure arrives before the older file, it has to name both parts.
 
-## 0.13.0 — 2026-12-27
+## 0.13.0 — part of 0.14.2
 
 **What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
 model answer 300 questions about invented people, and by the larger test with invented records.

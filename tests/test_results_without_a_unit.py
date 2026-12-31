@@ -32,6 +32,17 @@ def test_more_numbers_without_a_unit_than_with_one_do_not_decide(chart):  # noqa
     assert [p["value"] for p in reply["points"]] == [100] and [p[1] for p in without_unit(reply)] == [5, 6, 7]
 
 
+def test_it_does_not_decide_against_results_with_a_sign_only(chart):  # noqa: F811
+    """"<5 mg/L" has no plain number, but it is the only result whose unit is known."""
+    signed = {"valueQuantity": {"value": 5, "comparator": "<", "unit": "mg/dL"}}
+    chart(whole(166, "2024-01-02", "a"), lab(0, LDL, "2024-02-02", name="LDL", rid="b", **signed), whole(12, "2024-03-02", "c"))
+    reply = chart.ask("LDL")
+    assert [(p["value_text"], p["unit"]) for p in reply["points"]] == [("<5", "mg/dL")] and reply["unit"] == "mg/dL"
+    assert [p[1] for p in without_unit(reply)] == [166, 12] and reply["other_units"] == {"unknown": 2}
+    page = chart.page()
+    assert "<5 mg/dL" in page and "166 (no unit)" in page
+
+
 def test_if_none_has_a_unit_they_are_the_series(chart):  # noqa: F811
     chart(whole(3, "2024-01-02", "a", "72514-3", "Pain score"), whole(8, "2024-02-02", "b", "72514-3", "Pain score"))
     reply = chart.ask("72514-3")

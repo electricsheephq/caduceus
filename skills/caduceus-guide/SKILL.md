@@ -103,13 +103,14 @@ as the deduplication key and relay the exact `ask` only on a fresh flagged night
 - If `why` says that a row above or below may belong to the name, ask the user for the full name on the check page and pass it in `fixes`; otherwise only half of the name is saved.
 - Save with `ref` and `confirm=true` after their yes. Put a line in `checked` only if the user compared it with the report; pass corrections in `fixes`, and lines the user doesn't want in `skip`. A corrected line that is still `check` needs its number in `checked` too, once the user compared all of it.
 - Your reading counts only before you see the Mac's. Once lines were listed, never send new `rows`: ask the user.
-- To undo, pass the `ref` with `remove=true`. `read_from` on a result names the report it came from.
+- You can't take a report out again. With `ref` and `remove=true` you get `user_command`, which the user types themselves, as for an allergy. `read_from` on a result names the report it came from.
 
 ## Allergies and past operations
 
 - Record with `caduceus_capture op=allergy name=<substance>` (add `allergy_type`, `allergen`, `reaction` when given) or `op=procedure name=<operation>` (add `body_site`). Use the user's words, show the preview, and set `confirm=true` only after they agree.
 - `date` can be a year or a month. Add `approximate=true` for a rough date, and leave it out when they don't know. Never guess one.
-- To correct or remove an entry the user added, pass its `ref` with the new fields, or with `remove=true`. Imported entries can't be changed here.
+- To correct an entry the user added, pass its `ref` with the new fields. The earlier version stays in the entry (`earlier_versions` when you fetch it by `ref`), and `undo=true` with the `ref` puts it back, with the same preview and yes.
+- You can't remove an entry. With `ref` and `remove=true` you get `user_command`: show the user the entry, and if they want it gone, they type that command themselves; it shows the entry and a code, and they confirm with the code. Never send such a command or a code yourself, in any way. Say that removing can't be undone. Imported entries can't be changed here.
 - "No known allergies" is a statement with a date, not an allergy, and not a promise that there are none.
 - Never judge whether a medicine is safe with an allergy. State both recorded facts and suggest their prescriber or pharmacist.
 

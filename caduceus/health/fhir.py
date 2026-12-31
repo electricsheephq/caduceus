@@ -1872,7 +1872,8 @@ def observation_series(vault, name_or_code, *, start=None, end=None, allow=None,
                 point["unit"] = usual
     units = Counter(p["unit"] for p in points if p["value"] is not None)
     known_units = Counter({unit: n for unit, n in units.items() if unit})
-    votes = known_units or units
+    # A number without a unit never decides, not even against results such as "<5 mg/L" alone.
+    votes = known_units or (units and Counter(p["unit"] for p in points if p["unit"])) or units
     unit = votes.most_common(1)[0][0] if votes else next((p["unit"] for p in points if p["unit"]), None)
     other_units = {u or "unknown": n for u, n in Counter(p["unit"] for p in points).items() if u != unit}
     for p in points:  # a number without a unit is listed beside the series and says so: which unit is meant isn't known

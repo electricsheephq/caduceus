@@ -10,6 +10,7 @@ import pytest
 from caduceus import ops, tools
 from caduceus.core.db import open_vault
 from caduceus.health import fhir, labreport
+from typed_commands import with_code
 
 mac = pytest.mark.skipif(not labreport.mac_available(), reason="needs macOS")
 TABLE = [("Glucose", "107 H", "mg/dL", "70 - 99"), ("Hemoglobin A1c", "5.4", "%", "4.0 - 5.6"),
@@ -94,6 +95,11 @@ def report(fake_ctx, tmp_path, monkeypatch):
 def stored():
     with closing(open_vault()) as vault:
         return {r["name"]: dict(r) for r in vault.execute("SELECT * FROM observation")}
+
+
+def take_out(report, ref):
+    """What the user types to take a report out again."""
+    return with_code(lambda line: tools.command(report.ctx, line), f"remove {ref}")
 
 
 def by_name(answer):
@@ -358,7 +364,7 @@ def test_the_agent_can_not_read_again_after_it_saw_the_macs_lines(report, first)
         later = report(**more)
         assert later["read_before"] and later["lines"] == seen["lines"]
     assert "no line is ready" in report(ref=seen["ref"], confirm=True, date="2025-03-14")["error"]
-    report(ref=seen["ref"], remove=True, confirm=True)
+    take_out(report, seen["ref"])
     assert report(rows=copied)["lines"][0]["status"] == "ok"
 
 
@@ -469,6 +475,31 @@ def test_without_a_day_nothing_is_saved(report):
     assert report(ref=ref, confirm=True, date="2025-04-03")["saved"]
 
 
+def test_the_agent_cannot_take_a_report_out(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    draft = labreport.folder(ref.split(":")[1]) / "draft.json"
+    before = draft.read_bytes(), stored()
+    for more in ({}, {"confirm": True}, {"confirm": True, "skip": [1]}, {"confirm": True, "fixes": [{"line": 1, "value": "1"}]}):
+        answer = report(ref=ref, remove=True, **more)
+        assert answer["removed"] is False and answer["user_command"] == f"/caduceus remove {ref}" and answer["saved_results"] == 6
+    say = lambda line: tools.command(report.ctx, line)
+    shown = say(f"remove {ref}")
+    assert "my report.pdf" in shown and "6 results" in shown
+    for wrong in (f"remove {ref} confirm", f"remove {ref} confirm AAAAAA", f"remove {ref} confirm {shown[-6:]}",
+                  "remove lab_report:0000000000000000 confirm AAAAAA", "remove lab_report:../../x", "remove lab_report:"):
+        assert not say(wrong).startswith("Removed")  # the open code is used up by the first wrong try
+    assert (draft.read_bytes(), stored()) == before
+
+
+def test_a_code_does_not_cover_a_report_that_changed_since(report):
+    ref = report()["ref"]
+    report(ref=ref, confirm=True)
+    code = tools.command(report.ctx, f"remove {ref}")[-6:]
+    report(ref=ref, fixes=[{"line": 1, "value": "101"}], confirm=True)
+    assert "changed since" in tools.command(report.ctx, f"remove {ref} confirm {code}") and len(stored()) == 6
+
+
 def test_undo_takes_out_every_result_and_the_kept_copies(report):
     from caduceus.core.paths import data_dir
 
@@ -476,7 +507,7 @@ def test_undo_takes_out_every_result_and_the_kept_copies(report):
     report(ref=ref, confirm=True)
     report.ctx.config["lab_reports"] = "off"  # undoing works all the same
     assert report(ref=ref, remove=True)["saved_results"] == 6 and len(stored()) == 6
-    assert report(ref=ref, remove=True, confirm=True) == {"removed": True, "results": 6}
+    assert take_out(report, ref).startswith("Removed. 6 results")
     assert stored() == {} and not [p for p in data_dir().rglob("*") if p.is_file() and b"made up" in p.read_bytes()[:40]]
     with closing(open_vault()) as vault:
         assert vault.execute("SELECT count(*) FROM source_artifact").fetchone()[0] == 0
@@ -497,7 +528,7 @@ def test_a_wrong_argument_leaves_an_earlier_report_as_it_was(report):
     for more in ({"fixes": [{"line": 99}]}, {"fixes": [{"line": 1, "value": ""}]}, {"fixes": 5}, {"fixes": [{"line": True}]}, {"checked": 5},
                  {"checked": [99]}):
         assert "internal" not in report(ref=ref, confirm=True, **more)["error"]
-    assert report(ref=ref, remove=True, confirm=True)["results"] == 6
+    assert take_out(report, ref).startswith("Removed. 6 results")
 
 
 def test_reading_the_file_again_keeps_the_corrections_of_a_saved_report(report):
@@ -545,7 +576,7 @@ def test_a_corrected_result_is_known_also_after_the_lines_got_other_numbers(repo
     with closing(open_vault()) as vault:
         fhir.ingest(vault, hospital(), None)
         fhir.ingest(vault, hospital(status="corrected", valueQuantity={"value": 110, "unit": "mg/dL"}), None)
-    report(ref=ref, remove=True, confirm=True)
+    take_out(report, ref)
     report.read["pages"] = [page([*TABLE[1:], TABLE[0]])]
     answer = report()
     assert by_name(answer)["Glucose"]["status"] == "already in the records" and by_name(answer)["Glucose"]["line"] == 6
@@ -563,7 +594,7 @@ def test_a_word_is_known_from_the_records_without_its_unit(report):
 def test_leaving_out_every_line_points_to_undo(report):
     ref = report()["ref"]
     report(ref=ref, confirm=True)
-    assert "remove=true" in report(ref=ref, skip=[1, 2, 3, 4, 5, 6], confirm=True)["error"] and len(stored()) == 6
+    assert "/caduceus remove lab_report:" in report(ref=ref, skip=[1, 2, 3, 4, 5, 6], confirm=True)["error"] and len(stored()) == 6
 
 
 def test_a_urine_result_does_not_take_the_place_of_the_blood_result(report):
@@ -579,9 +610,9 @@ def test_undo_can_be_repeated_if_deleting_the_original_fails(report, monkeypatch
     report(ref=ref, confirm=True)
     real = labreport.shutil.rmtree
     monkeypatch.setattr(labreport.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
-    assert "error" in report(ref=ref, remove=True, confirm=True)
+    assert "Not everything could be removed" in take_out(report, ref)
     monkeypatch.setattr(labreport.shutil, "rmtree", real)
-    assert report(ref=ref, remove=True, confirm=True)["results"] == 6 and stored() == {}
+    assert take_out(report, ref).startswith("Removed. 6 results") and stored() == {}
 
 
 def test_a_long_report_says_what_is_missing(report):
@@ -623,7 +654,7 @@ def test_undo_keeps_a_result_that_the_hospital_sent_later(report, identity):
     with closing(open_vault()) as vault:
         fhir.ingest(vault, sent, None)
         assert "read_from" not in fhir.observation_series(vault, "Glucose")["points"][0]
-    report(ref=ref, remove=True, confirm=True)
+    take_out(report, ref)
     assert set(stored()) == {"Glucose"}
     row = stored()["Glucose"]  # with the hospital's range, and nothing of the report
     assert (row["ref_low"], row["ref_high"], row["interpretation"]) == (65, 110, None) and "Read from a report" not in row["raw_json"]

@@ -124,7 +124,7 @@ TOOLS = (
             "the user the details and set confirm=true only after they agree. op=journal stores a note. "
             "op=allergy (an allergy or intolerance) and op=procedure (a past operation or procedure) record what the user "
             "says about themselves, with name, date if known, and the same preview and confirm=true step; use these, not "
-            "op=journal. ref corrects an entry the user added, and ref with remove=true removes it. "
+            "op=journal. ref corrects an entry the user added and keeps the earlier version; undo=true puts that back. You can't remove one: remove=true gives the command the user types. "
             "op=lab_report reads a laboratory report (PDF or photo, by path) when the user has switched it on: it returns the lines "
             "to check and saves nothing until the user agrees. "
             "op=consent records only an answer the user gave in this conversation; never infer one. "
@@ -158,6 +158,7 @@ TOOLS = (
             "body_site": {"type": "string", "maxLength": 200},
             "ref": {"type": "string", "description": "An allergy or procedure entry the user added, from caduceus_search, or the ref of a lab report."},
             "remove": {"type": "boolean"},
+            "undo": {"type": "boolean", "description": "op=allergy or procedure with ref: put back what the entry said before its last correction."},
             "rows": {"type": "array", "maxItems": 400, "description": "op=lab_report: your own reading of the pictures, exactly as printed, "
                      "made before you see the Mac's.", "items": {"type": "object", "properties": {
                          "page": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR},

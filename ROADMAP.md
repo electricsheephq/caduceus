@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 2026-12-31, after 0.15.0.
+Updated 2027-01-02, after 0.15.0.
 
 **Status: maintenance.** Fixes (Now) continue. The Next items are paused and have no release date. 0.5.0 added the Oura Ring and Conduit sources at the owner's request, 0.7.0 added every Oura data point on 0.5.1's unchanged sync, 0.8.0 added computed signals and an opt-in check-in at the owner's request, and 0.8.1 made the changes the Hermes plugin catalog review asked for.
 
@@ -14,6 +14,10 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - [ ] **Small leftovers in lab names and the brief's chart (#102).**
 - [ ] **Matching records (#112):** versions dated against their status, an older withdrawal after a newer version, and speed.
 - [ ] **Acute check-in, silent pilot (candidate):** hourly Apple Watch heart rate and steps through Conduit. It records would-have-fired events and messages no one until a separate approval. It needs an hourly Conduit sync, which gets its own design note first.
+
+## Next: Hermes' public plugin SDK
+
+- [ ] **Move to `hermes_sdk` by 31 January 2027 (#120):** today three names come from inside Hermes.
 
 ## Next: reports from PDFs and photos
 
@@ -50,4 +54,4 @@ The work is grouped into Now, Next and Later. Only Now and Next count toward pro
 - **0.11:** allergies and past operations (#29), days a Health Auto Export sync could not read are asked for again (#37), and wrong numbers fixed after a test with invented people. Every pull request now repeats that test on a small scale.
 - **0.12:** sync when I ask, an opt-in setting: a question about recent days first syncs sources whose data is too old.
 - **0.13:** whole numbers, titers, ranges and yes or no from hospital files keep their value, and an answer says when an import left out entries marked as withdrawn, ruled out or not done.
-- **0.14:** a lab result that a hospital withdrew stays gone, and a withdrawal no longer removes another hospital's result.
+- **0.14:** a lab result that a hospital withdrew stays gone, and a withdrawal no longer removes another hospital's result. Only the user can remove an entry they added.
