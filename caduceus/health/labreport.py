@@ -23,7 +23,7 @@ from ..core import sources
 from ..core.contracts import SourceKind
 from ..core.db import write_txn
 from ..core.paths import reports_dir
-from ..core.policy import Category, text_visible
+from ..core.policy import Category, hidden_sensitive, text_visible
 from . import fhir
 
 OSASCRIPT, MAX_PAGES, MAX_BYTES, MAX_LINES = Path("/usr/bin/osascript"), 40, 60 << 20, 400
@@ -384,6 +384,11 @@ def _same_height(row, rows):
     return near if near and row["top"] < _middle(near) < row["bottom"] else None
 
 
+# A row of column titles names the test or its value, and the unit or range: "Report Status: Final" does not.
+_TITLES = (re.compile(r"\b(?:tests?|analytes?|components?|results?|values?|untersuchung|parameter|ergebnis|wert)\b", re.I),
+           re.compile(r"\b(?:units?|reference|ranges?|intervals?|flags?|einheit|referenzbereich|normbereich)\b", re.I))
+
+
 def _kind(text) -> str | None:
     """"columns" for a row of column titles, "panel" for the heading of a blood panel: the only rows without a result that say
     nothing about the results around them. None for every other row."""
@@ -413,7 +418,7 @@ def _around(rows, lines, pitch) -> list[list[str]]:
             break
     for i in range(min(len(rows), last + 2)):
         text = rows[i]["text"]
-        titles = i < first and len(set(re.findall(r"[a-z]+", text.casefold())) & _COLUMN_WORDS) > 1  # with other words in it, at any height
+        titles = i < first and _TITLES[0].search(text) and _TITLES[1].search(text)  # with other words in it, at any height
         if i < start and not titles:
             continue  # the letterhead
         said = lambda side: f"the row {side}{BESIDE if len(text.split()) <= 4 and not text.endswith('.') else ABOUT_IT}{text}"
@@ -799,7 +804,8 @@ def read(path: Path, rows=None) -> dict:
         draft = {"ref": digest[:16], "sha256": digest, "file": path.name, "original": original.name,
                  "pages": [[p["page"], p["how"]] for p in found["pages"]],
                  "pages_left_out": max(0, (found.get("total") or 0) - len(found["pages"])), "date": report_date(found["pages"]), "days": days,
-                 "lines": lines[:MAX_LINES], "lines_left_out": max(0, len(lines) - MAX_LINES), "unread": unread, "saved": []}
+                 "lines": lines[:MAX_LINES], "lines_left_out": max(0, len(lines) - MAX_LINES), "unread": unread, "saved": [],
+                 "words": [[p["page"], _words(p)] for p in found["pages"]]}
         (work / "draft.json").write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
         old = work.with_name(work.name + "-old")
         if place.exists():
@@ -824,6 +830,23 @@ def resource(draft, line) -> dict:
             **({"interpretation": [{"text": line["flag"]}]} if line.get("flag") else {}),
             **({"specimen": {"display": line["specimen"]}} if line.get("specimen") else {}),
             "note": [{"text": f"Read from a report, page {line['page']}, and confirmed by the user"}]}
+
+
+def _words(page) -> list[str]:
+    """All rows of a page, also headings and remarks, as the text and the picture give them, and all of it in one: a word can go
+    on in the next row."""
+    looks = [page, *([{"how": "picture", "lines": page["seen"]}] if "seen" in page else [])]
+    rows = [[row["text"] for row in visual_rows(look)] for look in looks]
+    return [text for look in rows for text in (*look, " ".join(look))]
+
+
+def private_pages(policy, draft) -> list[int]:
+    """The pages that can show a hidden subject. The Mac may misread such a word in a photo, so with hidden subjects no photo is shown in full."""
+    if not hidden_sensitive(policy):
+        return []
+    how = dict(draft["pages"])
+    return sorted({n for n, texts in draft["words"] if how.get(n) == "picture" or not text_visible(policy, *texts)}
+                  | {x["page"] for k in ("lines", "unread") for x in draft[k] if x.get("hidden")})
 
 
 def shown(policy, draft, line) -> bool:
@@ -929,7 +952,6 @@ def _size(picture: Path):
 def page_html(draft, place) -> str:
     """Each page in full, and below it every line as a picture with what was read: a line alone doesn't show the column titles."""
     e, width, rows, sizes, shown = html.escape, 860, [], {}, set()
-    private = {x["page"] for k in ("lines", "unread") for x in draft[k] if x.get("hidden")}
     for line in sorted(draft["lines"], key=lambda x: x["page"]):
         if line.get("hidden"):
             continue
@@ -937,7 +959,7 @@ def page_html(draft, place) -> str:
             shown.add(line["page"])
             whole = f"page-{line['page']}.png"
             rows.append(f"<h2>Page {line['page']}</h2>" + (
-                "<p>This page also has results you have hidden, so it isn't shown in full. Compare with your own copy.</p>" if line["page"] in private
+                "<p>This page can show something you have hidden, so it isn't shown in full. Compare with your own copy.</p>" if line["page"] in draft["private_pages"]
                 else f"<img class='whole' src='{whole}' alt='Page {line['page']} of the report'>" if (place / whole).is_file()
                 else "<p>There is no picture of this page. Compare with your own copy.</p>"))
         name, strip = f"page-{line['page']}.png", "<em>no picture</em>"

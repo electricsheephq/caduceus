@@ -2039,6 +2039,7 @@ def _lab_report_steps(ctx, args, labreport):
         for row in draft["unread"]:
             row["hidden"] = not text_visible(policy, row["text"])
         draft["file_hidden"] = not text_visible(policy, draft["file"])
+        draft["private_pages"] = labreport.private_pages(policy, draft)
         labreport.store(draft)
         if need_rows:
             place = labreport.folder(ref)

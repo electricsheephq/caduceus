@@ -9,6 +9,7 @@ import pytest
 
 from caduceus import ops, tools
 from caduceus.core.db import open_vault
+from caduceus.core.policy import Category, Policy
 from caduceus.health import fhir, labreport
 from typed_commands import with_code
 
@@ -395,6 +396,12 @@ HALVES = {
     "panels as one laboratory writes them": ([("LIPID PANEL, STANDARD", .1, 0), ("HDL Cholesterol 55 mg/dL >40", .1, 1), ("CBC (INCLUDES DIFF/PLT)", .1, 2),
                                               ("Hemoglobin 14.1 g/dL 13.2-17.1", .1, 3)], ["ok", "ok"]),
     "a heading that repeats the test": ([("TSH", .1, 0), ("TSH 1.9 mIU/L 0.40-4.50", .1, 1), ("Hemoglobin A1c", .1, 2), ("Hemoglobin A1c 5.4 % <5.7", .1, 3)], ["ok", "ok"]),
+    **{f"letterhead: {text}": ([(text, .1, 0), ("Sodium 140 mmol/L 135-145", .1, 4), ("Potassium 4.4 mmol/L 3.5-5.1", .1, 5), ("Calcium 9.4 mg/dL 8.5-10.5", .1, 6)],
+                                ["ok"] * 3) for text in (
+        "Lab Reference ID: 12345678 Report Status: Final", "Report Status: Final Lab: Example", "Status: Final result", "Your test results are in",
+        "Reference Lab: Example Laboratories", "Department of Laboratory Medicine, Example Hospital in Springfield")},
+    "a long header further up": ([("Test Visit 1 Visit 2 Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 4), ("Ferritin 45 ng/mL 30-400", .1, 5),
+                                    ("Calcium 9.4 mg/dL 8.5-10.5", .1, 6)], ["check"] * 3),
     "a long header with visits": ([("Test Visit 1 Visit 2 Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 1), ("Ferritin 45 ng/mL 30-400", .1, 2)], ["check", "check"]),
     "a long header with months": ([("Test Mar 2025 Jan 2024 Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 1)], ["check"]),
     "a long header with today": ([("Test Today 6 months ago Units Reference Range", .1, 0), ("Vitamin D 22 ng/mL 30-100", .1, 1)], ["check"]),
@@ -436,11 +443,44 @@ def test_the_check_page_shows_every_page_in_full_unless_something_on_it_is_hidde
         (tmp_path / f"page-{n}.png").write_bytes(b"picture")
     line = lambda n, on, **more: {"line": n, "page": on, "name": f"Test {n}", "value": "1", "status": "ok", "why": [], "top": 0.2, "bottom": 0.22, **more}
     draft = {"lines": [line(1, 1), line(2, 1), line(3, 2), line(4, 2, hidden=True), line(5, 3)], "unread": [{"page": 3, "text": "secret", "hidden": True}],
-             "saved": [], "file": "report.pdf", "date": "2025-03-14"}
+             "saved": [], "file": "report.pdf", "date": "2025-03-14", "private_pages": [2, 3]}
     text = labreport.page_html(draft, tmp_path)
     assert text.count("class='whole'") == 1 and "<img class='whole' src='page-1.png'" in text
     assert text.count("isn't shown in full") == 2 and "secret" not in text and "Test 4" not in text
     assert text.index("Page 1 of the report") < text.index("Test 1") < text.index("Test 2") < text.index("Test 3")
+
+
+PRIVATE = {"above": ([("Diagnosis: major depression", 60, 700)], "text"), "below": ([("Comment: BRCA1 mutation found, see separate letter.", 60, 200)], "text"),
+           "a heading": ([("BRCA1 GENE PANEL", 60, 400), ("Result follows by mail", 60, 380)], "text"),
+           "over two rows": ([("Comment: family history of breast", 60, 200), ("cancer, see letter", 60, 180)], "text"), "nothing": ([("Example Laboratory", 60, 700)], "text"),
+           "only in the picture": ([], "text"), "a photo": ([], "picture")}
+
+
+@pytest.mark.parametrize("where", PRIVATE)
+def test_a_page_with_a_hidden_subject_in_any_row_is_not_shown_in_full(report, monkeypatch, where):
+    given, how = PRIVATE[where]
+    read = page(TABLE, how=how)
+    read["lines"] += [[text, 0.1, 1 - y / 792, 0.02, 0] for text, x, y in given]
+    if where == "only in the picture":
+        read["seen"].append(["Diagnosis: major depression", 0.1, 0.9, 0.02, 0])
+    report.read["pages"] = [read]
+    look = lambda answer: labreport.folder(answer["ref"].split(":")[1]).joinpath("check.html").read_text()
+    in_full = lambda text: "There is no picture of this page" in text or "class='whole'" in text  # the made-up reading has no picture file
+    report.ctx.config["lab_reports"] = "mac"
+    answer = report()
+    assert in_full(look(answer))
+    report.ctx.config["hidden_categories"] = ["cancer_risk", "mental_health"]  # also when hidden later
+    again = report(ref=answer["ref"])
+    assert in_full(look(again)) == (where == "nothing")
+    assert "depression" not in json.dumps(again) + look(again) and "BRCA1" not in json.dumps(again) + look(again)
+
+
+def test_a_page_with_a_hidden_line_is_private_whatever_hid_it(report):
+    ref = report()["ref"].split(":")[1]
+    draft, hiding = labreport.load(ref), Policy(hidden=frozenset({Category.CANCER_RISK}))
+    assert labreport.private_pages(hiding, draft) == []
+    draft["lines"][0]["hidden"] = True
+    assert labreport.private_pages(hiding, draft) == [1]
 
 
 def test_a_result_that_names_urine_starts_the_question_for_those_below():
