@@ -18,6 +18,9 @@ file's path. You get a page with a picture of each line beside what was read, an
   marked, and none was wrong without a mark. The Mac alone had something wrong in 128 lines, so with `mac` you check every line
   of a picture. In 100 invented PDFs with real text, all 1,500 lines were right. In the 48 of them with plausible values, 47 of
   720 lines were asked about, nearly all because the Mac misread the picture of the page.
+- **A line counts as read only if the page is understood, too.** Results below a heading such as "Urinalysis" are stored as urine and
+  never join your blood results. A value in another column than the others, a page that also lists earlier results, two tables side by
+  side, several days or patients in one file, and "Reactive" or "Detected" alone are always asked about.
 - **Nothing is made up.** A missing day is asked for, a missing unit stays missing, and no test code is added. A result that your
   records already have is not saved twice. Lines that could not be read are listed.
 - **One command takes a report out again,** with its results and the kept copy. You type it, and it needs a code from its preview,

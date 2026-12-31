@@ -54,6 +54,9 @@ The same disclosure appears in the README and the manifest.
 - `/caduceus oura disconnect` deletes `oura/token.json` and `oura/token.lock`. Synced documents stay in the vault.
   `/caduceus erase confirm <code>` deletes both the Oura folder and the stored data. To revoke Oura's access grant, remove
   the app in your Oura account settings. Both commands leave environment and Keychain credentials in place.
+- **Lab reports, with `lab_reports: both`:** the provider of the model that looks at pictures gets the whole picture of every scanned or
+  photographed page: name, date of birth, and also subjects you have hidden in Caduceus. With `mac` it gets only the lines that were
+  read and the file's name. With `off`, the default, nothing is read.
 - **Deleting is up to you.** Caduceus gives the agent no tool that removes an allergy or operation you added, a lab report, or the vault.
   `/caduceus remove <entry>` and `/caduceus erase` first show what would go, with a random code. Only
   `… confirm <code>` deletes, once and within 10 minutes. A single entry must also be unchanged since; erasing always takes everything. The code comes only

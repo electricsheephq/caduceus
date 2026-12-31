@@ -2044,6 +2044,8 @@ def _lab_report_steps(ctx, args, labreport):
             place = labreport.folder(ref)
             return {"needs_rows": True, "pictures": [{"page": n, "path": str(place / f"page-{n}.png")}
                                                      for n, how in draft["pages"] if how == "picture"],
+                    **({"hidden_subjects": "The pictures show the whole page, also subjects the user has hidden. Tell the user before you look, and "
+                                           "don't mention what you see of them."} if policy.describe()["hidden_categories"] or policy.level != "open" else {}),
                     "instruction": "These pages are pictures. Look at them yourself first (vision_analyze reads such a path) and copy "
                                    "every result exactly as printed, then call again with the same report path and rows. Your reading "
                                    "must not depend on the Mac's, so that is shown afterwards. If you can't see them, send rows=[]."}
@@ -2492,7 +2494,8 @@ def _remove_report(ctx, typed: str, ref: str, code: str | None) -> str:
         if not _code_fits(target, code, state):
             return (("That code is not valid, or the report has changed since. Nothing was removed.\n" if code else "")
                     + f"Lab report: {name}\nThis removes the {saved} results saved from it, the kept copy and the check page. A result "
-                    "that another record states too stays. It can't be undone; your own file is not touched. "
+                    "that a hospital's file states too stays. If another lab report has the same results, have that one read again "
+                    "afterwards. It can't be undone; your own file is not touched. "
                     f"To remove it, type: /caduceus remove {target} confirm {_new_code(target, state)}")
         try:
             gone = labreport.remove(store.vault, draft)

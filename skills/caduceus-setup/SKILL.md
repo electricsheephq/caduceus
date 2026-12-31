@@ -60,7 +60,7 @@ For each file:
 This is off until the user switches it on with the plugin setting `lab_reports`. Never change it yourself. Offer it if they
 have such reports, and say both sides in plain words before they choose:
 - **`both` (recommended):** this Mac and your model read a scan or photo separately, so misreads stand out and the user has
-  fewer lines to check. The provider of the model that looks at pictures sees the whole page, with name and date of birth.
+  fewer lines to check. The provider of the model that looks at pictures sees the whole page, with name, date of birth and subjects the user has hidden.
 - **`mac`:** only this Mac sees the picture, and the user checks every line that was read from a picture. This is the choice if the page
   must not leave the Mac as a picture. You still get the lines that were read and the file's name; if a name is printed
   in the row of a result, it can be in there.

@@ -44,6 +44,24 @@ def assemble(parts):
         len(at) + 1, table, len(at) + 1, len(out))
 
 
+def drawn(path, *pages, size=11):
+    """A PDF with real text at given places: each page is a list of (x, y, text), y counted from the bottom of 792."""
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
+    parts = [b"<</Type/Catalog/Pages 2 0 R>>", f"<</Type/Pages/Kids[{kids}]/Count {len(pages)}>>".encode(),
+             b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    for i, page_ in enumerate(pages):
+        escaped = [(x, y, t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")) for x, y, t in page_]
+        stream = "".join(f"BT /F1 {size} Tf {x} {y} Td ({t}) Tj ET\n" for x, y, t in escaped).encode("latin-1")
+        parts += [f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {5 + 2 * i} 0 R/Resources<</Font<</F1 3 0 R>>>>>>".encode(),
+                  b"<</Length %d>>stream\n%s\nendstream" % (len(stream), stream)]
+    path.write_bytes(assemble(parts))
+    return path
+
+
+def table_at(rows, top=640, xs=(60, 230, 320, 450), step=26):
+    return [(x, top - step * i, cell) for i, row in enumerate(rows) for x, cell in zip(xs, row) if cell]
+
+
 def picture(source, target, *how):
     subprocess.run(["sips", "-s", "format", target.suffix[1:].replace("jpg", "jpeg"), "-Z", "2200", *how, str(source), "--out", str(target)],
                    check=True, capture_output=True)
@@ -207,8 +225,84 @@ def test_the_day_is_read_only_if_it_can_mean_one_day(text, day):
     assert labreport.report_date([page(TABLE, collected=text)]) == day
 
 
+def test_a_hidden_text_layer_with_another_day_leaves_the_day_open():
+    text, other = page(TABLE), page(TABLE, collected="Collected: 2024-01-05")
+    assert labreport.report_date([text]) == "2025-03-14" and labreport.report_date([{**text, "seen": other["seen"]}]) is None
+    assert labreport.report_date([{**text, "seen": page(TABLE, collected="Collected: 2O25-O3-I4")["seen"]}]) == "2025-03-14"  # small print
+
+
 def test_two_different_days_leave_the_day_open():
     assert labreport.report_date([page(TABLE), page(TABLE, collected="Collected: 2024-01-05")]) is None
+
+
+# ---------------------------------------------------------------- pages whose layout can deceive
+
+HEAD = [(60, 720, "EXAMPLE LABORATORY (made up)"), (60, 700, "Collected: 2025-03-14")]
+BLOOD = [("Sodium", "140", "mmol/L", "135-145"), ("Chloride", "101", "mmol/L", "98-107"), ("Potassium", "4.4", "mmol/L", "3.5-5.1")]
+FAR = (60, 200, 280, 370, 460)
+LAYOUTS = {
+    "a plain table": ([HEAD + table_at(BLOOD)], {"Sodium": "ok", "Chloride": "ok", "Potassium": "ok"}, ""),
+    "an empty current column": (
+        [HEAD + list(zip(FAR, [666] * 5, ("Test", "Current", "Previous", "Units", "Range"))) + table_at(
+            [("Sodium", "140", "139", "mmol/L", "135-145"), ("Vitamin D", "", "22", "ng/mL", "30-100"), ("Potassium", "4.4", "4.1", "mmol/L", "3.5-5.1")],
+            640, FAR)], {"Vitamin D": "check"}, "earlier results"),
+    "a value in another column, without a header": (
+        [HEAD + table_at([(n, v, "", u, r) for n, v, u, r in BLOOD] + [("Vitamin D", "", "22", "ng/mL", "30-100")], 640, FAR)],
+        {"Sodium": "ok", "Vitamin D": "check"}, "another column"),
+    "half of non-reactive": ([HEAD + table_at([("HIV-1/2 Antibody", "Non-", "", "Non-"), ("Screen", "Reactive", "", "Reactive")], step=13) + table_at(BLOOD, 560)],
+                             {"Screen": "check", "Sodium": "ok"}, "second half"),
+    "half of not detected": ([HEAD + table_at([("HPV 16/18 DNA,", "Not", "", "Not"), ("Genotyping", "Detected", "", "Detected")], step=13) + table_at(BLOOD, 560)],
+                             {"Genotyping": "check", "Sodium": "ok"}, "second half"),
+    "two days on two pages": ([HEAD + table_at(BLOOD), [(60, 700, "Collected: 2024-01-05")] + table_at([("Magnesium", "2.0", "mg/dL", "1.6-2.6")])],
+                              {"Sodium": "check", "Magnesium": "check"}, "more than one day"),
+    "two days in one row": ([[(60, 700, "Collected: 2024-01-05 2025-03-14")] + table_at(BLOOD)], {"Sodium": "check"}, "more than one day"),
+    "two patients": ([HEAD + [(300, 700, "Patient: Jane Example")] + table_at(BLOOD),
+                      HEAD + [(300, 700, "Patient: John Sample")] + table_at([("Magnesium", "2.0", "mg/dL", "1.6-2.6")])],
+                     {"Sodium": "check", "Magnesium": "check"}, "more than one patient"),
+    "two tables side by side": ([HEAD + [(60, 640, "LIPID PANEL"), (60, 614, "Triglycerides")] + table_at(BLOOD[:2], xs=(320, 420, 460, 520))],
+                                {"LIPID PANEL Sodium": "check", "Triglycerides Chloride": "check"}, "far apart"),
+    "the unit before the value": ([HEAD + table_at([(n, u, v, r) for n, v, u, r in BLOOD])], {"Sodium mmol/L": "check"}, "holds a unit"),
+    "the range glued to the unit": ([HEAD + [(60, 640, "Glucose"), (230, 640, "195 mg/dL(70-99)")] + table_at(BLOOD, 600)],
+                                    {"Glucose": "check", "Sodium": "ok"}, "holds a normal range"),
+    "a remark behind the range": ([HEAD + [(60, 640, "Calcium"), (230, 640, "9.4"), (320, 640, "mg/dL"), (400, 640, "8.5-10.5"), (500, 640, "HEM")] + table_at(BLOOD, 600)],
+                                  {"Calcium": "check", "Sodium": "ok"}, "not understood: HEM"),
+    "sentences": ([HEAD + table_at(BLOOD) + [(60, 520, "A fasting glucose of 126 mg/dL"), (60, 500, "Cutoff 50 ng/mL"), (60, 480, "Last result 101 mg/dL 70-99")]],
+                  {"A fasting glucose of": "check", "Cutoff": "check", "Last result": "check", "Sodium": "ok"}, "explanation")}
+
+
+@mac
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_line_is_read_only_if_the_layout_is_understood(data_dir, tmp_path, layout):
+    pages, expected, reason = LAYOUTS[layout]
+    draft = labreport.read(drawn(tmp_path / "r.pdf", *pages))
+    status = {line["name"]: line["status"] for line in draft["lines"]}
+    assert {name: status.get(name) for name in expected} == expected
+    assert all(reason in " ".join(line["why"]) for line in draft["lines"] if expected.get(line["name"]) == "check")
+    assert draft["date"] == (None if "two days" in layout else "2025-03-14")
+
+
+@mac
+def test_results_below_a_urine_heading_never_join_the_blood_results(data_dir, tmp_path):
+    urine = [("Creatinine", "120", "mg/dL", "20-275"), ("Glucose", "15", "mg/dL", "0-15")]
+    path = drawn(tmp_path / "r.pdf", HEAD + table_at([("Glucose", "95", "mg/dL", "70-99")]) + [(60, 600, "URINALYSIS")] + table_at(urine[:1], 574)
+                 + [(60, 540, "MICROSCOPIC")] + table_at(urine[1:], 514) + [(60, 480, "LIPID PANEL")] + table_at([("HDL Cholesterol", "55", "mg/dL", ">40")], 454))
+    found = labreport.merge(labreport.read_on_mac(path, tmp_path)["pages"])[0]
+    assert [(line["name"], line.get("specimen")) for line in found] == [
+        ("Glucose", None), ("Creatinine", "Urine"), ("Glucose", "Urine"), ("HDL Cholesterol", None)]
+    with closing(open_vault()) as vault:
+        for line in found:
+            fhir.ingest(vault, labreport.resource({"ref": "0" * 16, "date": "2025-03-14"}, line), None)
+        assert [p["value"] for p in fhir.observation_series(vault, "Glucose")["points"]] == [95]
+
+
+@mac
+def test_a_scan_with_a_stamp_is_a_picture_and_a_row_only_in_the_picture_is_named(data_dir, tmp_path):
+    page_ = labreport.read_on_mac(drawn(tmp_path / "r.pdf", HEAD + table_at(BLOOD)), tmp_path)["pages"][0]
+    stamp = {**page_, "lines": [["Printed from the patient portal of Example", 0.1, 0.98, 0.01, 0]]}
+    assert labreport.read_as(stamp)["how"] == "picture" and labreport.read_as(page_)["how"] == "text"
+    short = {**page_, "lines": [piece for piece in page_["lines"] if "Chloride" not in piece[0]]}
+    lines, unread = labreport.merge([short])
+    assert "Chloride" not in {line["name"] for line in lines} and ["Chloride" in row["text"] for row in unread] == [True]
 
 
 # ---------------------------------------------------------------- the two readers

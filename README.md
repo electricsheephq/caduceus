@@ -122,7 +122,7 @@ Give your agent the file's path, and Caduceus copies the file into its vault and
 - **Lab reports as PDF, scan or photo** (off by default): set `lab_reports` to `both` (recommended) or `mac` and give your agent the file's path.
   This Mac reads the report without a connection, and your agent gets the lines it found, as with any other answer. With `both`,
   your agent's model looks at scans and photos too, so you have to check fewer lines yourself, and the provider of the model
-  that looks at pictures sees the whole page, with name and date of birth. Choose `mac` if the page must not leave your Mac as
+  that looks at pictures sees the whole page, with name, date of birth and subjects you have hidden. Choose `mac` if the page must not leave your Mac as
   a picture: your agent then gets only the lines that were read (a name printed in such a line too) and the file's name, and you check every line that was read from a
   picture. A photo that you send in the chat reaches the provider in any case. With `mac`, write a few words first and then the
   path, because Hermes attaches a picture if the message starts with its path. This is made for a Mac: on another computer

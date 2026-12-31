@@ -341,6 +341,11 @@ def _same_height(row, rows):
     return near if near and row["top"] < _middle(near) < row["bottom"] else None
 
 
+def _heading(text) -> bool:
+    """A short row about a specimen or a blood panel, and not the first half of a test's name such as "VITAMIN D,25-OH,"."""
+    return len(text.split()) <= 5 and not re.search(r"\d|,$", text) and bool(_NOT_BLOOD.search(text) or _BLOOD.search(text))
+
+
 def _sections(rows, lines, section):
     """For each row the specimen that a heading above it names: (specimen, heading, sure), or None for blood or no heading."""
     out = []
@@ -348,8 +353,8 @@ def _sections(rows, lines, section):
         text = " ".join(row["text"].split())
         if not line and (found := _NOT_BLOOD.search(text)):
             specimen = _SPECIMENS[int(found.lastgroup[1:])][0]
-            section = (specimen, text[:60], len(text.split()) <= 4 and not re.search(r"\d", text))
-        elif not line and section and len(text.split()) <= 5 and _BLOOD.search(text):
+            section = (specimen, text[:60], _heading(text))
+        elif not line and section and _heading(text) and _BLOOD.search(text):
             section = None
         out.append(section)
     return out, section
@@ -436,7 +441,8 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                     text, gap = rows_here[n]["text"], abs(row["bottom"] - rows_here[n]["bottom"])
                     more = side == "below" and re.match(r"[a-z(]", text)
                     if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
-                            re.search(r":|\d/\d", text) or _looks_like_a_result(text)):
+                            re.search(r":|\d/\d", text) or _looks_like_a_result(text)
+                            or text == text.upper() and _heading(text)):
                         lines[-1].setdefault("beside", []).append(f"the row {side}{BESIDE}{text}")
             elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
                 unread.append({"page": page["page"], "text": row["text"]})
