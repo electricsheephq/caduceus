@@ -10,6 +10,7 @@ import importlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -1901,10 +1902,9 @@ def _history(ctx, kind: str, args: dict) -> dict:
             if not history.shown(policy, row):
                 return {"withheld": True, "reason": "hidden by your privacy settings"}
             if row["source"] != "user":
-                raise ToolError("that entry came from imported records; only entries the user added can be corrected "
-                                "or removed here")
-        elif removing:
-            raise ToolError("give the ref of the entry to remove, from caduceus_search")
+                raise ToolError("that entry came from imported records; only entries the user added can be corrected here")
+        elif removing or args.get("undo") is True:
+            raise ToolError("give the ref of the entry, from caduceus_search")
         elif not name:
             raise ToolError("give the name of the " + ("substance" if kind == "allergy" else "operation or procedure"))
         stored = None
@@ -1919,6 +1919,10 @@ def _history(ctx, kind: str, args: dict) -> dict:
             name, when = name or row["name"], when or row["occurred"]
             details = {**stored["details"], **details}
             stored = _history_entry(kind, row["name"], row["occurred"], stored["details"])
+            if args.get("undo") is True and not removing:  # exactly as it was, also without what the correction added
+                if not (before := history.earlier(row)):
+                    raise ToolError("this entry has not been corrected, so there is nothing to undo")
+                name, when, details = before[-1]["name"], before[-1]["occurred"], before[-1]["details"]
         if removing:
             return {"removed": False, "action": "remove", "preview": stored, "user_command": f"/caduceus remove {kind}:{row['id']}",
                     "instruction": "Nothing was removed, and you can't remove it. Show the entry to the user. If they want it gone, "
@@ -2227,38 +2231,67 @@ def capture_tool(ctx, args: dict) -> dict:
 # ---------------------------------------------------------------- /caduceus
 
 _HELP = ("/caduceus [status] | privacy [open|standard] | hide <category> | show <category> | unlock <category> | "
-         "lock <category> | imports | demo | remove <entry> [confirm] | erase [confirm] | oura connect|finish <url>|status|disconnect | help.\n"
+         "lock <category> | imports | demo | remove <entry> [confirm <code>] | erase [confirm <code>] | oura connect|finish <url>|status|disconnect | help.\n"
          "Categories: " + ", ".join(c.value for c in Category) + ".\n"
          "Type these in Hermes chat; there is no `hermes caduceus` shell command.\n"
          "Ask your agent to import a file by its path, or to answer questions from your DNA, Apple Health and records.")
 
 
-def _remove_entry(ctx, ref: str, *, confirm: bool) -> str:
-    """/caduceus remove: the only way to delete an allergy or operation the user added."""
+# Hermes can run text as a command that the user never typed: a page the agent shows may submit it, and so may a shell. So a
+# deletion needs a random code that only the preview shows. Each code is good for one target in the state that was shown.
+_CODES: dict[tuple[str, str], tuple[str, str, float]] = {}
+_CODES_LOCK = threading.Lock()
+_CODE_SECONDS = 600
+
+
+def _new_code(target: str, state: str = "") -> str:
+    code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTUVWXYZ") for _ in range(4))
+    with _CODES_LOCK:
+        _CODES[str(data_dir()), target] = (code, state, time.monotonic() + _CODE_SECONDS)
+    return code
+
+
+def _code_fits(target: str, given: str | None, state: str = "") -> bool:
+    """Every try uses up the open code, so nothing can be guessed or repeated."""
+    with _CODES_LOCK:
+        code, shown, until = _CODES.pop((str(data_dir()), target), ("", "", 0.0))
+    return bool(given and code) and given.upper() == code and shown == state and time.monotonic() < until
+
+
+def _erase_typed(ctx, code: str | None) -> str:
+    """/caduceus erase: `_erase` runs with the code its preview showed; *code* is None without the word confirm."""
+    if code is None or (_erase_targets(data_dir()) and not _code_fits("erase", code)):
+        text = _erase(ctx, confirm=False)
+        return (("That code is not valid. Nothing was erased.\n" if code else "") + text
+                + (f" {_new_code('erase')}" if text.endswith("/caduceus erase confirm") else ""))
+    return _erase(ctx, confirm=True).replace("/caduceus erase confirm again", "/caduceus erase again")
+
+
+def _remove_entry(ctx, ref: str, *, code: str | None) -> str:
+    """/caduceus remove: the only way in Caduceus to delete an allergy or operation the user added."""
     from .health import history
 
     kind, _, key = ref.strip().lower().partition(":")
     with _Store() as store, write_txn(store.vault):
         vault = store.vault
-        row = vault.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (key, kind)).fetchone() if (
-            kind in ("allergy", "procedure") and key.isascii() and key.isdigit()) else None
+        row = vault.execute("SELECT * FROM health_history WHERE id=? AND kind=?", (int(key), kind)).fetchone() if (
+            kind in ("allergy", "procedure") and re.fullmatch(r"[0-9]{1,15}", key)) else None
         if row is None:
             return f"There is no entry {ref!r}. Ask your agent for it: it looks like allergy:3 or procedure:5."
         if not history.shown(policy_for(ctx), row):
-            return "Your privacy settings hide this entry. Show its category first (/caduceus help lists them)."
+            return ("Your privacy settings hide this entry. /caduceus unlock <category> or /caduceus show <category> makes it "
+                    "visible again; /caduceus help lists the categories.")
         if row["source"] != "user":
             return "This entry came from an imported file, so it can't be removed here. Only entries you added can."
-        entry = history.entry_of(row)
-        text = f"{'Allergy or intolerance' if kind == 'allergy' else 'Operation or procedure'}: {entry['name']}"
-        if when := history.when_text(entry):
-            text += f" ({when})"
-        if not confirm:
-            return (f"{text}. Removing it can't be undone, and its earlier versions go too. "
-                    f"To remove it, type: /caduceus remove {kind}:{row['id']} confirm")
+        target, state = f"{kind}:{row['id']}", json.dumps(list(row))
+        if not _code_fits(target, code, state):
+            return (("That code is not valid, or the entry has changed since. Nothing was removed.\n" if code else "")
+                    + history.body(history.entry_of(row)) + "\nRemoving it can't be undone, and its earlier versions go too. "
+                    f"To remove it, type: /caduceus remove {target} confirm {_new_code(target, state)}")
         history.remove(vault, row)
         vault.execute("INSERT INTO audit_event(ts, actor, action, detail_json) VALUES (?,?,?,?)",
-                      (sources.now_iso(), "user", f"{kind}_removed", json.dumps({"ref": f"{kind}:{row['id']}"})))
-    return f"Removed. {text} is no longer stored in Caduceus."
+                      (sources.now_iso(), "user", f"{kind}_removed", json.dumps({"ref": target})))
+    return f"Removed. {row['name']} is no longer stored in Caduceus."
 
 
 def _category_list(ctx, key) -> list[str]:
@@ -2531,13 +2564,13 @@ def command(ctx, raw: str) -> str:
             return "No imports yet."
         return "\n".join(f"#{r['import_run_id']} {r['file']} ({r['kind']}): {r['status']}" for r in runs)
     if sub == "remove":
-        if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2].lower() != "confirm"):
-            return "Usage: /caduceus remove <entry> [confirm], for example /caduceus remove allergy:3. Your agent can name the entry."
-        return _remove_entry(ctx, parts[1], confirm=len(parts) == 3)
+        if not 2 <= len(parts) <= 4 or (len(parts) > 2 and parts[2].lower() != "confirm"):
+            return "Usage: /caduceus remove <entry> [confirm <code>], for example /caduceus remove allergy:3. Your agent can name the entry."
+        return _remove_entry(ctx, parts[1], code=parts[3] if len(parts) == 4 else None)
     if sub == "erase":
-        if len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "confirm"):
-            return "Usage: /caduceus erase [confirm]"
-        return _erase(ctx, confirm=len(parts) == 2)
+        if len(parts) > 3 or (len(parts) > 1 and parts[1].lower() != "confirm"):
+            return "Usage: /caduceus erase [confirm <code>]"
+        return _erase_typed(ctx, code=parts[2] if len(parts) == 3 else "" if len(parts) == 2 else None)
     if sub == "help":
         return _HELP
     if sub != "status":

@@ -13,6 +13,7 @@ from caduceus.core import db, search, sources
 from caduceus.core.policy import Policy
 from caduceus.health import apple, fhir, history, replay
 from caduceus.tools import ToolError
+from typed_commands import with_code
 
 TODAY = date(2026, 12, 1)
 STANDARD = Policy(level="standard")
@@ -327,24 +328,63 @@ def test_only_the_typed_command_removes_and_only_after_confirm(capture, find, fa
     capture(op="allergy", name="latex", confirm=True)
     before = _everything(vault)
     asked = tools.command(fake_ctx, f"remove {ref}")
-    assert "penicillin (2019)" in asked and f"/caduceus remove {ref} confirm" in asked
+    assert "penicillin" in asked and "hives" in asked and "2019" in asked and f"/caduceus remove {ref} confirm " in asked
     for wrong in ("remove", f"remove {ref} yes", f"remove {ref} confirm now", "remove allergy:99 confirm", "remove procedure:1 confirm",
-                  "remove 1 confirm", "remove allergy:1x confirm", "remove allergy: confirm", "remove medication:1 confirm"):
+                  "remove 1 confirm", "remove allergy:1x confirm", "remove allergy: confirm", "remove medication:1 confirm",
+                  f"remove {ref} confirm", f"remove {ref} confirm AAAA", f"remove {ref} confirm {asked[-4:]} x"):
         assert not tools.command(fake_ctx, wrong).startswith("Removed")
     assert _everything(vault) == before  # cancelled or mistyped: the original stays as it was
-    assert tools.command(fake_ctx, f"remove {ref} CONFIRM").startswith("Removed.")
+    assert with_code(lambda line: tools.command(fake_ctx, line), f"remove {ref}").startswith("Removed.")
     assert [e["name"] for e in _entries(vault)] == ["latex"] and find(query="penicillin")["results"] == []
     assert tuple(vault.execute("SELECT actor, action, detail_json FROM audit_event ORDER BY id DESC").fetchone()) == (
         "user", "allergy_removed", json.dumps({"ref": ref}))
 
 
+def test_a_code_is_good_once_for_what_was_shown_and_not_for_long(capture, fake_ctx, vault, monkeypatch):
+    """Hermes can run a line as a command that nobody typed, so "confirm" alone, a guess or an old code must not delete."""
+    say = lambda line: tools.command(fake_ctx, line)
+    code = lambda text: text[-4:]
+    ref = capture(op="allergy", name="penicillin", confirm=True)["ref"]
+    first = code(say(f"remove {ref}"))
+    assert "not valid" in say(f"remove {ref} confirm {'AAAA' if first != 'AAAA' else 'BBBB'}")
+    assert "not valid" in say(f"remove {ref} confirm {first}")  # a wrong guess ends the open code
+    shown = code(say(f"remove {ref}"))
+    capture(op="allergy", ref=ref, name="latex", confirm=True)  # the agent corrects it before the user confirms
+    assert "not valid" in say(f"remove {ref} confirm {shown}") and [e["name"] for e in _entries(vault)] == ["latex"]
+    late = code(say(f"remove {ref}"))
+    now = ops.time.monotonic()
+    with monkeypatch.context() as later:
+        later.setattr(ops.time, "monotonic", lambda: now + 601)
+        assert "not valid" in say(f"remove {ref} confirm {late}")
+    good = code(say(f"remove {ref}"))
+    assert say(f"remove {ref} confirm {good.lower()}").startswith("Removed.")
+    again = capture(op="allergy", name="nickel", confirm=True)["ref"]  # may get the same number
+    assert not say(f"remove {again} confirm {good}").startswith("Removed.") and [e["name"] for e in _entries(vault)] == ["nickel"]
+
+
+def test_one_code_does_not_open_another_door(capture, fake_ctx, data_dir):
+    say = lambda line: tools.command(fake_ctx, line)
+    one, two = (capture(op="allergy", name=n, confirm=True)["ref"] for n in ("penicillin", "latex"))
+    code = say(f"remove {one}")[-4:]
+    assert not say(f"remove {two} confirm {code}").startswith("Removed") and not say(f"erase confirm {code}").startswith("Erased")
+    for line in ("erase confirm", "erase confirm AAAA"):
+        assert "cannot be undone" in say(line) and (data_dir / "vault.db").exists()
+    open_code = say("erase")[-4:]
+    say(f"erase confirm {'AAAA' if open_code != 'AAAA' else 'BBBB'}")
+    assert "not valid" in say(f"erase confirm {open_code}")  # a wrong guess ended it
+    last = say("erase")[-4:]
+    assert say(f"erase confirm {last}").startswith("Erased")
+    capture(op="allergy", name="nickel", confirm=True)
+    assert "not valid" in say(f"erase confirm {last}") and (data_dir / "vault.db").exists()  # used once, also for a new vault
+
+
 def test_the_command_leaves_imported_and_hidden_entries_alone(load, capture, find, fake_ctx, vault):
     load(_allergy())
     imported = find(kinds=["allergy"])["results"][0]["ref"]
-    assert "imported file" in tools.command(fake_ctx, f"remove {imported} confirm")
+    assert "imported file" in with_code(lambda line: tools.command(fake_ctx, line), f"remove {imported}")
     hidden = capture(op="procedure", name="vasectomy", confirm=True)["ref"]
     fake_ctx.config["privacy_level"] = "standard"
-    reply = tools.command(fake_ctx, f"remove {hidden} confirm")
+    reply = with_code(lambda line: tools.command(fake_ctx, line), f"remove {hidden}")
     assert "privacy settings hide" in reply and "vasectomy" not in reply
     assert len(_entries(vault)) == 1 and len(_entries(vault, "procedure")) == 1
 
@@ -361,8 +401,28 @@ def test_a_correction_keeps_every_earlier_version_until_the_user_removes_it(capt
     assert all(v["recorded"] for v in versions)
     assert [e["name"] for e in _entries(vault)] == ["amoxicillin"]  # one entry, in its newest version
     assert "penicillin" not in str(find(kinds=["allergy"])["results"])
-    tools.command(fake_ctx, f"remove {ref} confirm")
+    with_code(lambda line: tools.command(fake_ctx, line), f"remove {ref}")
     assert "penicillin" not in str(_everything(vault))
+
+
+def test_undo_puts_back_exactly_what_a_correction_changed_or_added(capture, find, vault):
+    ref = capture(op="allergy", name="penicillin", confirm=True)["ref"]
+    with pytest.raises(ToolError, match="nothing to undo"):
+        capture(op="allergy", ref=ref, undo=True, confirm=True)
+    with pytest.raises(ToolError, match="give the ref"):
+        capture(op="allergy", name="penicillin", undo=True)
+    first = _entries(vault)[0]
+    capture(op="allergy", ref=ref, reaction="anaphylaxis", date="2019", text="told by phone", confirm=True)
+    before = _everything(vault)
+    asked = capture(op="allergy", ref=ref, undo=True)
+    assert asked["needs_confirmation"] and "reaction" not in asked["preview"] and asked["stored"]["reaction"] == "anaphylaxis"
+    assert _everything(vault) == before
+    done = capture(op="allergy", ref=ref, undo=True, reaction="ignored", confirm=True)
+    now = _entries(vault)[0]
+    assert done["updated"] and [now[k] for k in ("name", "occurred", "details")] == [first[k] for k in ("name", "occurred", "details")]
+    assert "anaphylaxis" not in str(find(kinds=["allergy"])["results"])
+    capture(op="allergy", ref=ref, undo=True, confirm=True)  # an undo can be undone
+    assert _entries(vault)[0]["details"]["reaction"] == "anaphylaxis" and len(find(ref=ref)["earlier_versions"]) == 3
 
 
 def test_an_earlier_version_about_a_hidden_subject_hides_the_entry(capture, find, fake_ctx):
@@ -388,7 +448,7 @@ def test_correct_and_remove_own_entry(capture, find, fake_ctx, vault):
     fixed = capture(op="procedure", ref=ref, date="2019", confirm=True)
     assert fixed["updated"] and fixed["ref"] == ref and fixed["body_site"] == "left" and "approximate" not in fixed
     assert find(kinds=["procedure"])["results"][0]["date"] == "2019"
-    assert tools.command(fake_ctx, f"remove {ref} confirm").startswith("Removed.")
+    assert with_code(lambda line: tools.command(fake_ctx, line), f"remove {ref}").startswith("Removed.")
     assert find(query="hernia")["results"] == [] and _entries(vault, "procedure") == []
     assert "hernia" not in str([tuple(r) for r in vault.execute("SELECT * FROM audit_event")])
 
@@ -685,7 +745,7 @@ def test_counts_erase_and_demo(load, capture, fake_ctx, vault, data_dir):
     preview = ops.command(fake_ctx, "erase")
     assert "1 allergies or intolerances, 1 operations or procedures" in preview
     vault.close()
-    assert ops.command(fake_ctx, "erase confirm").startswith("Erased") and not (data_dir / "vault.db").exists()
+    assert with_code(lambda line: ops.command(fake_ctx, line), "erase").startswith("Erased") and not (data_dir / "vault.db").exists()
 
 
 @pytest.fixture

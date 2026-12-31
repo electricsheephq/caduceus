@@ -4,16 +4,20 @@ All notable changes to Caduceus are recorded here. Versions follow [Semantic Ver
 
 ## 0.14.3 — 2027-01-01
 
-**Only you can remove an allergy or operation that you added.** Until now, your agent could do it by passing the confirmation
-itself, and the entry was gone for good. A maintainer of the Hermes catalog pointed that out.
+**Removing an allergy or operation that you added is up to you alone.** Until now, your agent could do it by passing the
+confirmation itself, and the entry was gone for good. A maintainer of the Hermes catalog pointed that out.
 
-- **Your agent now only names the command,** such as `/caduceus remove allergy:3`. You type it, see the entry, and confirm by
-  typing it again with `confirm`. Without that, nothing changes.
+- **Your agent now only names the command,** such as `/caduceus remove allergy:3`. You type it, and it shows the entry and a
+  random code. Only the same command with `confirm` and that code removes it, within 10 minutes and only if the entry hasn't
+  changed since.
+- **`/caduceus erase` needs a code now, too.** `/caduceus erase confirm` alone only shows the preview again. Hermes can run a
+  line as a command that you never typed, for example from a page your agent shows you; without the code, that does nothing.
 - **A correction keeps the earlier version.** Before, it replaced it. Your agent can show what an entry said before, and
-  put a wrong correction right. If you remove the entry, its earlier versions go too.
+  undo a wrong correction. If you remove the entry, its earlier versions go too.
 - **A changed dose keeps the old one** in the audit trail of your vault.
 
-**Known limits:** versions from before this release that a correction replaced are gone. Entries from imported files can only
+**Known limits:** an agent that may use a shell can still read the code or change the files directly. Versions from before this
+release that a correction replaced are gone. Entries from imported files can only
 be changed by a new file, as before.
 
 ## 0.14.2 — 2026-12-31

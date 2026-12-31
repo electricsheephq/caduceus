@@ -11,6 +11,7 @@ from caduceus.core.policy import Policy
 from caduceus.genome.dtc import import_dtc
 from caduceus.health import fhir, hae
 from caduceus.knowledge import pack as knowledge
+from typed_commands import with_code
 
 
 def _bundle(*resources):
@@ -231,7 +232,7 @@ def test_erase_preview_and_confirmation_name_all_schedules(data_dir, days):
     (data_dir / "vault.db").write_bytes(b"synthetic damaged vault")
     ctx = FakeCtx({} if days is None else {"hae_backfill_days": days})
     preview = ops.command(ctx, "erase")
-    confirm = ops.command(ctx, "erase confirm")
+    confirm = with_code(lambda line: ops.command(ctx, line), "erase")
     for text in (preview, confirm):
         assert "Schedules armed with /blueprint keep running" in text
         assert "next research watch starts a new vault" in text

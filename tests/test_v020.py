@@ -11,6 +11,7 @@ from caduceus import tools
 from caduceus.core import jobs
 from caduceus.core.db import write_txn
 from caduceus.health.trends import recompute_rollups, trend
+from typed_commands import with_code
 
 
 def _seed(root):
@@ -38,7 +39,7 @@ def test_erase_preview_deletes_nothing(data_dir, vault):
 def test_erase_confirm_removes_only_caduceus_files(data_dir):
     _seed(data_dir)
     ctx = FakeCtx({"privacy_level": "standard"})
-    text = tools.command(ctx, "erase confirm")
+    text = with_code(lambda line: tools.command(ctx, line), "erase")
     assert text.startswith("Erased the Caduceus vault")
     assert "notes.txt" in text
     assert sorted(p.name for p in data_dir.iterdir()) == ["notes.txt"]
@@ -51,7 +52,7 @@ def test_erase_never_follows_a_symlinked_folder(data_dir, tmp_path):
     (outside / "keep.txt").write_text("keep")
     (data_dir / "vault.db").write_bytes(b"x")
     (data_dir / "sources").symlink_to(outside, target_is_directory=True)
-    text = tools.command(FakeCtx(), "erase confirm")
+    text = with_code(lambda line: tools.command(FakeCtx(), line), "erase")
     assert not (data_dir / "sources").exists() and (outside / "keep.txt").read_text() == "keep"
     assert "sources was a link: only the link was removed" in text
 
@@ -98,12 +99,12 @@ def test_erase_refuses_while_a_job_is_being_prepared(data_dir):
     worker.start()
     try:
         assert entered.wait(5)
-        assert "still running" in tools.command(FakeCtx(), "erase confirm")
+        assert "still running" in with_code(lambda line: tools.command(FakeCtx(), line), "erase")
         assert (data_dir / "vault.db").exists()
     finally:
         release.set()
         worker.join(5)
-    assert tools.command(FakeCtx(), "erase confirm").startswith("Erased")
+    assert with_code(lambda line: tools.command(FakeCtx(), line), "erase").startswith("Erased")
 
 
 def test_new_jobs_wait_until_an_erase_finishes(data_dir):
@@ -123,21 +124,21 @@ def test_erase_refuses_while_a_job_runs(data_dir):
     release = threading.Event()
     assert jobs.submit("v020-test-job", release.wait, wait_s=0)["state"] == "running"
     try:
-        text = tools.command(FakeCtx(), "erase confirm")
+        text = with_code(lambda line: tools.command(FakeCtx(), line), "erase")
         assert "still running" in text
         assert (data_dir / "vault.db").exists() and (data_dir / "sources").exists()
     finally:
         release.set()
         assert jobs.join("v020-test-job", timeout=5)
-    assert tools.command(FakeCtx(), "erase confirm").startswith("Erased")
+    assert with_code(lambda line: tools.command(FakeCtx(), line), "erase").startswith("Erased")
 
 
 def test_erase_usage_and_help():
-    assert tools.command(FakeCtx(), "erase now") == "Usage: /caduceus erase [confirm]"
-    assert "erase [confirm]" in tools.command(FakeCtx(), "help")
+    assert tools.command(FakeCtx(), "erase now") == "Usage: /caduceus erase [confirm <code>]"
+    assert "erase [confirm <code>]" in tools.command(FakeCtx(), "help")
     ctx = FakeCtx()
     load_plugin_package().register(ctx)
-    assert "erase [confirm]" in ctx.commands["caduceus"]["args_hint"]
+    assert "erase [confirm <code>]" in ctx.commands["caduceus"]["args_hint"]
 
 
 def test_companion_metrics_convert_units(samples):
@@ -213,7 +214,7 @@ def test_erase_clears_watch_results_kept_in_memory(data_dir):
     with ops._WATCH_LOCK:
         ops._WATCH_PENDING.append({"result": {"new_items": ["from the old vault"]}})
     try:
-        assert tools.command(FakeCtx(), "erase confirm").startswith("Erased")
+        assert with_code(lambda line: tools.command(FakeCtx(), line), "erase").startswith("Erased")
         with ops._WATCH_LOCK:
             assert ops._WATCH_PENDING == []
     finally:
