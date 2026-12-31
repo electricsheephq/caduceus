@@ -161,12 +161,14 @@ TOOLS = (
             "undo": {"type": "boolean", "description": "op=allergy or procedure with ref: put back what the entry said before its last correction."},
             "rows": {"type": "array", "maxItems": 400, "description": "op=lab_report: your own reading of the pictures, exactly as printed, "
                      "made before you see the Mac's.", "items": {"type": "object", "properties": {
-                         "page": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR},
+                         "page": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR,
+                         "specimen": {"type": "string", "description": "Only if a heading above it says so, such as Urinalysis: urine."}},
                          "required": ["name", "value"]}},
             "checked": {"type": "array", "items": {"type": "integer"}, "description": "op=lab_report: lines the user compared with the report."},
             "skip": {"type": "array", "items": {"type": "integer"}, "description": "op=lab_report: lines the user does not want saved."},
             "fixes": {"type": "array", "description": "op=lab_report: the user's corrections.", "items": {"type": "object", "properties": {
-                "line": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR}, "required": ["line"]}},
+                "line": {"type": "integer"}, "name": STR, "value": STR, "unit": STR, "range": STR, "flag": STR,
+                "specimen": {"type": "string", "description": "What the user says it is from: blood, urine, stool ..."}}, "required": ["line"]}},
             "text": STR,
             "topics": STRS,
             "confirm": {"type": "boolean"},

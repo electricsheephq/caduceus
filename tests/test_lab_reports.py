@@ -281,18 +281,66 @@ def test_a_line_is_read_only_if_the_layout_is_understood(data_dir, tmp_path, lay
     assert draft["date"] == (None if "two days" in layout else "2025-03-14")
 
 
-@mac
-def test_results_below_a_urine_heading_never_join_the_blood_results(data_dir, tmp_path):
-    urine = [("Creatinine", "120", "mg/dL", "20-275"), ("Glucose", "15", "mg/dL", "0-15")]
-    path = drawn(tmp_path / "r.pdf", HEAD + table_at([("Glucose", "95", "mg/dL", "70-99")]) + [(60, 600, "URINALYSIS")] + table_at(urine[:1], 574)
-                 + [(60, 540, "MICROSCOPIC")] + table_at(urine[1:], 514) + [(60, 480, "LIPID PANEL")] + table_at([("HDL Cholesterol", "55", "mg/dL", ">40")], 454))
-    found = labreport.merge(labreport.read_on_mac(path, tmp_path)["pages"])[0]
-    assert [(line["name"], line.get("specimen")) for line in found] == [
-        ("Glucose", None), ("Creatinine", "Urine"), ("Glucose", "Urine"), ("HDL Cholesterol", None)]
+@pytest.mark.parametrize("text", ["URINALYSIS", "Urinalysis, Complete", "Diagnosis: Urinary tract infection", "Specimens received: Blood, Urine", "UA", "HARNSTATUS", "Stuhl",
+                                  "BAL FLUID", "24-HOUR COLLECTION", "Ordered Items: CBC; Lipid Panel; Urinalysis, Routine"])
+def test_below_any_word_about_another_specimen_the_user_says_what_a_result_is_from(report, text):
+    """Where such a section begins and ends can't be read for sure: "CHEMISTRY" can be a part of it or its end."""
+    report.read["pages"] = [page([("Sodium", "140", "mmol/L", "135-145"), (text, "", "", ""), ("Creatinine", "120", "mg/dL", "20-275"),
+                                  ("CHEMISTRY", "", "", ""), ("Glucose", "15", "mg/dL", "0-15"), ("TUMOR MARKERS", "", "", ""), ("PSA", "1.2", "ng/mL", "0-4")]),
+                            {**page([("Chloride", "101", "mmol/L", "98-107")]), "page": 2}]
+    answer = report()
+    lines, ref = by_name(answer), answer["ref"]
+    asked = ["Creatinine", "Glucose", "PSA", "Chloride"]
+    assert lines["Sodium"]["status"] == "ok" and [lines[n]["status"] for n in asked] == ["check"] * 4 and "specimen" in answer["instruction"]
+    numbers = {n: lines[n]["line"] for n in asked}
+    assert "blood, urine or something else" in report(ref=ref, confirm=True, checked=[numbers["Glucose"]])["error"] and stored() == {}
+    assert "specimen must be" in report(ref=ref, fixes=[{"line": numbers["Glucose"], "specimen": "wood"}])["error"]
+    told = [{"line": numbers[n], "specimen": "blood" if n in ("PSA", "Chloride") else "random urine"} for n in asked]
+    fixed = by_name(report(ref=ref, fixes=told))
+    assert fixed["Creatinine"]["specimen"] == "Urine" and "specimen" not in fixed["PSA"]
+    report(ref=ref, confirm=True, checked=list(numbers.values()))
     with closing(open_vault()) as vault:
-        for line in found:
-            fhir.ingest(vault, labreport.resource({"ref": "0" * 16, "date": "2025-03-14"}, line), None)
-        assert [p["value"] for p in fhir.observation_series(vault, "Glucose")["points"]] == [95]
+        fhir.ingest(vault, hospital(id="h9", code={"text": "Creatinine"}, valueQuantity={"value": 0.9, "unit": "mg/dL"}), None)
+        assert [p["value"] for p in fhir.observation_series(vault, "Creatinine")["points"]] == [0.9]
+        assert [p["value"] for p in fhir.observation_series(vault, "PSA")["points"]] == [1.2]
+
+
+def test_what_the_agent_read_below_a_heading_is_asked_too(report):
+    rows = [{"page": 1, "name": n, "value": v, "unit": u, "range": r} for n, v, u, r in BLOOD]
+    lines, _ = labreport.merge([page(BLOOD, how="picture")], [*rows, {"name": "Creatinine", "value": "120", "unit": "mg/dL", "specimen": "urine"}])
+    status = {x["name"]: x for x in lines}
+    assert status["Sodium"]["status"] == "ok" and status["Creatinine"]["specimen"] == "Urine" and labreport.asks_specimen(status["Creatinine"])
+    lines, _ = labreport.merge([page([*BLOOD, ("URINALYSIS", "", "", "")], how="picture")], [*rows, {"name": "Creatinine", "value": "120", "unit": "mg/dL"}])
+    assert [labreport.asks_specimen(x) for x in lines if x["name"] == "Creatinine"] == [True]  # the Mac saw the heading, the agent the result
+
+
+def test_letters_for_a_damaged_sample_are_asked_about_also_on_every_line():
+    lines, _ = labreport.merge([page([(n, v, u, f"{r} HEM") for n, v, u, r in BLOOD])])
+    assert {x["status"] for x in lines} == {"check"}
+    assert {x["status"] for x in labreport.merge([page([(n, v, u, f"{r} EN") for n, v, u, r in BLOOD])])[0]} == {"ok"}
+
+
+@pytest.mark.parametrize("names, people", [
+    (("Patient: Jane Example", "Patient Name: EXAMPLE, JANE", "Name: Jane Marie Example"), 1), (("Patient: Jane Example", "Physician Name: Dr Sample"), 1),
+    (("Facility Name: Example Lab",), 0), (("Patient: Jane Example", "Patient: John Sample"), 2)])
+def test_one_person_written_in_several_ways_is_one(names, people):
+    assert labreport.report_people([page(TABLE, collected=name) for name in names]) == people
+
+
+def test_days_that_can_be_read_in_two_ways_still_count_as_days():
+    two = [page(TABLE, collected=f"Collected: {day}") for day in ("03/04/2025", "05/06/2025")]
+    assert labreport.report_days(two) == {"03/04/2025", "05/06/2025"} and labreport.report_date(two) is None
+
+
+EARLIER = {
+    "two dates in the header": [("", "03/14/2025", "01/05/2024", "Range")], "previous above result": [("", "", "Previous", ""), ("Test", "Result", "Result", "Range")],
+    "a row with two values": [("Magnesium", "2.0", "1.9", "1.6-2.6")], "baseline": [("Test", "Result", "Baseline", "Range")], "a second result": [("Test", "Result 1", "Result 2", "Range")]}
+
+
+@pytest.mark.parametrize("header", EARLIER)
+def test_a_page_with_earlier_results_is_asked_about(header):
+    lines, _ = labreport.merge([page([*EARLIER[header], *BLOOD]), {**page([("Calcium", "9.4", "mg/dL", "8.5-10.5")]), "page": 2}])
+    assert {x["status"] for x in lines} == {"check"} and all("earlier results" in " ".join(x["why"]) for x in lines) and len(lines) == 4
 
 
 @mac

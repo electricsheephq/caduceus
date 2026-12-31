@@ -56,24 +56,24 @@ _CELLS = re.compile(r"(?:c[eé]l\w*)?/(?:[uµμ]l|mm3|mm³|cumm)", re.I)
 _NOT_ESTABLISHED = re.compile(r"not estab(?:\.|lished)?(?=\s|$)", re.I)
 # Words of the explanations that laboratories print under a result.
 _EXPLAINS = re.compile(r"deficien|optimal|desirable|target|goal|\brisk|reference|\brange|diabet|borderline|therapeutic|interpret|should|"
-                       r"consistent|suggest|cut-?off|critical|previous|vorwert|vorbefund|^last\b|\bof$|(?<!egfr )\bif\b|\bfor\b|\b(?:fe)?males?\b|\badults?\b|\bchildren\b|trimester|\bstage\b|tanner", re.I)
+                       r"consistent|suggest|cut-?off|critical|\blimit|previous|\bprev\b|\bold$|^normal$|vorwert|vorbefund|^last\b|\bof$|\bpanel\b|\bprofile\b|(?<!egfr )\bif\b|\bfor\b|\b(?:fe)?males?\b|\badults?\b|\bchildren\b|trimester|\bstage\b|tanner", re.I)
 _NO_TEST = re.compile(r"\b(?:age|dob|born|birth|phone|tel|fax|page|patient|id|mrn|account|accession|address|street|zip|room|order|"
                       r"collected|received|reported|printed|date|(?<!thrombin )(?<!thromboplastin )(?<!bleeding )(?<!clotting )time|specimen|sample)\b", re.I)
-_DATE_LABEL = re.compile(r"\b(?:collected|collection|drawn|draw date|date of service|specimen date|sample date)\b", re.I)
-# Headings of results that are not from blood. Only a heading that names blood or a blood panel ends such a section.
-_SPECIMENS = (("Urine", r"urin\w*"), ("Cerebrospinal fluid", r"csf|cerebrospinal(?: fluid)?"), ("Stool", r"stool|fa?ec(?:es|al)"),
-              ("Saliva", r"saliva\w*"), ("Semen", r"semen|seminal"), ("Sputum", r"sputum"), ("Sweat", r"sweat"), ("Swab", r"swab"),
-              ("Body fluid", r"(?:synovial|pleural|peritoneal|pericardial|amniotic|joint|body) fluid|ascit\w*"))
+_DATE_LABEL = re.compile(r"\b(?:collected|collection(?! volume)(?=\s*(?:date|time|:|on\b))|drawn|draw date|date of service|specimen date|sample date)\b", re.I)
+# Whatever names a specimen other than blood. Where such a section begins and ends can't be read for sure, so from its first
+# mention on the user says for each result what it is from.
+_SPECIMENS = (("Urine", r"urin\w*|u/?a|orina|harn\w*|24[- ]?h(?:ou)?rs?(?: collection)?|void"), ("Cerebrospinal fluid", r"csf|cerebrospinal(?: fluid)?|liquor"),
+              ("Stool", r"stool|fa?ec(?:es|al)|stuhl\w*"), ("Saliva", r"saliva\w*"), ("Semen", r"semen|seminal"), ("Sweat", r"sweat"),
+              ("Body fluid", r"(?:\w+ )?fluid|ascit\w*|sputum|swab|smear|wound|abscess|drainage"))
 _NOT_BLOOD = re.compile("|".join(rf"\b(?P<s{i}>{words})\b" for i, (_, words) in enumerate(_SPECIMENS)), re.I)
-_BLOOD = re.compile(r"\b(?:blood|serum|plasma|cbc|ha?ematology|chemistry|metabolic|lipids?|thyroid|coagulation|iron|hepatic|liver|electrolytes?|"
-                    r"vitamins?|hormones?|serology|immunology)\b", re.I)
 _HEADER = re.compile(r"\b(?:test|analyte|component|result|value|units?|range|reference|flag|current|ergebnis|einheit)\b", re.I)
-_EARLIER_COLUMN = re.compile(r"\b(?:previous|prior|last|earlier|historical?|vorwert|vorbefund)\b", re.I)
+_EARLIER_COLUMN = re.compile(r"\b(?:prev(?:ious)?|prior|last|earlier|historical?|history|baseline|old|before|trend|anterior|pr[eé]c[eé]dent|vorwert|vorbefund|result 2)\b", re.I)
 # Half of "Non-Reactive" or "Not Detected" says the opposite of the whole, so such a word alone is always asked about.
 _HALF = re.compile(r"reactive|detected|present|seen", re.I)
-_CONCENTRATION = re.compile(r"(?<!\S)(?:[munpfkµμ]?(?:g|mol|eq|iu|u)|cells?|[x×]?10\S*)/(?:[dmuµμ]?l|mm3|hpf|lpf|hr?|min|kg)(?!\w)", re.I)
+_CONCENTRATION = re.compile(r"(?<!\S)(?:(?:[munpfkµμ]?(?:g|mol|eq|iu|u)|cells?|[km]|[x×]?10\S*)/(?:[dmuµμ]?l|mm3|hpf|lpf|hr?|min|kg)(?!\w)|(?:fl|pg|mmhg)$)", re.I)
+_DAMAGED = re.compile(r"HEM|HMZ|LIP|ICT|QC|QNS|CAN|OLD|REP|CON", re.I)
 _REMARK = re.compile(r"(?!CH|CL|ABN|POS|NEG|TNP|QNS|DNR)[A-Z][A-Z0-9]{1,2}")
-_PATIENT = re.compile(r"\b(?:patient(?: name)?|name)\s*:\s*([^:|]{3,60}?)(?=\s{2,}|\s+\w+\s*:|$)", re.I)
+_PATIENT = re.compile(r"(?:^|\bpatient(?:'s)? )name\s*:\s*([^:|]{3,60}?)(?=\s+\w+\s*:|\s+\w+ \w+\s*:|$)|\bpatient\s*:\s*([^:|]{3,60}?)(?=\s+\w+\s*:|$)", re.I)
 _MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
 
 
@@ -309,7 +309,9 @@ def correct(line, new, flags_used) -> None:
     range" must not turn that range into a result."""
     settled = doubts(line) if _value(new)[:2] != _value(line)[:2] else _SETTLED
     stays = [why for why in line["why"] if why not in settled and why != "corrected by the user"
-             and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"]))]
+             and not (BESIDE in why and _alike(new["name"]) != _alike(line["name"])) and not (WHICH in why and "specimen" in new)]
+    if "specimen" in new:
+        line["specimen"] = new["specimen"]
     line.update({k: new[k] for k in ("name", "value", "unit", "range", "flag")})
     left = list(dict.fromkeys(stays + doubts(line, flags_used)))
     doubtful = any(why != "no unit" for why in left)  # then an earlier yes to this line doesn't cover it any more
@@ -331,6 +333,23 @@ def _differences(one, two) -> list[str]:
     return [part for part, equal in same.items() if not equal]
 
 
+WHICH = "it isn't known if this result is from blood or from another specimen. The report names one above: "
+
+
+def asks_specimen(line) -> bool:
+    """Whether the user still has to say what a result is from. A mere "checked" doesn't answer that."""
+    return any(why.startswith(WHICH) for why in line["why"])
+
+
+def specimen_of(text) -> str | None:
+    """"Urine" for "urine, random"; None for blood; an error for anything else."""
+    if found := _NOT_BLOOD.search(str(text)):
+        return _SPECIMENS[int(found.lastgroup[1:])][0]
+    if re.search(r"\b(?:blood|serum|plasma)\b", str(text), re.I):
+        return None
+    raise ReportError("specimen must be blood, urine, stool, saliva, cerebrospinal fluid or another body fluid")
+
+
 def _middle(row) -> float:
     return (row["top"] + row["bottom"]) / 2
 
@@ -342,52 +361,41 @@ def _same_height(row, rows):
 
 
 def _heading(text) -> bool:
-    """A short row about a specimen or a blood panel, and not the first half of a test's name such as "VITAMIN D,25-OH,"."""
-    return len(text.split()) <= 5 and not re.search(r"\d|,$", text) and bool(_NOT_BLOOD.search(text) or _BLOOD.search(text))
+    """A short row about another specimen: never the other half of a test's name."""
+    return len(text.split()) <= 5 and bool(_NOT_BLOOD.search(text))
 
 
-def _sections(rows, lines, section):
-    """For each row the specimen that a heading above it names: (specimen, heading, sure), or None for blood or no heading."""
-    out = []
+def _lists_earlier(rows, lines) -> bool:
+    """Whether a page shows earlier results, too: two days or a word such as "Previous" in a header, or a row with two values."""
+    plain = lambda text: bool(re.fullmatch(rf"{_NUM}(?:\s?(?:HH|LL|H|L|A|\*))?", text.strip()))  # ">60" in its own column is a range
     for row, line in zip(rows, lines):
-        text = " ".join(row["text"].split())
-        if not line and (found := _NOT_BLOOD.search(text)):
-            specimen = _SPECIMENS[int(found.lastgroup[1:])][0]
-            section = (specimen, text[:60], _heading(text))
-        elif not line and section and _heading(text) and _BLOOD.search(text):
-            section = None
-        out.append(section)
-    return out, section
+        cells = [text for text, *_ in row["boxes"][1:]]
+        if sum(map(plain, cells)) > 1 or not line and re.search(rf"\s{_NUM}\s+{_NUM}\s+[A-Za-zµμ%]\S*/", row["text"]):
+            return True
+        if not line and (len({day for day in _DAYLIKE.findall(row["text"])}) > 1 and not _DATE_LABEL.search(row["text"])
+                         or _HEADER.search(row["text"]) and _EARLIER_COLUMN.search(row["text"])
+                         or len(row["text"].split()) <= 3 and _EARLIER_COLUMN.match(row["text"])):
+            return True
+    return False
 
 
 def _columns(rows, lines) -> list[list[str]]:
     """What speaks against the place of each value on the page: another column than the others, or two tables side by side."""
-    heads, places, why = [], [], [[] for _ in rows]
+    places, why = [], [[] for _ in rows]
     for row, line in zip(rows, lines):
-        boxes = row["boxes"]
-        if not line and _HEADER.search(row["text"]) and _EARLIER_COLUMN.search(row["text"]):
-            heads = [(x, bool(_EARLIER_COLUMN.search(text))) for text, x, _ in boxes]
-        place = None
-        if line:
-            printed = re.sub(r"\s", "", line["value"]).casefold()
-            place = next((i for i, (text, _, _) in enumerate(boxes) if i and re.sub(r"\s", "", text).casefold().startswith(printed)), None)
-        places.append((place, heads))
-    known = [rows[i]["boxes"][place][1] for i, (place, _) in enumerate(places) if place is not None]
-    usual = statistics.median(known) if len(known) > 2 else None
-    for i, (row, line) in enumerate(zip(rows, lines)):
-        if not line:
-            continue
-        place, above = places[i]
-        boxes = row["boxes"]
-        if any(earlier for _, earlier in above):
-            nearest = min(above, key=lambda h: abs(h[0] - boxes[place][1])) if place is not None else (0, True)
-            if nearest[1] or len(above) < 2:
-                why[i].append("the page also lists earlier results, and this value may be one of them")
+        printed = re.sub(r"\s", "", line["value"]).casefold() if line else None
+        places.append(next((i for i, (text, *_) in enumerate(row["boxes"]) if i and re.sub(r"\s", "", text).casefold().startswith(printed)), None)
+                      if line else None)
+    known = [rows[i]["boxes"][place] for i, place in enumerate(places) if place is not None]
+    left, right = (statistics.median(edge) if len(edge) > 2 else None for edge in ([b[1] for b in known], [b[2] for b in known if b[2] is not None]))
+    for i, (row, place) in enumerate(zip(rows, places)):
         if place is None:
             continue
-        if usual is not None and abs(boxes[place][1] - usual) > 0.06:
+        boxes = row["boxes"]
+        _, start, end = boxes[place]
+        if left is not None and abs(start - left) > 0.06 and (end is None or right is None or abs(end - right) > 0.06):
             why[i].append("the value stands in another column than the others")
-        if any(end is not None and start - end > 0.05 for (_, _, end), (_, start, _) in zip(boxes[:place], boxes[1:place])):
+        if any(stop is not None and begin - stop > 0.025 for (_, _, stop), (_, begin, _) in zip(boxes[:place], boxes[1:place])):
             why[i].append("its name is made of parts that stand far apart")
     return why
 
@@ -403,7 +411,7 @@ def read_as(page) -> dict:
 
 def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
     """All lines of the report, each with ``status`` ok or check and the reasons, and the rows that could not be placed."""
-    lines, unread, places, section = [], [], [], None
+    lines, unread, places, other_specimen, earlier = [], [], [], None, False
     for page in pages:
         rows_here = visual_rows(page)
         if page["how"] == "picture":
@@ -412,7 +420,8 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         seen = visual_rows({"how": "picture", "lines": page["seen"]}) if "seen" in page else None
         found = [(row, _line_of(row, page["how"])) for row in rows_here]
         told = [line for _, line in found]
-        sections, section = _sections(rows_here, told, section)
+        looked = rows_here if seen is None else [*rows_here, *seen]
+        earlier = earlier or _lists_earlier(looked, [*told, *[_line_of(row, "picture") for row in seen or ()]])
         if seen is None:
             against = _columns(rows_here, told)
         else:  # a PDF's text says little about columns; its picture does
@@ -426,15 +435,14 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         gaps = [b["bottom"] - a["bottom"] for a, b in zip(rows_here, rows_here[1:])]
         pitch = statistics.median(gaps) if gaps else 0
         for i, (row, line) in enumerate(found):
+            if not line and not other_specimen and _NOT_BLOOD.search(row["text"]):
+                other_specimen = " ".join(row["text"].split())[:60]
             if line:
                 lines.append({**line, "page": page["page"], "top": row["top"], "bottom": row["bottom"],
                               "read": "text" if page["how"] == "text" else "mac",
                               "unlike": seen is not None and _unlike(line, row, seen), "layout": against[i]})
-                if sections[i]:
-                    specimen, heading, sure = sections[i]
-                    lines[-1]["specimen"] = specimen
-                    if not sure:
-                        lines[-1]["layout"].append(f"it stands below “{heading}”, so it may not be from blood")
+                if other_specimen:
+                    lines[-1]["layout"].append(f"{WHICH}“{other_specimen}”")
                 for side, n, close in (("above", i - 1, 1.2), ("below", i + 1, 0.9)):  # a name can take two rows of its cell
                     if not 0 <= n < len(found) or found[n][1]:
                         continue
@@ -442,7 +450,7 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
                     more = side == "below" and re.match(r"[a-z(]", text)
                     if abs(rows_here[n]["left"] - row["left"]) < 0.02 and gap < pitch * (1.2 if more else close) and not (
                             re.search(r":|\d/\d", text) or _looks_like_a_result(text)
-                            or text == text.upper() and _heading(text)):
+                            or _heading(text)):
                         lines[-1].setdefault("beside", []).append(f"the row {side}{BESIDE}{text}")
             elif _looks_like_a_result(row["text"]) or (hits and hits[0] < i < hits[-1] and re.search(r"\d", row["text"])):
                 unread.append({"page": page["page"], "text": row["text"]})
@@ -482,6 +490,13 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
             mine.update({**row, **spot, "read": "agent", "other": {k: mine[k] for k in ("name", "value", "unit", "range", "flag")}})
             mine.pop("rest", None)
     lines.sort(key=lambda x: (x["page"], x.get("top", 2)))
+    for line in lines:
+        if "specimen" in line:  # the agent read the heading, too; the user still confirms it
+            line["layout"] = [f"{WHICH}“{line['specimen'] or 'blood'}”"]
+        elif line["read"] == "agent" and other_specimen and not any(WHICH in why for why in line.get("layout", ())):
+            line.setdefault("layout", []).append(f"{WHICH}“{other_specimen}”")
+        if earlier:
+            line.setdefault("layout", []).append("the file also lists earlier results, and this value may be one of them")
     flags_used = any(line.get("flag") for line in lines)
     names = [_alike(line["name"]) for line in lines]
     remarks = [line.get("remark") for line in lines]
@@ -489,7 +504,7 @@ def merge(pages, rows=None) -> tuple[list[dict], list[dict]]:
         why = doubts(line, flags_used)
         if rest := line.pop("rest", None):
             why.insert(0, f"not understood: {rest}")
-        if (remark := line.pop("remark", None)) and remarks.count(remark) < 3:  # a laboratory's own letters stand on many lines
+        if (remark := line.pop("remark", None)) and (_DAMAGED.fullmatch(remark) or remarks.count(remark) < min(3, len(lines))):  # its own letters stand on many lines
             why.insert(0, f"not understood: {remark}")
         why += line.pop("beside", []) + line.pop("layout", [])
         if unlike := line.pop("unlike", None):
@@ -573,34 +588,43 @@ def clean_row(row) -> dict:
         if flag not in _FLAGS:
             raise ReportError("flag must be high, low or abnormal, or left out")
     return {"name": text("name"), "value": text("value"), "unit": text("unit"), "range": text("range"),
-            "flag": _FLAGS.get(flag.casefold()) if flag else None, "page": row["page"] if type(row.get("page")) is int else None}
+            "flag": _FLAGS.get(flag.casefold()) if flag else None, "page": row["page"] if type(row.get("page")) is int else None,
+            **({"specimen": specimen_of(row["specimen"])} if row.get("specimen") not in (None, "") else {})}
 
 
 def report_people(pages) -> int:
-    """How many different names stand behind "Patient:" or "Name:"."""
-    found = {_alike(re.sub(r"[^A-Za-z ]", "", name[1])) for page in pages for row in visual_rows(page) for name in _PATIENT.finditer(row["text"])}
-    return len({name for name in found if len(name) > 3})
+    """How many different people stand behind "Patient" or "Name:". "EXAMPLE, JANE" and "Jane M. Example" are one."""
+    people = []
+    for page in pages:
+        for row in visual_rows(page):
+            for text in (row["text"], *row["cells"]):
+                for match in _PATIENT.finditer(text):
+                    words = {w for w in re.findall(r"[^\W\d_]+", (match[1] or match[2]).casefold()) if len(w) > 2}
+                    if words and not any(words <= known or known <= words for known in people):
+                        people.append(words)
+    return len(people)
 
 
 _DAYLIKE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|\b\d{1,2}\.? ?[A-Za-z]{3,9}\.?,? \d{4}\b|\b[A-Za-z]{3,9}\.? \d{1,2},? \d{4}\b")
 
 
 def report_days(pages) -> set[str | None]:
-    """Every day behind "Collected" and the like. None stands for one that is missing there or can be read in two ways."""
+    """Every day behind "Collected" and the like. One that can be read in two ways stays as printed; None is a label without a day."""
     days = set()
     for page in pages:
         for row in visual_rows(page):
             for label in _DATE_LABEL.finditer(row["text"]):
                 own = re.split(r"(?<![A-Za-z])(?!(?:" + "|".join(_MONTHS) + r")|date|time|on\b)[A-Za-z]{3,}", row["text"][label.end():], maxsplit=1, flags=re.I)[0]
-                days |= {_day(day) for day in _DAYLIKE.findall(own)} or {_day(own)}  # up to the next label: "Received" has its own day
+                days |= {_day(day) or day for day in _DAYLIKE.findall(own)} or {_day(own)}  # up to the next label: "Received" has its own day
     return days
 
 
 def report_date(pages) -> str | None:
     """The day the sample was taken, if the report names exactly one, and a PDF's picture shows no other than its text."""
     days = report_days(pages)
-    pictured = report_days([{"how": "picture", "lines": p["seen"]} for p in pages if "seen" in p]) - {None}  # small print can be unreadable
-    return next(iter(days)) if len(days) == 1 and pictured <= days else None
+    pictured = report_days([{"how": "picture", "lines": p["seen"]} for p in pages if "seen" in p])
+    sure = lambda found: {day for day in found if day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and _day(day)}  # small print can be unreadable
+    return next(iter(days)) if len(days) == 1 and days == sure(days) and sure(pictured) <= days else None
 
 
 def _day(text) -> str | None:

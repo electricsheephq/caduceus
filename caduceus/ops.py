@@ -2053,7 +2053,7 @@ def _lab_report_steps(ctx, args, labreport):
         open_rows = [row["page"] for row in draft["unread"] if not row["hidden"]]
         # Only what an earlier reply listed can be saved. What the user approved before stays, even if it is hidden now.
         ready = [n["line"] for n in draft["lines"] if not n["known"] and not n.get("skipped") and (n.get("approved") or (
-            not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked)))]
+            not n["hidden"] and n.get("listed") and (n["status"] == "ok" or n["line"] in checked) and not labreport.asks_specimen(n)))]
         base = {"ref": f"lab_report:{ref}", "file": "(hidden)" if draft["file_hidden"] else draft["file"], "date": draft["date"],
                 "check_page": _file_url(labreport.folder(ref) / "check.html"),
                 **_withheld(len(draft["lines"]) - len(visible) + len(draft["unread"]) - len(open_rows))}
@@ -2067,6 +2067,9 @@ def _lab_report_steps(ctx, args, labreport):
             if doubtful := [n["line"] for n in draft["lines"] if n["line"] in ready and n.get("recheck") and n["line"] not in checked]:
                 raise ToolError(f"line {doubtful[0]} was corrected after it had been saved, and something still speaks against it: the user "
                                 "has to compare it first, then pass its number in checked. Nothing was changed.")
+            if missing := [n["line"] for n in visible if n["line"] in checked and labreport.asks_specimen(n)]:
+                raise ToolError(f"line {missing[0]}: ask the user whether this result is from blood, urine or something else, and pass it in "
+                                "fixes, such as {\"line\": 3, \"specimen\": \"urine\"}. Nothing was changed.")
             if not ready:
                 raise ToolError("no line is ready to be saved: the user has to check the marked lines first (checked=[line numbers])")
             saved = labreport.save(store.vault, draft, ready)
@@ -2099,6 +2102,8 @@ def _lab_report_steps(ctx, args, labreport):
                             + ("Ask if this date is the day of the blood draw" if draft["date"] else "Ask for the day of the blood draw")
                             + " and if the report is about the user. With days_found, the file holds results of several days: one date can't be "
                             "right for all of them, so save only the lines of one day and put the others in skip. "
+                            + ("Some lines may not be from blood: ask the user what each is from and pass it in fixes as specimen (blood, urine, "
+                               "stool ...). Without it such a line can't be saved. " if any(labreport.asks_specimen(n) for n in visible) else "")
                             + ("" if labreport.mac_available() else "Here the page has no pictures, so the user compares with the report itself. ")
                             + "Then call again with this ref and confirm=true. Lines "
                             "marked check are saved only if the user compared them with the report: put their numbers in checked, "
