@@ -2,13 +2,15 @@
 
 All notable changes to Caduceus are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.14.2 — 2026-12-30
+## 0.14.2 — 2026-12-31
+
+This release also contains 0.14.1, 0.14.0 and 0.13.0 below, which were not released on their own.
 
 **A lab result without a unit is shown, not only counted** (#102). Some hospitals send a result as a bare whole number. Beside
 results in mg/dL, a glucose of 166 was only "1 with no unit". Now the answer and the brief list it with its date and say that
 it was recorded without a unit. It still never joins the other results or the chart, because nobody can tell which unit is meant.
 
-## 0.14.1 — 2026-12-29
+## 0.14.1 — part of 0.14.2
 
 Six small faults in lab names, the overview and the brief's chart (#102). All were found with invented people.
 
@@ -25,7 +27,7 @@ Six small faults in lab names, the overview and the brief's chart (#102). All we
 - **The overview says that it syncs nothing,** if "sync when I ask" is on. Before, an answer could say "data until yesterday"
   although today's steps were ready to be synced.
 
-## 0.14.0 — 2026-12-28
+## 0.14.0 — part of 0.14.2
 
 **A lab result that a hospital withdrew stays gone.** Until now, importing an older file afterwards brought it back, and
 nothing in the answer said so. Found with invented people: 35 of 1,500.
@@ -66,7 +68,7 @@ Until now, withdrawing one hospital's glucose also deleted the other's potassium
 - A withdrawal can't be matched if the hospital gives a record a new number or address in each export, or writes the time
   zone or unit differently. If the withdrawal of a blood pressure arrives before the older file, it has to name both parts.
 
-## 0.13.0 — 2026-12-27
+## 0.13.0 — part of 0.14.2
 
 **What a hospital file holds is now in the answer, or the answer says that something was left out.** Found by letting a
 model answer 300 questions about invented people, and by the larger test with invented records.
