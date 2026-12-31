@@ -378,6 +378,25 @@ def test_one_code_does_not_open_another_door(capture, fake_ctx, data_dir):
     assert "not valid" in say(f"erase confirm {last}") and (data_dir / "vault.db").exists()  # used once, also for a new vault
 
 
+def test_an_entry_recorded_while_an_empty_vault_is_erased_stays(capture, fake_ctx, data_dir, monkeypatch):
+    """The first look finds nothing to erase, and before the second one something is saved."""
+    capture(op="allergy", name="penicillin", confirm=True)
+    looks, real = [], ops._erase_targets
+    monkeypatch.setattr(ops, "_erase_targets", lambda root: looks.append(1) or ([] if len(looks) == 1 else real(root)))
+    for line in ("erase confirm AAAAAA", "erase confirm"):
+        looks.clear()
+        assert "cannot be undone" in tools.command(fake_ctx, line) and (data_dir / "vault.db").exists()
+
+
+def test_earlier_versions_follow_the_row_they_are_read_from(capture, vault):
+    """The entry can change between two reads: what it says now decides whether its past is shown."""
+    ref = capture(op="procedure", name="small operation", confirm=True)["ref"]
+    capture(op="procedure", ref=ref, text="vasectomy", confirm=True)
+    capture(op="procedure", ref=ref, text="nothing special", confirm=True)
+    assert len(ops._earlier_versions(vault, Policy(), "procedure", ref)["earlier_versions"]) == 2
+    assert ops._earlier_versions(vault, STANDARD, "procedure", ref) == {}
+
+
 @pytest.mark.parametrize("damage", ["{", "[1]", None])
 def test_a_damaged_vault_can_still_be_erased(load, capture, fake_ctx, vault, data_dir, damage):
     capture(op="allergy", name="penicillin", confirm=True)

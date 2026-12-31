@@ -248,14 +248,14 @@ def _history_source(vault, kind, ref) -> dict:
     return dict(row) if row is not None else {}
 
 
-def _earlier_versions(vault, kind, ref) -> dict:
+def _earlier_versions(vault, policy, kind, ref) -> dict:
     """What the user's own allergy or operation said before it was corrected."""
     from .health import history
 
     row = vault.execute("SELECT * FROM health_history WHERE id=?", (ref.partition(":")[2],)).fetchone() if kind in (
         "allergy", "procedure") else None
     old = [{**_history_entry(kind, v["name"], v["occurred"], v["details"]), "recorded": v["recorded"]}
-           for v in (history.earlier(row) if row is not None else [])]
+           for v in (history.earlier(row) if row is not None and history.shown(policy, row) else [])]  # it may just have changed
     return {"earlier_versions": old} if old else {}
 
 
@@ -283,7 +283,7 @@ def search_tool(ctx, args: dict) -> dict:
             if record.get("kind") == "medication":
                 record["guidance"] = GUIDANCE
             record.update(_history_source(store.vault, record.get("kind"), record["ref"]))
-            record.update(_earlier_versions(store.vault, record.get("kind"), record["ref"]))
+            record.update(_earlier_versions(store.vault, policy, record.get("kind"), record["ref"]))
             return record
         query = str(args.get("query") or "").strip()
         listed = [k for k in kinds if k in search_index.KINDS]
@@ -2260,7 +2260,16 @@ def _code_fits(target: str, given: str | None, state: str = "") -> bool:
 
 def _erase_typed(ctx, code: str | None) -> str:
     """/caduceus erase: `_erase` runs with the code its preview showed; *code* is None without the word confirm."""
-    if code is None or (_erase_targets(data_dir()) and not _code_fits("erase", code)):
+    fits = _code_fits("erase", code)
+    if code is not None and not fits and not _erase_targets(data_dir()):
+        with jobs.erasing() as free:  # nothing is stored; `_erase` would also delete what has just arrived without a code
+            if free and not _erase_targets(data_dir()):
+                with _WATCH_LOCK:
+                    _WATCH_PENDING.clear()
+                _CLINICAL_REPLAY_FINISHED.clear()
+                oura_auth.cancel_connect()
+                return _NOTHING_TO_ERASE
+    if not fits:
         try:
             text = _erase(ctx, confirm=False)
         except Exception:  # a vault too damaged to be counted is the one that most needs erasing
